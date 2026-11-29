@@ -40,6 +40,7 @@ ifneq (0,$(OPENCL))
   GRIDFLAGS := $(patsubst -std=c11,-std=gnu11,$(GRIDFLAGS)) -D__LIBXSTREAM -DLIBXSTREAM_SOURCE \
     -I$(DEPDIR) -I$(LIBXSROOT) -I$(SRCDIR) -I$(abspath $(BLDDIR))
   LIBS += -lOpenCL -ldl -lpthread
+  XSTREAM_SRCDEP := $(wildcard $(DEPDIR)/src/*.c) $(sort $(wildcard $(DEPDIR)/src/*.h) $(DEPDIR)/src/libxstream_syrk_kernels.h)
   CLOBJECTS := $(BLDDIR)/grid_opencl.o
   CLKERNELS := $(wildcard $(ROOTDIR)/kernels/*.cl)
   CLHEADER := $(BLDDIR)/grid_kernels.h
@@ -68,7 +69,7 @@ $(OUTDIR)/grid_%.x: $(BLDDIR)/grid/grid_%.o $(OBJECTS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(OMPFLAG) -o $@ $^ $(LIBS)
 
-$(BLDDIR)/%.o: $(SRCDIR)/%.c $(HEADERS) $(ROOTDIR)/Makefile
+$(BLDDIR)/%.o: $(SRCDIR)/%.c $(HEADERS) $(XSTREAM_SRCDEP) $(ROOTDIR)/Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(GRIDFLAGS) -c $< -o $@
 
@@ -83,9 +84,14 @@ $(CLHEADER): $(CLKERNELS) $(ROOTDIR)/grid_opencl.h $(wildcard $(ROOTDIR)/kernels
 	@mkdir -p $(dir $@)
 	$(DEPDIR)/scripts/tool_opencl.sh -k -I $(DEPDIR)/libxstream -I $(GRIDDIR)/common $(CLKERNELS) $@
 
-$(BLDDIR)/grid_opencl.o: $(ROOTDIR)/grid_opencl.c $(ROOTDIR)/grid_opencl.h $(CLHEADER) $(HEADERS) $(ROOTDIR)/Makefile
+$(BLDDIR)/grid_opencl.o: $(ROOTDIR)/grid_opencl.c $(ROOTDIR)/grid_opencl.h $(CLHEADER) $(HEADERS) $(XSTREAM_SRCDEP) \
+                        $(ROOTDIR)/Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(GRIDFLAGS) -c $< -o $@
+
+# header-only: the library's embedded kernels are generated (not tracked)
+$(DEPDIR)/src/libxstream_syrk_kernels.h: $(DEPDIR)/src/kernels/libxstream_syrk.cl
+	@$(MAKE) --no-print-directory -C $(DEPDIR) kernels
 
 # CP2K's unit test, then each sample task recorded as task list (collocate and
 # integrate) by the reference backend and replayed by every other backend
