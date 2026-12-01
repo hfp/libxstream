@@ -4,8 +4,12 @@ High-precision GEMM on OpenCL devices via mantissa slicing (Scheme 1)
 or Chinese Remainder Theorem (Scheme 2). Both schemes decompose FP
 matrices into int8/u8 tiles and use the DPAS/XMX matrix engines (Intel)
 or dp4a, `mma.sync` and warp-group MMA (NVIDIA) when available; Scheme 2
-can also carry its residues in bf16 (`OZAKI_BF16`). This is an OpenCL
-adaptation of the CPU-based Ozaki sample in
+can also carry its residues in bf16 (`OZAKI_BF16`). The schemes are
+LIBXSTREAM's Ozaki (`libxstream/libxstream_ozaki.h`, see
+`documentation/libxstream_ozaki.md`), and this sample is its benchmark:
+the `OZAKI_*` variables configure it (`libxs_ozaki_config_t`), the
+`LIBXSTREAM_OZAKI_*` variables tune the implementation. It is an OpenCL
+counterpart of the CPU-based Ozaki in
 [LIBXS](https://github.com/hfp/libxs/blob/main/samples/ozaki/README.md).
 
 ## Build
@@ -45,7 +49,7 @@ All arguments are positional and optional:
 ```bash
 ./ozaki.x 256                      # adaptive scheme (default)
 OZAKI=2 ./ozaki.x 4096             # Scheme 2
-OZAKI_CACHE=3 ./ozaki.x 4096       # adaptive, with preprocessing cache
+LIBXSTREAM_OZAKI_CACHE=3 ./ozaki.x 4096       # adaptive, with preprocessing cache
 ```
 
 ## Environment Variables
@@ -57,7 +61,7 @@ OZAKI_CACHE=3 ./ozaki.x 4096       # adaptive, with preprocessing cache
 | OZAKI       | 3       | 1=mantissa slicing, 2=CRT, 3=adaptive                                                                    |
 | OZAKI_FP    | 64      | 64=fp64 (double), 32=fp32 (float)                                                                        |
 | OZAKI_N     | (auto)  | Slices (Sch.1: fp64=8, fp32=4) or moduli (Sch.2: 2–20, see below). Under OZAKI=3 it sets the moduli only |
-| OZAKI_XOVER | 27      | Sch.1/2 crossover weight used by OZAKI=3 (fp64, non-NVIDIA)                                              |
+| LIBXSTREAM_OZAKI_XOVER | 27      | Sch.1/2 crossover weight used by OZAKI=3 (fp64, non-NVIDIA)                                              |
 
 The default modulus count is the smallest that carries the exact
 product for K up to `OZAKI_MAXK`: 16 (fp64) and 9 (fp32) at the default
@@ -74,8 +78,8 @@ Scheme 2, and in fp32 on other devices Scheme 1.
 | OZAKI_FLAGS    | 3       | Sch.1 bitmask: 1=Triangular, 2=Symmetrize, 0=full S^2. No Sch.2 (OZAKI=2 defaults to 0)                                 |
 | OZAKI_TRIM     | 0       | Levels to trim (0=default). ~7 bits (Sch.1), ~4 bits (Sch.2); negative buys precision back                              |
 | OZAKI_MAXK     | 32768   | Largest K one preprocessing pass covers; sizes the moduli and the K-grouping. 0 or negative=default                     |
-| OZAKI_FRACCRT  | (auto)  | Sch.2: 0=Garner, 1=flat fractional (not exact), 2=fractional CRT. Auto: 0 if unfused, on NV MMA or without fp64, else 2 |
-| OZAKI_TZDETECT | 0       | Sch.2: report the largest `OZAKI_TRIM` that stays exact for the data (reporting only)                                   |
+| LIBXSTREAM_OZAKI_FRACCRT  | (auto)  | Sch.2: 0=Garner, 1=flat fractional (not exact), 2=fractional CRT. Auto: 0 if unfused, on NV MMA or without fp64, else 2 |
+| LIBXSTREAM_OZAKI_TZDETECT | 0       | Sch.2: report the largest `OZAKI_TRIM` that stays exact for the data (reporting only)                                   |
 
 Under OZAKI=3, a positive `OZAKI_TRIM` applies to Scheme 1 only; a
 negative one applies to both schemes. There is no unbounded
@@ -84,36 +88,36 @@ negative one applies to both schemes. There is no unbounded
 Only `OZAKI_FLAGS` 0 and 3 compute the full product; 1 and 2 are for
 symmetric operands only. The LIBXS interceptor accepts only 0 and 3.
 
-`OZAKI_FRACCRT` 0 and 2 are exact; 1 is magnitude-bounded. Without fp64
+`LIBXSTREAM_OZAKI_FRACCRT` 0 and 2 are exact; 1 is magnitude-bounded. Without fp64
 only Garner (0) is available.
 
-`OZAKI_TZDETECT=1` prints per call how many moduli the data needs and
+`LIBXSTREAM_OZAKI_TZDETECT=1` prints per call how many moduli the data needs and
 the matching `OZAKI_TRIM`; it adds a device-to-host readback per call.
 
 ### Scheme 2 (CRT)
 
 | Variable             | Default | Description                                                                                                    |
 |----------------------|---------|----------------------------------------------------------------------------------------------------------------|
-| OZAKI_HIER           | (auto)  | Hierarchical (two-level) CRT reconstruction (default on)                                                       |
-| OZAKI_HIER_L2        | (auto)  | Level-2 combine: 1=tree merge, 0=Garner. Auto: tree merge for at most 2 groups (more fall back to Garner)      |
-| OZAKI_L1_GARNER      | 0       | 1=Garner at level 1 instead of the explicit CRT (not with OZAKI_FRACCRT=2)                                     |
-| OZAKI_EXTRACT_FLAT   | 0       | fp64: 1=extract the residues per modulus instead of per group                                                  |
-| OZAKI_MULHI          | (auto)  | 64-bit `mul_hi` at level 2: 0=built-in, 1=from 32-bit halves. Auto: probed (see below)                         |
-| OZAKI_UNFUSE         | (auto)  | Reconstruct in a 2nd kernel (`gemm_crt_reduce`). On for GPUs                                                   |
+| LIBXSTREAM_OZAKI_HIER           | (auto)  | Hierarchical (two-level) CRT reconstruction (default on)                                                       |
+| LIBXSTREAM_OZAKI_HIER_L2        | (auto)  | Level-2 combine: 1=tree merge, 0=Garner. Auto: tree merge for at most 2 groups (more fall back to Garner)      |
+| LIBXSTREAM_OZAKI_L1_GARNER      | 0       | 1=Garner at level 1 instead of the explicit CRT (not with LIBXSTREAM_OZAKI_FRACCRT=2)                                     |
+| LIBXSTREAM_OZAKI_EXTRACT_FLAT   | 0       | fp64: 1=extract the residues per modulus instead of per group                                                  |
+| LIBXSTREAM_OZAKI_MULHI          | (auto)  | 64-bit `mul_hi` at level 2: 0=built-in, 1=from 32-bit halves. Auto: probed (see below)                         |
+| LIBXSTREAM_OZAKI_UNFUSE         | (auto)  | Reconstruct in a 2nd kernel (`gemm_crt_reduce`). On for GPUs                                                   |
 | OZAKI_GROUPS         | (auto)  | K-grouping factor (1=off). Consecutive K panels share the reconstruction                                       |
-| OZAKI_SYMRES         | (auto)  | Symmetric residues (magnitude m/2 at most). On with bf16, or `OZAKI_MAXK` past 32768                           |
-| OZAKI_PB             | 1       | CRT modulus batching factor                                                                                    |
+| LIBXSTREAM_OZAKI_SYMRES         | (auto)  | Symmetric residues (magnitude m/2 at most). On with bf16, or `OZAKI_MAXK` past 32768                           |
+| LIBXSTREAM_OZAKI_PB             | 1       | CRT modulus batching factor                                                                                    |
 | OZAKI_BF16           | 0       | Carry the residues in bf16 rather than int8 (see below)                                                        |
-| OZAKI_COMPLEX_3M     | (auto)  | Complex: 1=3M on residues, 0=4M; auto: 3M from _MIN on. Needs OZAKI_UNFUSE, not with OZAKI_BF16/OZAKI_TZDETECT |
-| OZAKI_COMPLEX_3M_MIN | (auto)  | Cube root of M*N*K from which auto takes 3M (1024 coherent, 4096 discrete)                                     |
-| OZAKI_SWIZZLE        | 0       | Work-group rasterization width (0=launch order)                                                                |
-| OZAKI_NOBOUNDS       | 0       | Drop output range checks (whole-tile shapes only)                                                              |
-| OZAKI_ALPHA_ONE      | 0       | Specialize the GEMM for alpha=1                                                                                |
-| OZAKI_FIRST          | 0       | Specialize the GEMM for C=0+AB (first accumulation)                                                            |
-| OZAKI_SKIP_GARNER    | 0       | Fused epilogue only (OZAKI_UNFUSE=0): skip reconstruction (timing only, result is not a GEMM)                  |
+| OZAKI_COMPLEX_3M     | (auto)  | Complex: 1=3M on residues, 0=4M; auto: 3M from _MIN on. Needs LIBXSTREAM_OZAKI_UNFUSE, not with OZAKI_BF16/LIBXSTREAM_OZAKI_TZDETECT |
+| LIBXSTREAM_OZAKI_COMPLEX_3M_MIN | (auto)  | Cube root of M*N*K from which auto takes 3M (1024 coherent, 4096 discrete)                                     |
+| LIBXSTREAM_OZAKI_SWIZZLE        | 0       | Work-group rasterization width (0=launch order)                                                                |
+| LIBXSTREAM_OZAKI_NOBOUNDS       | 0       | Drop output range checks (whole-tile shapes only)                                                              |
+| LIBXSTREAM_OZAKI_ALPHA_ONE      | 0       | Specialize the GEMM for alpha=1                                                                                |
+| LIBXSTREAM_OZAKI_FIRST          | 0       | Specialize the GEMM for C=0+AB (first accumulation)                                                            |
+| LIBXSTREAM_OZAKI_SKIP_GARNER    | 0       | Fused epilogue only (LIBXSTREAM_OZAKI_UNFUSE=0): skip reconstruction (timing only, result is not a GEMM)                  |
 
-`OZAKI_UNFUSE` gives the same results as the fused epilogue
-(`OZAKI_UNFUSE=0`). It needs `OZAKI_HIER`, `OZAKI_PB=1` and no
+`LIBXSTREAM_OZAKI_UNFUSE` gives the same results as the fused epilogue
+(`LIBXSTREAM_OZAKI_UNFUSE=0`). It needs `LIBXSTREAM_OZAKI_HIER`, `LIBXSTREAM_OZAKI_PB=1` and no
 K-grouping, and one byte of scratch per modulus and output element,
 twice the size of C in fp64 at 16 moduli. In the `LIBXSTREAM_PROFILE`
 report the two kernel rows add up to the total; the FLOP rate is
@@ -123,26 +127,26 @@ attributed to the GEMM row.
 (reported under `OZAKI_VERBOSE`); set it only when the per-pass buffers
 do not fit. Left unset, it is derived only where an exact result needs it: an
 `OZAKI_MAXK` past what an integer accumulator holds exactly (32768
-unsigned, 131072 symmetric). `OZAKI_SYMRES` turns on by itself past
+unsigned, 131072 symmetric). `LIBXSTREAM_OZAKI_SYMRES` turns on by itself past
 32768, so the grouping is derived only past 131072 (or past 32768 with
-`OZAKI_SYMRES=0`). The bf16 carrier never needs it. `OZAKI_GROUPS=1`
+`LIBXSTREAM_OZAKI_SYMRES=0`). The bf16 carrier never needs it. `OZAKI_GROUPS=1`
 declines the derived grouping and warns where that leaves K unreduced;
 `OZAKI_GROUPS=0` means unset.
 
-`OZAKI_MULHI` is settled at initialization by running a small kernel:
+`LIBXSTREAM_OZAKI_MULHI` is settled at initialization by running a small kernel:
 a device compiler may get the 64-bit `mul_hi` wrong for a constant
 operand, and every hierarchical reconstruction is then wrong. Setting
 it skips the probe; 0 on such a device gives wrong results.
 
-Flat reconstruction takes `OZAKI_HIER=0 OZAKI_FRACCRT=0` with
-`OZAKI=2`; otherwise `OZAKI_HIER=0` warns and the reconstruction stays
+Flat reconstruction takes `LIBXSTREAM_OZAKI_HIER=0 LIBXSTREAM_OZAKI_FRACCRT=0` with
+`OZAKI=2`; otherwise `LIBXSTREAM_OZAKI_HIER=0` warns and the reconstruction stays
 hierarchical.
 
 `OZAKI_BF16=1` runs Scheme 2 on a floating-point matrix engine, for a
 device whose bf16 matrix throughput is much higher than its integer
 throughput. Moduli, accuracy and results are unchanged (bit-identical to
 int8). It needs warp-group MMA with the default A and B layouts, or
-warp-level MMA (`mma.sync`), where it selects `OZAKI_BKMAJOR` by itself;
+warp-level MMA (`mma.sync`), where it selects `LIBXSTREAM_OZAKI_BKMAJOR` by itself;
 otherwise it disables itself with a message.
 
 The complex variables take effect through the LIBXS interceptor
@@ -152,64 +156,64 @@ The complex variables take effect through the LIBXS interceptor
 
 | Variable               | Default | Description                                                                                              |
 |------------------------|---------|----------------------------------------------------------------------------------------------------------|
-| OZAKI_WGMMA            | (auto)  | Sch.2: warp-group MMA. On where reachable (see below)                                                    |
-| OZAKI_TCGEN05          | NV=5    | Sch.2: tensor-memory MMA (Blackwell, Rubin), 1 or 2 as for OZAKI_WGMMA (see below)                       |
-| OZAKI_WGMMA_BULK       | 0       | Sch.2 wgmma: B by bulk copies (1), and mbarriers instead of the barrier per round (2)                    |
-| OZAKI_WGMMA_N          | 256     | Warp-group tile width, 64, 128 or 256                                                                    |
-| OZAKI_WGMMA_M          | 128     | Warp-group tile rows: 64 = one warp group, 128 = two, 256 = four (with OZAKI_WGMMA_N of 128 or less)     |
-| OZAKI_WGMMA_KU         | 0       | Staging depth per tile, overriding the derived one (0=derived; still capped to the shared-memory budget) |
-| OZAKI_WGMMA_DEFER      | (auto)  | Deferred wait: 1=on, 0=off. Auto: on for the 128x256 tile                                                |
-| OZAKI_WGMMA_STAGES     | (auto)  | Staging buffers with the deferred wait, 2 to 4. Auto: 4, 2 with OZAKI_BF16                               |
-| OZAKI_WGMMA_RESIDE     | (auto)  | Sch.2: tiles per SM below which 128x128 runs two per SM (0=off)                                          |
-| OZAKI_WGMMA_RESIDE_MKT | 2.5E8   | Sch.2: bound on M*K*tiles per SM for 128x128 (0=no bound)                                                |
-| OZAKI_MAXNREG          | 0       | Sch.2 wgmma: registers per thread of the GEMM (0=derived)                                                |
-| OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1)                                     |
-| OZAKI_BVNNI            | 1       | Sch.2: pre-interleave B so each operand is one aligned uint. Not with wgmma or OZAKI_BKMAJOR             |
-| OZAKI_BKMAJOR          | 0       | Sch.2 without wgmma: transpose B to [N][K] instead (see below)                                           |
+| LIBXSTREAM_OZAKI_WGMMA            | (auto)  | Sch.2: warp-group MMA. On where reachable (see below)                                                    |
+| LIBXSTREAM_OZAKI_TCGEN05          | NV=5    | Sch.2: tensor-memory MMA (Blackwell, Rubin), 1 or 2 as for LIBXSTREAM_OZAKI_WGMMA (see below)                       |
+| LIBXSTREAM_OZAKI_WGMMA_BULK       | 0       | Sch.2 wgmma: B by bulk copies (1), and mbarriers instead of the barrier per round (2)                    |
+| LIBXSTREAM_OZAKI_WGMMA_N          | 256     | Warp-group tile width, 64, 128 or 256                                                                    |
+| LIBXSTREAM_OZAKI_WGMMA_M          | 128     | Warp-group tile rows: 64 = one warp group, 128 = two, 256 = four (with LIBXSTREAM_OZAKI_WGMMA_N of 128 or less)     |
+| LIBXSTREAM_OZAKI_WGMMA_KU         | 0       | Staging depth per tile, overriding the derived one (0=derived; still capped to the shared-memory budget) |
+| LIBXSTREAM_OZAKI_WGMMA_DEFER      | (auto)  | Deferred wait: 1=on, 0=off. Auto: on for the 128x256 tile                                                |
+| LIBXSTREAM_OZAKI_WGMMA_STAGES     | (auto)  | Staging buffers with the deferred wait, 2 to 4. Auto: 4, 2 with OZAKI_BF16                               |
+| LIBXSTREAM_OZAKI_WGMMA_RESIDE     | (auto)  | Sch.2: tiles per SM below which 128x128 runs two per SM (0=off)                                          |
+| LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT | 2.5E8   | Sch.2: bound on M*K*tiles per SM for 128x128 (0=no bound)                                                |
+| LIBXSTREAM_OZAKI_MAXNREG          | 0       | Sch.2 wgmma: registers per thread of the GEMM (0=derived)                                                |
+| LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1)                                     |
+| LIBXSTREAM_OZAKI_BVNNI            | 1       | Sch.2: pre-interleave B so each operand is one aligned uint. Not with wgmma or LIBXSTREAM_OZAKI_BKMAJOR             |
+| LIBXSTREAM_OZAKI_BKMAJOR          | 0       | Sch.2 without wgmma: transpose B to [N][K] instead (see below)                                           |
 
 Warp-group MMA (`wgmma`) is the default wherever initialization finds it
 usable; otherwise `mma.sync` is used and `OZAKI_VERBOSE=1` says so.
-`OZAKI_WGMMA=0` selects `mma.sync`, and `OZAKI_WGMMA=2` uses the
+`LIBXSTREAM_OZAKI_WGMMA=0` selects `mma.sync`, and `LIBXSTREAM_OZAKI_WGMMA=2` uses the
 program as the device compiler built it, without the patch (only for
-a program that already carries the instructions). It needs `OZAKI_HIER`, no
-K-grouping, `OZAKI_PB=1` and `OZAKI_FRACCRT` other than 1, and it fixes
-the tile to `OZAKI_WGMMA_M`x`OZAKI_WGMMA_N` regardless of
+a program that already carries the instructions). It needs `LIBXSTREAM_OZAKI_HIER`, no
+K-grouping, `LIBXSTREAM_OZAKI_PB=1` and `LIBXSTREAM_OZAKI_FRACCRT` other than 1, and it fixes
+the tile to `LIBXSTREAM_OZAKI_WGMMA_M`x`LIBXSTREAM_OZAKI_WGMMA_N` regardless of
 `OZAKI_TM`/`OZAKI_TN`. The first JIT per shape takes about twice as
 long; a failed patch refuses the kernel, see `OZAKI_VERBOSE=1`.
 
-Under warp-group MMA, `OZAKI_KU` sets the base staging depth (8 at the
-default width, 16 with `OZAKI_WGMMA_N` of 64 or 128). The depth per
+Under warp-group MMA, `LIBXSTREAM_OZAKI_KU` sets the base staging depth (8 at the
+default width, 16 with `LIBXSTREAM_OZAKI_WGMMA_N` of 64 or 128). The depth per
 tile is derived from it within 128 KB of shared memory, so lower it if
 a device refuses that.
 
-Below `OZAKI_WGMMA_RESIDE` tiles per SM the tile narrows to 128x128 and
+Below `LIBXSTREAM_OZAKI_WGMMA_RESIDE` tiles per SM the tile narrows to 128x128 and
 two work-groups share an SM. The default is 8 on a part with a coherent
-host link and 2 otherwise; `OZAKI_WGMMA_RESIDE=0` keeps the wide tile.
+host link and 2 otherwise; `LIBXSTREAM_OZAKI_WGMMA_RESIDE=0` keeps the wide tile.
 The wide tile is also kept once M\*K\*(tiles per SM) exceeds
-`OZAKI_WGMMA_RESIDE_MKT`, and `OZAKI_WGMMA_RESIDE_MKT=0` lifts that
+`LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT`, and `LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT=0` lifts that
 bound.
 
-`OZAKI_TCGEN05=1` takes the warp-group tile with the fifth-generation
+`LIBXSTREAM_OZAKI_TCGEN05=1` takes the warp-group tile with the fifth-generation
 instructions (`tcgen05`, accumulators in tensor memory, A from registers
 through tensor memory, B by bulk copies). int8 needs `sm_100a` (not
 `sm_103a`), `OZAKI_BF16=1` runs on every part with tensor memory. It is on
 by default from `LIBXSTREAM_NV=5` (compute capability 10.x and 11.x, e.g.,
 B200, GB200, B300) and a request below; it is not probed: a failed patch
-refuses the kernel. `LIBXSTREAM_NV=4` or `OZAKI_WGMMA=0` turns the default
+refuses the kernel. `LIBXSTREAM_NV=4` or `LIBXSTREAM_OZAKI_WGMMA=0` turns the default
 off. At level 5, a probe times int8 against bf16 matrix instructions and
 raises the level to 6 where bf16 is the faster carrier (e.g., B300, whose
 int8 rate is a fifteenth of its bf16 rate); level 6 makes `OZAKI_BF16=1` the
 default. `LIBXSTREAM_NV` or `OZAKI_BF16` set explicitly skips the probe.
-`OZAKI_TCGEN05=2` uses the program as built, like `OZAKI_WGMMA=2`.
+`LIBXSTREAM_OZAKI_TCGEN05=2` uses the program as built, like `LIBXSTREAM_OZAKI_WGMMA=2`.
 
-`OZAKI_BKMAJOR=1` applies to the `mma.sync` and dp4a paths, not to
+`LIBXSTREAM_OZAKI_BKMAJOR=1` applies to the `mma.sync` and dp4a paths, not to
 warp-group MMA, and is exact like the default layout.
 
 `LIBXSTREAM_DUMP=2` (or a negative value) also writes the patched PTX of
 a warp-group kernel as `<name>.ptx`. `make splice` builds
 `ozaki_splice.x PTX [OUT [ENTRY [MAXNREG]]]`, which applies the same
 patch to PTX the sample did not obtain itself, e.g., from a runtime's
-kernel cache, for a later run with `OZAKI_WGMMA=2`.
+kernel cache, for a later run with `LIBXSTREAM_OZAKI_WGMMA=2`.
 
 ### Hardware Control
 
@@ -217,29 +221,29 @@ kernel cache, for a later run with `OZAKI_WGMMA=2`.
 |------------------|---------|----------------------------------------------------------------------------------------------------------------------|
 | OZAKI_TM         | (auto)  | Output tile M (BM), with OZAKI_TN. Not under wgmma                                                                   |
 | OZAKI_TN         | (auto)  | Output tile N (BN), with OZAKI_TM. Not under wgmma                                                                   |
-| OZAKI_RTM        | (auto)  | Register tiling M (power of two). Auto: 2 (Intel, NV MMA), 4 (Intel 256-GRF without bit 2 of OZAKI_FLAGS), 1 (other) |
-| OZAKI_RTN        | (auto)  | Register tiling N. Auto: 8 (NV MMA Sch.2), 2 (Intel, NVIDIA), 1 (other)                                              |
-| OZAKI_SB         | 1       | Sch.1: slice-block width for the pair loop; must divide the slice count                                              |
-| OZAKI_WGS_MAX    | (auto)  | Work-group size ceiling for tile selection (0=hardware bound). Auto: 4 sub-groups on non-Intel GPUs, else 0          |
-| OZAKI_TILE_SAT   | (auto)  | Tile selection keeps at least compute units / OZAKI_TILE_SAT work-groups. Auto: 16, 1 on non-Intel GPUs              |
-| OZAKI_KU         | 2       | K-loop unroll factor. Auto: 2, 4 (NVIDIA dp4a, Sch.2), 1 (mma.sync, not adjustable); wgmma: see NVIDIA               |
-| OZAKI_RC         | 8       | DPAS repeat count (8 or 4)                                                                                           |
-| OZAKI_BIGGRF     | (auto)  | Override 256-GRF detection (0=off, 1=on). HIER defaults to 128; LIBXSTREAM_BIGGRF applies if this is unset           |
-| OZAKI_LU         | 0       | Loop-unroll hints: -2=all loops, -1=none, 0=inner loops, 1=inner loops and outer loops not unrolled                  |
-| OZAKI_PREFETCH   | 0       | Sch.1: enable prefetching                                                                                            |
-| OZAKI_SCALAR_ACC | 0       | Sch.1: force scalar accumulation                                                                                     |
-| OZAKI_DEFINES    | (unset) | Extra build options (e.g. -DNAME=value) for the Scheme-1 and Scheme-2 kernel programs                                |
-| OZAKI_WG         | 0       | Read but has no effect                                                                                               |
-| OZAKI_SG         | (auto)  | Has no effect: the sub-group size is 16, or 32 with NV MMA                                                           |
+| LIBXSTREAM_OZAKI_RTM        | (auto)  | Register tiling M (power of two). Auto: 2 (Intel, NV MMA), 4 (Intel 256-GRF without bit 2 of OZAKI_FLAGS), 1 (other) |
+| LIBXSTREAM_OZAKI_RTN        | (auto)  | Register tiling N. Auto: 8 (NV MMA Sch.2), 2 (Intel, NVIDIA), 1 (other)                                              |
+| LIBXSTREAM_OZAKI_SB         | 1       | Sch.1: slice-block width for the pair loop; must divide the slice count                                              |
+| LIBXSTREAM_OZAKI_WGS_MAX    | (auto)  | Work-group size ceiling for tile selection (0=hardware bound). Auto: 4 sub-groups on non-Intel GPUs, else 0          |
+| LIBXSTREAM_OZAKI_TILE_SAT   | (auto)  | Tile selection keeps at least compute units / LIBXSTREAM_OZAKI_TILE_SAT work-groups. Auto: 16, 1 on non-Intel GPUs              |
+| LIBXSTREAM_OZAKI_KU         | 2       | K-loop unroll factor. Auto: 2, 4 (NVIDIA dp4a, Sch.2), 1 (mma.sync, not adjustable); wgmma: see NVIDIA               |
+| LIBXSTREAM_OZAKI_RC         | 8       | DPAS repeat count (8 or 4)                                                                                           |
+| LIBXSTREAM_OZAKI_BIGGRF     | (auto)  | Override 256-GRF detection (0=off, 1=on). HIER defaults to 128; LIBXSTREAM_BIGGRF applies if this is unset           |
+| LIBXSTREAM_OZAKI_LU         | 0       | Loop-unroll hints: -2=all loops, -1=none, 0=inner loops, 1=inner loops and outer loops not unrolled                  |
+| LIBXSTREAM_OZAKI_PREFETCH   | 0       | Sch.1: enable prefetching                                                                                            |
+| LIBXSTREAM_OZAKI_SCALAR_ACC | 0       | Sch.1: force scalar accumulation                                                                                     |
+| LIBXSTREAM_OZAKI_DEFINES    | (unset) | Extra build options (e.g. -DNAME=value) for the Scheme-1 and Scheme-2 kernel programs                                |
+| LIBXSTREAM_OZAKI_WG         | 0       | Read but has no effect                                                                                               |
+| LIBXSTREAM_OZAKI_SG         | (auto)  | Has no effect: the sub-group size is 16, or 32 with NV MMA                                                           |
 
 `OZAKI_TM` and `OZAKI_TN` take effect only together and not under
 warp-group MMA (reported at `OZAKI_VERBOSE=1`); otherwise the output
 tile is chosen per call from M and N, keeping enough work-groups to fill
-the compute units (`OZAKI_TILE_SAT`).
+the compute units (`LIBXSTREAM_OZAKI_TILE_SAT`).
 
 On Intel GPUs the register tiling is chosen per call as well:
 `OZAKI_VERBOSE=3` prints the range (e.g. `rtm=2..4`) and the `JIT` line
-the value used (`rt=`). Setting `OZAKI_RTM` or `OZAKI_RTN` disables this
+the value used (`rt=`). Setting `LIBXSTREAM_OZAKI_RTM` or `LIBXSTREAM_OZAKI_RTN` disables this
 for both; the one not set keeps its base value.
 
 Kernels are compiled on first use per tile, register tiling and
@@ -250,33 +254,33 @@ count) and kept for later calls.
 
 | Variable     | Default | Description                                                     |
 |--------------|---------|-----------------------------------------------------------------|
-| OZAKI_CACHE  | 0       | Preprocessing cache bitmask: 1=A, 2=B, 3=both (or any negative) |
-| OZAKI_ARENA  | (auto)  | Device scratch arena in MB (0=off). Auto: on if no pool         |
-| OZAKI_NPANEL | 1       | Sch.2: N-panel width (0=auto, 1=disable). See below             |
+| LIBXSTREAM_OZAKI_CACHE  | 0       | Preprocessing cache bitmask: 1=A, 2=B, 3=both (or any negative) |
+| LIBXSTREAM_OZAKI_ARENA  | (auto)  | Device scratch arena in MB (0=off). Auto: on if no pool         |
+| LIBXSTREAM_OZAKI_NPANEL | 1       | Sch.2: N-panel width (0=auto, 1=disable). See below             |
 
-`OZAKI_CACHE` assumes that the content at a cached pointer does not
+`LIBXSTREAM_OZAKI_CACHE` assumes that the content at a cached pointer does not
 change between calls; enable it when A or B stays constant. Only
-`OZAKI_CACHE=0` disables it: a negative value is another spelling of 3.
+`LIBXSTREAM_OZAKI_CACHE=0` disables it: a negative value is another spelling of 3.
 Scheme-1 calls on cached operands also skip the occupancy readback.
 
-`OZAKI_ARENA` keeps the per-call device scratch (operand planes, residue
+`LIBXSTREAM_OZAKI_ARENA` keeps the per-call device scratch (operand planes, residue
 planes, device copy of C) in one allocation for the life of the context.
 Unset, it is on wherever LIBXSTREAM has no device memory pool.
-`OZAKI_ARENA=0` restores per-call allocation. A positive value caps the
+`LIBXSTREAM_OZAKI_ARENA=0` restores per-call allocation. A positive value caps the
 arena in MB and also enables it where a pool exists (e.g.
 `LIBXSTREAM_USM` on NVIDIA); a call needing more than the cap falls back
 per buffer, and a first call that exceeds it gets no arena at all.
 `ozaki_scratch_size` reports the requirement. Planes kept by
-`OZAKI_CACHE` are never carved from the arena. A caller that owns device
+`LIBXSTREAM_OZAKI_CACHE` are never carved from the arena. A caller that owns device
 memory can supply it with `ozaki_scratch_size`/`ozaki_scratch_set` (the
 benchmark does so under `OZAKI_SCRATCH=1`); the LIBXS interceptor relies
 on the default.
 
-`OZAKI_NPANEL=0` (Scheme 2) splits N into panels whose upload,
+`LIBXSTREAM_OZAKI_NPANEL=0` (Scheme 2) splits N into panels whose upload,
 preprocessing, GEMM and download overlap; a value above 1 sets the panel
 width (rounded up to the tile). Panelling is skipped with too few tiles
 per panel, `N` not above the tile width, K-grouping, device-resident
-operands, or a B cache (`OZAKI_CACHE=2` or 3), which takes precedence.
+operands, or a B cache (`LIBXSTREAM_OZAKI_CACHE=2` or 3), which takes precedence.
 With `transb`, B is uploaded whole. The panel slots are `OZAKI_NSLOTS`
 (compile-time, 2 by default).
 

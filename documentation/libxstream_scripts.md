@@ -2,12 +2,12 @@
 
 Helper scripts for building, inspecting, and maintaining LIBXSTREAM.
 
-## tool\_checkabi.sh
+## tool\_checkabi.py
 
-Checks the ABI (Application Binary Interface) stability of the LIBXSTREAM shared library. The script uses `nm` to extract exported symbols from `lib/*.so` (or `lib/*.a` as fallback) and verifies that no previously published symbol has been removed or renamed compared to an earlier baseline (`.abi.txt`). Non-conforming symbol names cause an immediate error.
+Checks the ABI (Application Binary Interface) stability of the LIBXSTREAM shared library. The script uses `nm` to extract exported symbols from `lib/*.so` (or `lib/*.a` as fallback) and verifies that no previously published symbol has been removed or renamed compared to the baseline (`.abi.txt`). New symbols are added to the baseline, and non-conforming symbol names are an error. The baseline begins with the settings specific to LIBXSTREAM: symbols of a dependency (`# foreign:`), a plugin not checked (`# exclude:`), and namespaces besides `libxstream_` (`# prefix:`). The script is maintained in LIBXS.
 
 ```bash
-scripts/tool_checkabi.sh
+scripts/tool_checkabi.py
 ```
 
 **NOTE**: For full coverage the library must be built with `make STATIC=0 SYM=1` (or `DBG=1`) so that symbol information is present.

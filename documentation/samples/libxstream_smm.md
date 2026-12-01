@@ -208,7 +208,7 @@ built on demand) found via `LIBXSROOT`, a sibling `libxs`, or
 rebuild a model by hand:
 
 ```bash
-predict_params.x rf trees8 params/tune_multiply_PVC.csv params/tune_multiply_PVC.bin
+predict_params.x knn params/tune_multiply_PVC.csv params/tune_multiply_PVC.bin
 ```
 
 ### Loading Parameters
