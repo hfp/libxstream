@@ -7,70 +7,69 @@
 * Further information: https://github.com/hfp/libxstream/                     *
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
-#include "ozaki_opencl.h"
-#include "ozaki_kernels.h"
+#include "libxstream_ozaki.h"
 #include <libxs/libxs_hash.h>
 #include <libxs/libxs_mem.h>
 #include <libxs/libxs_timer.h>
 
 /* Descriptor strides the probe's marker states, as OZAKI_WGMMA_DESC does in ozaki2.cl. */
-#define OZAKI_WGMMA_SBO 8
-#define OZAKI_WGMMA_LBO(BN) (BN)
+#define LIBXSTREAM_OZAKI_WGMMA_SBO 8
+#define LIBXSTREAM_OZAKI_WGMMA_LBO(BN) (BN)
 
 /* Mirrors OZAKI_TZ_BIAS in ozaki2.cl: the complement the kernels report. */
-#define OZAKI_TZ_BIAS_HOST 64
+#define LIBXSTREAM_OZAKI_TZ_BIAS_HOST 64
 
-/* Bytes of staged B a work-group may hold, which is what ozaki_wgmma_probe validates. */
-#define OZAKI_WGMMA_RING_MAX 131072
+/* Bytes of staged B a work-group may hold, which is what libxstream_ozaki_wgmma_probe validates. */
+#define LIBXSTREAM_OZAKI_WGMMA_RING_MAX 131072
 
 /**
- * Device scratch arena (see ozaki_scratch_t). Sub-allocations are aligned well
+ * Device scratch arena (see libxstream_ozaki_scratch_t). Sub-allocations are aligned well
  * past what the kernels need, because the arena's whole purpose is to be handed
  * out in a few large pieces: the residue planes are read as 16-byte vectors and
  * the operand planes as uint4, so anything coarser than 16 is free, and a page
  * keeps a piece from sharing a cache line with its neighbour.
  */
-#define OZAKI_SCRATCH_ALIGN 4096
+#define LIBXSTREAM_OZAKI_SCRATCH_ALIGN 4096
 
-/* Values the 64-bit mul_hi is checked on (ozaki_mulhi_probe). */
-#define OZAKI_MULHI_PROBE_N 8
+/* Values the 64-bit mul_hi is checked on (libxstream_ozaki_mulhi_probe). */
+#define LIBXSTREAM_OZAKI_MULHI_PROBE_N 8
 
-/* Seconds a probe kernel runs at least, so the launch does not dominate (ozaki_carrier_probe). */
-#define OZAKI_CARRIER_PROBE_SECONDS 2E-3
+/* Seconds a probe kernel runs at least, so the launch does not dominate (libxstream_ozaki_carrier_probe). */
+#define LIBXSTREAM_OZAKI_CARRIER_PROBE_SECONDS 2E-3
 
 
 /**
  * Local helper functions (static) to manage kernel argument setup and launches.
  * These were kept local to avoid adding new translation units for the sample.
  */
-static void ozaki_cache_check(ozaki_context_t* ctx, const void* a, const void* b, int M, int N, int K, int lda, int ldb, int ta,
+static void libxstream_ozaki_cache_check(libxstream_ozaki_t* ctx, const void* a, const void* b, int M, int N, int K, int lda, int ldb, int ta,
   int tb, size_t as_size, size_t bs_size, size_t expa_size, size_t expb_size, void** d_as, void** d_bs, void** d_expa_g,
   void** d_expb_g, int* cache_hit_a, int* cache_hit_b);
-static void ozaki_cache_update(ozaki_context_t* ctx, int result, const void* a, const void* b, int M, int N, int K, int lda,
+static void libxstream_ozaki_cache_update(libxstream_ozaki_t* ctx, int result, const void* a, const void* b, int M, int N, int K, int lda,
   int ldb, int ta, int tb, size_t as_size, size_t bs_size, size_t expa_size, size_t expb_size, void* d_as, void* d_bs,
   void* d_expa_g, void* d_expb_g, int prev_owned, int* cache_hit_a, int* cache_hit_b);
-static int ozaki_set_ptr_base(cl_kernel kern, cl_int* i, const void* ptr, size_t elsize, int wide);
-static int ozaki_enqueue_preprocess(ozaki_context_t* ctx, libxstream_stream_t* stream, cl_kernel kern, void* d_src, void* d_slices,
+static int libxstream_ozaki_set_ptr_base(cl_kernel kern, cl_int* i, const void* ptr, size_t elsize, int wide);
+static int libxstream_ozaki_enqueue_preprocess(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern, void* d_src, void* d_slices,
   void* d_exp, size_t expsize, int M, int K, int ld, int trans, int k_pad, int pad, int bm_pre, int bk_pre, void* d_occ,
   int kmajor);
-static int ozaki_enqueue_scale_beta(
-  ozaki_context_t* ctx, libxstream_stream_t* stream, cl_kernel kern_scale, void* d_cg, int M, int N, int ldc, double beta);
-static int ozaki_launch_fused(ozaki_context_t* ctx, libxstream_stream_t* stream, cl_kernel kern_g, cl_kernel kern_r,
+static int libxstream_ozaki_enqueue_scale_beta(
+  libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_scale, void* d_cg, int M, int N, int ldc, double beta);
+static int libxstream_ozaki_launch_fused(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_g, cl_kernel kern_r,
   void* d_as, void* d_bs, void* d_expa_g, void* d_expb_g, size_t expsize, void* d_cg, void* d_res, int M, int N, int k_pad,
   int n_pad, int ldc, int m_pad, int tm, int tn, int ntm, int ntn, double alpha, int first_pair, int use_double, int reduce);
-static int ozaki_launch_reduce(ozaki_context_t* ctx, libxstream_stream_t* stream, cl_kernel kern_r, void* d_res,
+static int libxstream_ozaki_launch_reduce(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_r, void* d_res,
   void* d_expa_g, void* d_expb_g, void* d_cg, int M, int N, int ldc, int tm, int tn, int ntm, int ntn, double alpha,
   int first_pair, int use_double);
-static cl_kernel ozaki_get_fused_kernel(ozaki_context_t* ctx, int cutoff, int bounds, int tm, int tn, int rtm, int rtn);
-static int ozaki_npanel_memory(const ozaki_context_t* ctx, int N, int nblk_m, int tn);
-static int ozaki_crt_npanel(const ozaki_context_t* ctx, int M, int N, int K, int dev, int n_kgroups, int cacheable_b);
-static const ozaki_crt_kernel_set_t* ozaki_get_crt_kernel(ozaki_context_t* ctx, int bounds, int tm, int tn, int rtm, int rtn);
+static cl_kernel libxstream_ozaki_get_fused_kernel(libxstream_ozaki_t* ctx, int cutoff, int bounds, int tm, int tn, int rtm, int rtn);
+static int libxstream_ozaki_npanel_memory(const libxstream_ozaki_t* ctx, int N, int nblk_m, int tn);
+static int libxstream_ozaki_crt_npanel(const libxstream_ozaki_t* ctx, int M, int N, int K, int dev, int n_kgroups, int cacheable_b);
+static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(libxstream_ozaki_t* ctx, int bounds, int tm, int tn, int rtm, int rtn);
 /**
  * Replace a source-built program by its spliced, sm_90a counterpart. On any
  * failure the program is released and NULL is returned through it, so the caller
  * refuses the kernel: an unspliced marker kernel would compute zeros silently.
  */
-static void ozaki_wgmma_program(const ozaki_context_t* ctx, const char* name,
+static void libxstream_ozaki_wgmma_program(const libxstream_ozaki_t* ctx, const char* name,
   int maxnreg, cl_program* program)
 {
   char* binary = NULL;
@@ -79,7 +78,7 @@ static void ozaki_wgmma_program(const ozaki_context_t* ctx, const char* name,
   cl_program spliced = NULL;
   int result = libxstream_opencl_program_binary(*program, &binary, &size);
   if (EXIT_SUCCESS == result) {
-    patched = ozaki_wgmma_splice(binary, size, "gemm_crt_fused", maxnreg);
+    patched = libxstream_ozaki_wgmma_splice(binary, size, "gemm_crt_fused", maxnreg);
     result = (NULL != patched) ? EXIT_SUCCESS : EXIT_FAILURE;
   }
   /**
@@ -141,7 +140,7 @@ static void ozaki_wgmma_program(const ozaki_context_t* ctx, const char* name,
  * and the tile request have already consumed, and would leave the fallback at
  * RTN=16, where the mma.sync kernel measured 21.5 against 15.4 ms.
  */
-int ozaki_wgmma_probe(const ozaki_context_t* ctx, int width, size_t lbytes)
+LIBXSTREAM_API_INTERN int libxstream_ozaki_wgmma_probe(const libxstream_ozaki_t* ctx, int width, size_t lbytes)
 {
   const int nacc = width / 2; /* RTN * XMX_FRAG accumulators per work-item */
   const unsigned int nvec = (unsigned int)(lbytes / 16);
@@ -170,7 +169,7 @@ int ozaki_wgmma_probe(const ozaki_context_t* ctx, int width, size_t lbytes)
       "  for (i = (int)get_local_id(0); i < %u; i += (int)get_local_size(0)) s[i] = (uint4)(0);\n"
       "  barrier(CLK_LOCAL_MEM_FENCE);\n"
       "  __asm__ volatile(\"// WGMMA_SLOT n%i %s sbo=%i lbo=%i d={",
-      nacc, nvec, width, etype, OZAKI_WGMMA_SBO, OZAKI_WGMMA_LBO(width));
+      nacc, nvec, width, etype, LIBXSTREAM_OZAKI_WGMMA_SBO, LIBXSTREAM_OZAKI_WGMMA_LBO(width));
     for (i = 0; i < nacc; ++i) {
       off += (size_t)LIBXS_SNPRINTF(source + off, cap - off, "%s%%%i", (0 != i) ? "," : "", i);
     }
@@ -195,7 +194,7 @@ int ozaki_wgmma_probe(const ozaki_context_t* ctx, int width, size_t lbytes)
     result = libxstream_opencl_program_binary(program, &binary, &size);
   }
   if (EXIT_SUCCESS == result) {
-    patched = ozaki_wgmma_splice(binary, size, "ozaki_wgmma_probe",
+    patched = libxstream_ozaki_wgmma_splice(binary, size, "ozaki_wgmma_probe",
       0 /*the probe measures the issue rate, so it keeps the default budget*/);
     result = (NULL != patched) ? EXIT_SUCCESS : EXIT_FAILURE;
   }
@@ -226,12 +225,12 @@ int ozaki_wgmma_probe(const ozaki_context_t* ctx, int width, size_t lbytes)
  * and launch calls: the probe then leaves no row in a LIBXSTREAM_PROFILE report
  * and no transfer in its totals, so a device that passes sees nothing of it.
  */
-int ozaki_mulhi_probe(int* emulate)
+LIBXSTREAM_API_INTERN int libxstream_ozaki_mulhi_probe(int* emulate)
 {
   const libxstream_opencl_stream_t* const stream = libxstream_opencl_stream_default();
   const uint64_t lit = ((uint64_t)2 << 32) | 1938325882u; /* 34 bits, like a level-2 Barrett constant */
   const cl_ulong seed = ((cl_ulong)0x9E3779B9u << 32) | 0x7F4A7C15u;
-  uint64_t out[OZAKI_MULHI_PROBE_N];
+  uint64_t out[LIBXSTREAM_OZAKI_MULHI_PROBE_N];
   char source[512];
   cl_program program = NULL;
   cl_kernel kernel = NULL;
@@ -249,7 +248,7 @@ int ozaki_mulhi_probe(int* emulate)
       "    x ^= x >> 7;\n"
       "    x ^= x << 17;\n"
       "  }\n}\n",
-      OZAKI_MULHI_PROBE_N, (unsigned long long)lit);
+      LIBXSTREAM_OZAKI_MULHI_PROBE_N, (unsigned long long)lit);
     result = (0 < n && (int)sizeof(source) > n) ? EXIT_SUCCESS : EXIT_FAILURE;
   }
   if (EXIT_SUCCESS == result) {
@@ -270,7 +269,7 @@ int ozaki_mulhi_probe(int* emulate)
     uint64_t x = seed;
     int i;
     *emulate = 0;
-    for (i = 0; i < OZAKI_MULHI_PROBE_N; ++i) {
+    for (i = 0; i < LIBXSTREAM_OZAKI_MULHI_PROBE_N; ++i) {
       const uint64_t xl = x & 0xFFFFFFFFu, xh = x >> 32, bl = lit & 0xFFFFFFFFu, bh = lit >> 32;
       const uint64_t lh = xl * bh, hl = xh * bl, mid = ((xl * bl) >> 32) + (lh & 0xFFFFFFFFu) + (hl & 0xFFFFFFFFu);
       if (xh * bh + (lh >> 32) + (hl >> 32) + (mid >> 32) != out[i]) *emulate = 1;
@@ -287,7 +286,7 @@ int ozaki_mulhi_probe(int* emulate)
 
 
 /* One launch of a carrier-probe kernel over n iterations, timed on the host. */
-static int ozaki_carrier_time(cl_kernel kernel, size_t gsize, size_t lsize, int n, double* seconds)
+static int libxstream_ozaki_carrier_time(cl_kernel kernel, size_t gsize, size_t lsize, int n, double* seconds)
 {
   const libxstream_opencl_stream_t* const stream = libxstream_opencl_stream_default();
   libxs_timer_tick_t t0 = 0, t1 = 0;
@@ -311,10 +310,10 @@ static int ozaki_carrier_time(cl_kernel kernel, size_t gsize, size_t lsize, int 
  * the ratio of operations per second. The iteration count grows until a launch runs
  * long enough to be timed; a slow device (a simulator) stops at the first.
  *
- * A plain launch, as ozaki_mulhi_probe, so a LIBXSTREAM_PROFILE report shows nothing
+ * A plain launch, as libxstream_ozaki_mulhi_probe, so a LIBXSTREAM_PROFILE report shows nothing
  * of it. The asm statements are volatile and need no result to stay.
  */
-int ozaki_carrier_probe(double* ratio)
+LIBXSTREAM_API_INTERN int libxstream_ozaki_carrier_probe(double* ratio)
 {
   static const char source[] =
     "#define S8(D0, D1, D2, D3) __asm__ volatile(\"mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 \" \\\n"
@@ -354,13 +353,13 @@ int ozaki_carrier_probe(double* ratio)
   CL_CHECK(result, clGetDeviceInfo(device, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof(cl_uint), &nunits, NULL));
   gsize = (0 < nunits ? (size_t)nunits : 1) * lsize;
   /* the int8 kernel, longer each time, until a launch can be timed; then both once more */
-  if (EXIT_SUCCESS == result) result = ozaki_carrier_time(kernel[0], gsize, lsize, n, &seconds[0]);
-  while (EXIT_SUCCESS == result && OZAKI_CARRIER_PROBE_SECONDS > seconds[0] && (1 << 20) > n) {
+  if (EXIT_SUCCESS == result) result = libxstream_ozaki_carrier_time(kernel[0], gsize, lsize, n, &seconds[0]);
+  while (EXIT_SUCCESS == result && LIBXSTREAM_OZAKI_CARRIER_PROBE_SECONDS > seconds[0] && (1 << 20) > n) {
     n *= 4;
-    result = ozaki_carrier_time(kernel[0], gsize, lsize, n, &seconds[0]);
+    result = libxstream_ozaki_carrier_time(kernel[0], gsize, lsize, n, &seconds[0]);
   }
-  if (EXIT_SUCCESS == result) result = ozaki_carrier_time(kernel[0], gsize, lsize, n, &seconds[0]);
-  if (EXIT_SUCCESS == result) result = ozaki_carrier_time(kernel[1], gsize, lsize, n, &seconds[1]);
+  if (EXIT_SUCCESS == result) result = libxstream_ozaki_carrier_time(kernel[0], gsize, lsize, n, &seconds[0]);
+  if (EXIT_SUCCESS == result) result = libxstream_ozaki_carrier_time(kernel[1], gsize, lsize, n, &seconds[1]);
   if (EXIT_SUCCESS == result) {
     /* m16n8k32 int8 is 8192 operations per instruction, m16n8k16 bf16 4096 */
     result = (0 < seconds[1]) ? EXIT_SUCCESS : EXIT_FAILURE;
@@ -383,7 +382,7 @@ int ozaki_carrier_probe(double* ratio)
  * front end on gfx90a (guarded by the fp8 MFMA, which is gated right), RDNA4's WMMA on
  * gfx1250, and RDNA3's on both of them. gfx1250 stops the probe: no path takes it yet.
  */
-int ozaki_amd_probe(void)
+LIBXSTREAM_API_INTERN int libxstream_ozaki_amd_probe(void)
 {
   static const char source[] =
     "typedef int v8i __attribute__((ext_vector_type(8)));\n"
@@ -424,7 +423,7 @@ int ozaki_amd_probe(void)
  * 64x256 +11%, 64x128 +20%), structurally, since a forced-narrow request is still
  * narrow. Three stages take half the depth to keep the two-stage footprint.
  *
- * The resident tile (ozaki_wgmma_resident) keeps two stages, no deferred wait and
+ * The resident tile (libxstream_ozaki_wgmma_resident) keeps two stages, no deferred wait and
  * half the ring, and all three were measured there rather than inherited from the
  * rule above, which was calibrated at one work-group per unit: with the second
  * work-group hiding latency, depth is what pays. Three stages lose 4..12% whether
@@ -432,13 +431,13 @@ int ozaki_amd_probe(void)
  * loses 7..10%. Enabling the deferred wait for 128x128 would change the resident
  * tile too, so it needs that measurement again.
  *
- * ozaki_gemm pads K to this depth: the K-loop has no tail, so a K_pad that is not
+ * libxstream_ozaki_enqueue pads K to this depth: the K-loop has no tail, so a K_pad that is not
  * a multiple of KU * BK would read past the residue planes.
  */
-static int ozaki_wgmma_depth(const ozaki_context_t* ctx, int tm, int tn, int* defer, int* stages)
+static int libxstream_ozaki_wgmma_depth(const libxstream_ozaki_t* ctx, int tm, int tn, int* defer, int* stages)
 {
   /* Pins the depth against the rule below, which is what lets a probe hold the round length. */
-  const char *const env_ku = getenv("OZAKI_WGMMA_KU");
+  const char *const env_ku = getenv("LIBXSTREAM_OZAKI_WGMMA_KU");
   const int ku_pin = (NULL != env_ku && 0 < atoi(env_ku)) ? atoi(env_ku) : 0;
   const int wku_n = (0 < tn && tn < ctx->tn_req) ? (ctx->ku * (ctx->tn_req / tn)) : ctx->ku;
   const int wku = (tm < ctx->tm_req && 4 <= wku_n) ? (wku_n / 2) : wku_n;
@@ -464,14 +463,14 @@ static int ozaki_wgmma_depth(const ozaki_context_t* ctx, int tm, int tn, int* de
     const int ncols = (128 >= tn) ? 256 : 512;
     wku_r = (0 != ku_pin) ? ku_pin : 16;
     while (1 < wku_r && (ncols < tn + stg * wku_r * ctx->bk_pre / 4
-      || OZAKI_WGMMA_RING_MAX < (size_t)stg * tn * wku_r * ctx->bk_pre))
+      || LIBXSTREAM_OZAKI_WGMMA_RING_MAX < (size_t)stg * tn * wku_r * ctx->bk_pre))
     {
       wku_r >>= 1;
     }
   }
   else { /* The ring is static local memory; the kernel refuses more than the probe validates. */
     /* Two resident work-groups share what the probe validated for one. */
-    const size_t ring_max = (0 != ozaki_wgmma_resident(ctx, tm, tn)) ? (OZAKI_WGMMA_RING_MAX / 2) : OZAKI_WGMMA_RING_MAX;
+    const size_t ring_max = (0 != libxstream_ozaki_wgmma_resident(ctx, tm, tn)) ? (LIBXSTREAM_OZAKI_WGMMA_RING_MAX / 2) : LIBXSTREAM_OZAKI_WGMMA_RING_MAX;
     wku_r = (0 != ku_pin) ? ku_pin : result;
     while (2 < wku_r && ring_max < (size_t)stg * tn * wku_r * ctx->bk_pre) wku_r >>= 1;
   }
@@ -479,7 +478,7 @@ static int ozaki_wgmma_depth(const ozaki_context_t* ctx, int tm, int tn, int* de
 }
 
 
-static int ozaki_scratch_owns(const ozaki_context_t* ctx, const void* ptr)
+static int libxstream_ozaki_scratch_owns(const libxstream_ozaki_t* ctx, const void* ptr)
 {
   return (NULL != ctx->scratch.ptr && NULL != ptr && (const char*)ptr >= (const char*)ctx->scratch.ptr &&
           (const char*)ptr < ((const char*)ctx->scratch.ptr + ctx->scratch.size));
@@ -493,7 +492,7 @@ static int ozaki_scratch_owns(const ozaki_context_t* ctx, const void* ptr)
  * out. Returns 0 when the arena is unavailable (busy, disabled, or too small to
  * grow into), which is not an error - the call then allocates per buffer.
  */
-static int ozaki_scratch_claim(ozaki_context_t* ctx, size_t nbytes)
+static int libxstream_ozaki_scratch_claim(libxstream_ozaki_t* ctx, size_t nbytes)
 {
   int result = 0;
   if (0 != ctx->scratch.limit && 0 != LIBXS_ATOMIC_TRYLOCK(&ctx->scratch.busy, LIBXS_ATOMIC_LOCKORDER)) {
@@ -513,7 +512,7 @@ static int ozaki_scratch_claim(ozaki_context_t* ctx, size_t nbytes)
 }
 
 
-static void ozaki_scratch_release(ozaki_context_t* ctx, int claimed)
+static void libxstream_ozaki_scratch_release(libxstream_ozaki_t* ctx, int claimed)
 {
   if (0 != claimed) {
     ctx->scratch.used = 0;
@@ -528,9 +527,9 @@ static void ozaki_scratch_release(ozaki_context_t* ctx, int claimed)
  * arena: only the device copy of C asks for the atomics hint, the rest goes
  * through the pooled path.
  */
-static int ozaki_scratch_alloc(ozaki_context_t* ctx, int claimed, void** ptr, size_t nbytes, int atomics)
+static int libxstream_ozaki_scratch_alloc(libxstream_ozaki_t* ctx, int claimed, void** ptr, size_t nbytes, int atomics)
 {
-  const size_t need = LIBXS_UP2(nbytes, OZAKI_SCRATCH_ALIGN);
+  const size_t need = LIBXS_UP2(nbytes, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
   int result;
   if (0 != claimed && need <= (ctx->scratch.size - ctx->scratch.used)) {
     *ptr = (char*)ctx->scratch.ptr + ctx->scratch.used;
@@ -540,21 +539,21 @@ static int ozaki_scratch_alloc(ozaki_context_t* ctx, int claimed, void** ptr, si
   else if (0 != atomics) {
     result = libxstream_mem_dev_allocate_hint(ptr, nbytes, libxstream_opencl_mem_hint_atomics);
   }
-  else result = OZAKI_DEV_ALLOC(ptr, nbytes);
+  else result = LIBXSTREAM_OZAKI_DEV_ALLOC(ptr, nbytes);
   return result;
 }
 
 
-static void ozaki_scratch_free(const ozaki_context_t* ctx, void* ptr, int atomics)
+static void libxstream_ozaki_scratch_free(const libxstream_ozaki_t* ctx, void* ptr, int atomics)
 {
-  if (NULL != ptr && 0 == ozaki_scratch_owns(ctx, ptr)) {
+  if (NULL != ptr && 0 == libxstream_ozaki_scratch_owns(ctx, ptr)) {
     if (0 != atomics) libxstream_mem_dev_deallocate_hint(ptr, libxstream_opencl_mem_hint_atomics);
-    else OZAKI_DEV_FREE(ptr);
+    else LIBXSTREAM_OZAKI_DEV_FREE(ptr);
   }
 }
 
 
-size_t ozaki_scratch_size(const ozaki_context_t* ctx, char transa, char transb, int M, int N, int K, int lda, int ldb, int ldc)
+LIBXSTREAM_API size_t libxstream_ozaki_scratch_size(const libxstream_ozaki_t* ctx, char transa, char transb, int M, int N, int K, int lda, int ldb, int ldc)
 {
   const size_t elem_size = ctx->use_double ? sizeof(double) : sizeof(float);
   const int ta = ('N' != transa && 'n' != transa);
@@ -568,27 +567,27 @@ size_t ozaki_scratch_size(const ozaki_context_t* ctx, char transa, char transb, 
    */
   const size_t tm = (0 < ctx->tm) ? (size_t)ctx->tm : 256;
   const size_t tn = (0 < ctx->tn) ? (size_t)ctx->tn : 256;
-  size_t result = LIBXS_UP2((size_t)ldc * N * elem_size, OZAKI_SCRATCH_ALIGN);
-  result += LIBXS_UP2((size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, OZAKI_SCRATCH_ALIGN);
-  result += LIBXS_UP2((size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, OZAKI_SCRATCH_ALIGN);
-  result += LIBXS_UP2((size_t)ctx->nmoduli * (M + tm) * (K + tm), OZAKI_SCRATCH_ALIGN);
-  result += LIBXS_UP2((size_t)ctx->nmoduli * (K + tm) * (N + tn), OZAKI_SCRATCH_ALIGN);
-  result += LIBXS_UP2(((size_t)(M + tm) + (N + tn)) * sizeof(cl_int), OZAKI_SCRATCH_ALIGN);
+  size_t result = LIBXS_UP2((size_t)ldc * N * elem_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+  result += LIBXS_UP2((size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+  result += LIBXS_UP2((size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+  result += LIBXS_UP2((size_t)ctx->nmoduli * (M + tm) * (K + tm), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+  result += LIBXS_UP2((size_t)ctx->nmoduli * (K + tm) * (N + tn), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+  result += LIBXS_UP2(((size_t)(M + tm) + (N + tn)) * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
   if (0 != ctx->unfuse) {
-    result += LIBXS_UP2((size_t)ctx->nmoduli * (M + tm) * (N + tn), OZAKI_SCRATCH_ALIGN);
+    result += LIBXS_UP2((size_t)ctx->nmoduli * (M + tm) * (N + tn), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
   }
   return result;
 }
 
 
-void* ozaki_scratch_get(const ozaki_context_t* ctx, size_t* nbytes)
+LIBXSTREAM_API_INTERN void* libxstream_ozaki_scratch_get(const libxstream_ozaki_t* ctx, size_t* nbytes)
 {
   if (NULL != nbytes) *nbytes = ctx->scratch.size;
   return ctx->scratch.ptr;
 }
 
 
-int ozaki_scratch_set(ozaki_context_t* ctx, void* dev_mem, size_t nbytes)
+LIBXSTREAM_API int libxstream_ozaki_scratch_set(libxstream_ozaki_t* ctx, void* dev_mem, size_t nbytes)
 {
   int result = EXIT_SUCCESS;
   LIBXS_ATOMIC_ACQUIRE(&ctx->scratch.busy, LIBXS_NPAUSE_LOCK, LIBXS_ATOMIC_LOCKORDER);
@@ -604,7 +603,7 @@ int ozaki_scratch_set(ozaki_context_t* ctx, void* dev_mem, size_t nbytes)
 }
 
 
-int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K, double alpha,
+LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K, double alpha,
   const void* a, int lda, const void* b, int ldb, double beta, void* c, int ldc, int dev)
 {
   const size_t elem_size = ctx->use_double ? sizeof(double) : sizeof(float);
@@ -658,7 +657,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
    * CRT stays reachable through kind==2. NVIDIA is handled separately below, and
    * for the opposite reason.
    */
-  { const int sq = ctx->ozflags & (OZAKI_TRIANGULAR | OZAKI_SYMMETRIZE);
+  { const int sq = ctx->ozflags & (LIBXSTREAM_OZAKI_TRIANGULAR | LIBXSTREAM_OZAKI_SYMMETRIZE);
     if (2 == ctx->kind) {
       use_scheme1 = 0;
     }
@@ -698,7 +697,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
     }
     else {
       const int co = ctx->cutoff_base - ctx->oztrim;
-      const int pairs = ozaki_count_pairs(ctx->nslices, co, sq);
+      const int pairs = libxstream_ozaki_count_pairs(ctx->nslices, co, sq);
       const double p = ctx->nmoduli;
       use_scheme1 = (0 < K && pairs < p + ctx->xover * p * p / K);
     }
@@ -719,14 +718,14 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
     const int bk_pre = ctx->bk_pre;
     const int bm_pre = ctx->bm_pre;
     const int bn_pre = ctx->bn_pre;
-    const ozaki_tile_t rt = ozaki_rtile_select(ctx, M, N, 0 /*Scheme 1*/);
-    const ozaki_tile_t tile = ozaki_tile_select(ctx, M, N, K, rt.m, rt.n);
+    const libxstream_ozaki_tile_t rt = libxstream_ozaki_rtile_select(ctx, M, N, 0 /*Scheme 1*/);
+    const libxstream_ozaki_tile_t tile = libxstream_ozaki_tile_select(ctx, M, N, K, rt.m, rt.n);
     const int tm = tile.m, tn = tile.n;
     int m_pad = LIBXS_UP(M, bm_pre);
     int n_pad = LIBXS_UP(N, bn_pre);
     const int nblk_gm = LIBXS_UPDIV(M, tm);
     const int nblk_gn = LIBXS_UPDIV(N, tn);
-    const int ntm = tm / (OZAKI_XMX_M(ctx) * rt.m), ntn = tn / (OZAKI_XMX_N(ctx) * rt.n);
+    const int ntm = tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rt.m), ntn = tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rt.n);
     const int cutoff = ctx->cutoff_base - ctx->oztrim;
     /**
      * K-group: size buffers for min(K, maxk), not full K.
@@ -763,30 +762,30 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
 
     /* Preprocessing cache: skip when K-grouping is active or a/b/c are device pointers */
     if (0 == dev && n_kgroups <= 1) {
-      ozaki_cache_check(ctx, a, b, M, N, K, lda, ldb, ta, tb, as_size, bs_size, expa_size, expb_size, &d_as, &d_bs, &d_expa_g,
+      libxstream_ozaki_cache_check(ctx, a, b, M, N, K, lda, ldb, ta, tb, as_size, bs_size, expa_size, expb_size, &d_as, &d_bs, &d_expa_g,
         &d_expb_g, &cache_hit_a, &cache_hit_b);
     }
 
     /* Claim the arena for this call: see the CRT path below for what it removes. */
     { size_t need = 0;
       if (0 == dev) {
-        need += LIBXS_UP2(c_nbytes, OZAKI_SCRATCH_ALIGN);
-        if (0 == cache_hit_a) need += LIBXS_UP2((size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, OZAKI_SCRATCH_ALIGN);
-        if (0 == cache_hit_b) need += LIBXS_UP2((size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, OZAKI_SCRATCH_ALIGN);
+        need += LIBXS_UP2(c_nbytes, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+        if (0 == cache_hit_a) need += LIBXS_UP2((size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+        if (0 == cache_hit_b) need += LIBXS_UP2((size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       }
       if (0 == cache_hit_a && 0 == cacheable_a) {
-        need += LIBXS_UP2(as_size, OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expa_size, OZAKI_SCRATCH_ALIGN);
+        need += LIBXS_UP2(as_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expa_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       }
       if (0 == cache_hit_b && 0 == cacheable_b) {
-        need += LIBXS_UP2(bs_size, OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expb_size, OZAKI_SCRATCH_ALIGN);
+        need += LIBXS_UP2(bs_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expb_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       }
-      need += 2 * LIBXS_UP2(occ_size, OZAKI_SCRATCH_ALIGN);
-      if (0 != need) claimed = ozaki_scratch_claim(ctx, need);
+      need += 2 * LIBXS_UP2(occ_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+      if (0 != need) claimed = libxstream_ozaki_scratch_claim(ctx, need);
     }
 
     /**
      * Allocate device memory (skip cached sides and host-preprocessed sides).
-     * When dev != 0, a/b/c are already device pointers (e.g. from ozaki_gemm_complex).
+     * When dev != 0, a/b/c are already device pointers (e.g. from libxstream_ozaki_enqueue_complex).
      * A cacheable side bypasses the arena (claimed=0): see the CRT path below.
      */
     if (0 != dev) {
@@ -796,27 +795,27 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
     }
     else {
       if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-        result = ozaki_scratch_alloc(ctx, claimed, &d_ag, (size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, 0);
+        result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_ag, (size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, 0);
       }
       if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-        result = ozaki_scratch_alloc(ctx, claimed, &d_bg, (size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, 0);
+        result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_bg, (size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, 0);
       }
-      if (EXIT_SUCCESS == result) result = ozaki_scratch_alloc(ctx, claimed, &d_cg, c_nbytes, 1 /*atomics*/);
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cg, c_nbytes, 1 /*atomics*/);
     }
     /* Int-indexed buffers ahead of the residue planes, which are indexed with a long. */
     if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-      result = ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_expa_g, expa_size, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_expa_g, expa_size, 0);
     }
     if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-      result = ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_expb_g, expb_size, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_expb_g, expb_size, 0);
     }
-    if (EXIT_SUCCESS == result) result = ozaki_scratch_alloc(ctx, claimed, &d_occ_a, occ_size, 0);
-    if (EXIT_SUCCESS == result) result = ozaki_scratch_alloc(ctx, claimed, &d_occ_b, occ_size, 0);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_occ_a, occ_size, 0);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_occ_b, occ_size, 0);
     if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-      result = ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0);
     }
     if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-      result = ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0);
     }
 
     /**
@@ -843,7 +842,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
      */
     if (EXIT_SUCCESS == result && 1.0 != beta) {
       if (0.0 != beta) {
-        result = ozaki_enqueue_scale_beta(ctx, stream, ctx->kern_scale_beta, d_cg, M, N, ldc, beta);
+        result = libxstream_ozaki_enqueue_scale_beta(ctx, stream, ctx->kern_scale_beta, d_cg, M, N, ldc, beta);
       }
       else {
         result = libxstream_mem_zero(d_cg, 0, c_nbytes, stream);
@@ -890,12 +889,12 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
 
       /* Preprocess A for this K-group */
       if (0 == cache_hit_a && EXIT_SUCCESS == result) {
-        result = ozaki_enqueue_preprocess(ctx, stream_a, ctx->kern_preprocess_a, (char*)d_ag + a_off, d_as, d_expa_g, elem_size, M,
+        result = libxstream_ozaki_enqueue_preprocess(ctx, stream_a, ctx->kern_preprocess_a, (char*)d_ag + a_off, d_as, d_expa_g, elem_size, M,
           K_len, lda, ta, k_pad, m_pad, bm_pre, bk_pre, d_occ_a, 0 /*kmajor*/);
       }
       /* Preprocess B for this K-group */
       if (0 == cache_hit_b && EXIT_SUCCESS == result) {
-        result = ozaki_enqueue_preprocess(ctx, stream_b, ctx->kern_preprocess_b, (char*)d_bg + b_off, d_bs, d_expb_g, elem_size, N,
+        result = libxstream_ozaki_enqueue_preprocess(ctx, stream_b, ctx->kern_preprocess_b, (char*)d_bg + b_off, d_bs, d_expb_g, elem_size, N,
           K_len, ldb, tb, k_pad, n_pad, bn_pre, bk_pre, d_occ_b, 0 /*kmajor*/);
       }
 
@@ -928,9 +927,9 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
         }
         /* Launch GEMM for this K-group */
         { const int bounds = (0 != M % tm || 0 != N % tn);
-          { cl_kernel kern_g = ozaki_get_fused_kernel(ctx, eff_cutoff, bounds, tm, tn, rt.m, rt.n);
+          { cl_kernel kern_g = libxstream_ozaki_get_fused_kernel(ctx, eff_cutoff, bounds, tm, tn, rt.m, rt.n);
             if (NULL != kern_g) {
-              result = ozaki_launch_fused(ctx, stream, kern_g, NULL /*kern_r*/, d_as, d_bs, d_expa_g, d_expb_g, elem_size, d_cg,
+              result = libxstream_ozaki_launch_fused(ctx, stream, kern_g, NULL /*kern_r*/, d_as, d_bs, d_expa_g, d_expb_g, elem_size, d_cg,
                 NULL /*d_res*/, M, N, k_pad, n_pad, ldc, m_pad, tm,
                 tn, ntm, ntn, alpha, first_pair, ctx->use_double, 1 /*reduce*/);
             }
@@ -947,7 +946,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
      */
     if (0 == dev && n_kgroups <= 1) {
       const int prev_owned = (0 != cache_hit_a || 0 != cache_hit_b);
-      ozaki_cache_update(ctx, result, a, b, M, N, K, lda, ldb, ta, tb, as_size, bs_size, expa_size, expb_size, d_as, d_bs, d_expa_g,
+      libxstream_ozaki_cache_update(ctx, result, a, b, M, N, K, lda, ldb, ta, tb, as_size, bs_size, expa_size, expb_size, d_as, d_bs, d_expa_g,
         d_expb_g, prev_owned, &cache_hit_a, &cache_hit_b);
     }
 
@@ -976,21 +975,21 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
     }
 
     if (0 == dev) {
-      ozaki_scratch_free(ctx, d_ag, 0);
-      ozaki_scratch_free(ctx, d_bg, 0);
-      ozaki_scratch_free(ctx, d_cg, 1 /*atomics*/);
+      libxstream_ozaki_scratch_free(ctx, d_ag, 0);
+      libxstream_ozaki_scratch_free(ctx, d_bg, 0);
+      libxstream_ozaki_scratch_free(ctx, d_cg, 1 /*atomics*/);
     }
-    ozaki_scratch_free(ctx, d_occ_a, 0);
-    ozaki_scratch_free(ctx, d_occ_b, 0);
+    libxstream_ozaki_scratch_free(ctx, d_occ_a, 0);
+    libxstream_ozaki_scratch_free(ctx, d_occ_b, 0);
     if (0 == cache_hit_a) { /* a carved plane is recognized and left to the arena */
-      ozaki_scratch_free(ctx, d_as, 0);
-      ozaki_scratch_free(ctx, d_expa_g, 0);
+      libxstream_ozaki_scratch_free(ctx, d_as, 0);
+      libxstream_ozaki_scratch_free(ctx, d_expa_g, 0);
     }
     if (0 == cache_hit_b) {
-      ozaki_scratch_free(ctx, d_bs, 0);
-      ozaki_scratch_free(ctx, d_expb_g, 0);
+      libxstream_ozaki_scratch_free(ctx, d_bs, 0);
+      libxstream_ozaki_scratch_free(ctx, d_expb_g, 0);
     }
-    ozaki_scratch_release(ctx, claimed);
+    libxstream_ozaki_scratch_release(ctx, claimed);
     if (0 != cache_hit_a || 0 != cache_hit_b) {
       LIBXS_ATOMIC_SUB_FETCH(&ctx->cache.nusers, 1, LIBXS_ATOMIC_LOCKORDER);
     }
@@ -1002,7 +1001,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
    * internally (full-K DPAS + Garner + Horner in one launch).
    */
   else if (NULL != ctx->crt_registry && 0 < K) {
-    const ozaki_crt_variant_t* const crt_var = ozaki_crt_variant(ctx, ctx->nmoduli);
+    const libxstream_ozaki_crt_variant_t* const crt_var = libxstream_ozaki_crt_variant(ctx, ctx->nmoduli);
     const int nmoduli_g = ctx->nmoduli;
     const int nmoduli_max = ctx->nmoduli_max;
     const int bk_pre = ctx->bk_pre;
@@ -1012,27 +1011,27 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
     const int n_kgroups = LIBXS_UPDIV(K, k_grp_size);
     const int cacheable_a = (0 != (ctx->cache.flags & 1));
     const int cacheable_b = (0 != (ctx->cache.flags & 2));
-    const int n_panel = ozaki_crt_npanel(ctx, M, N, LIBXS_MIN(K, k_grp_size), dev, n_kgroups, cacheable_b);
+    const int n_panel = libxstream_ozaki_crt_npanel(ctx, M, N, LIBXS_MIN(K, k_grp_size), dev, n_kgroups, cacheable_b);
     /* Selected for the panel, the extent each launch has: residency and saturation count its tiles. */
-    const ozaki_tile_t rt0 = ozaki_rtile_select(ctx, M, n_panel, 1 /*Scheme 2*/);
-    const ozaki_tile_t tile = ozaki_tile_select(ctx, M, n_panel, LIBXS_MIN(K, k_grp_size), rt0.m, rt0.n);
+    const libxstream_ozaki_tile_t rt0 = libxstream_ozaki_rtile_select(ctx, M, n_panel, 1 /*Scheme 2*/);
+    const libxstream_ozaki_tile_t tile = libxstream_ozaki_tile_select(ctx, M, n_panel, LIBXS_MIN(K, k_grp_size), rt0.m, rt0.n);
     const int tm = tile.m, tn = tile.n;
     /**
      * wgmma covers the whole tile width in one instruction, so RTN is the width in
      * sub-tiles: a tile the saturation floor narrowed narrows the tiling with it.
      */
-    const int rtn_g = (0 != ctx->wgmma) ? (tn / OZAKI_XMX_N(ctx)) : rt0.n;
+    const int rtn_g = (0 != ctx->wgmma) ? (tn / LIBXSTREAM_OZAKI_XMX_N(ctx)) : rt0.n;
     int m_pad = LIBXS_UP(M, bm_pre);
     int n_pad;
     const int nblk_gm = LIBXS_UPDIV(M, tm);
-    const int ntm = tm / (OZAKI_XMX_M(ctx) * rt0.m), ntn = tn / (OZAKI_XMX_N(ctx) * rtn_g);
+    const int ntm = tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rt0.m), ntn = tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rtn_g);
     /**
      * K-group: size buffers for min(K, maxk), not full K.
      * maxk=0 means no grouping (full K in one pass).
      */
     const int k_grp_max = K < k_grp_size ? K : k_grp_size;
     /* K padded to the depth the specialization stages, since its K-loop has no tail. */
-    const int ku_bk = ((0 != ctx->wgmma) ? ozaki_wgmma_depth(ctx, tm, tn, NULL, NULL) : ctx->ku) * bk_pre;
+    const int ku_bk = ((0 != ctx->wgmma) ? libxstream_ozaki_wgmma_depth(ctx, tm, tn, NULL, NULL) : ctx->ku) * bk_pre;
     int k_grp_pad = LIBXS_UP(k_grp_max, ku_bk);
     /**
      * N-panel pipeline. Each panel owns a disjoint column block of B and C, so
@@ -1047,13 +1046,13 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
      * buffer must hold all of B, whereas panels materialize one column block
      * per slot. The two are alternative ways to avoid the same work - reuse
      * across calls versus overlap within a call. Caching keeps precedence
-     * (an explicit OZAKI_CACHE request is honored unchanged); it is the
+     * (an explicit LIBXSTREAM_OZAKI_CACHE request is honored unchanged); it is the
      * absence of a B-cache request - the default - that enables panelling.
      */
     const int npanels = LIBXS_UPDIV(N, n_panel);
     /* Per-panel B upload: only when a panel is a contiguous column block. */
     const int b_panel_h2d = (0 == dev && 1 < npanels && 0 == tb) ? 1 : 0;
-    const int nslots = (1 < npanels) ? OZAKI_NSLOTS : 1;
+    const int nslots = (1 < npanels) ? LIBXSTREAM_OZAKI_NSLOTS : 1;
     const int nblk_pn = LIBXS_UPDIV(n_panel, tn); /* tiles per panel (n_panel is a tn multiple) */
     size_t as_size, bs_size, expa_size, expb_size, bs_slot, bs_used, expb_slot;
     void *d_as = NULL, *d_bs = NULL;
@@ -1063,7 +1062,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
     int cache_hit_a = 0, cache_hit_b = 0;
     int claimed = 0;
     int kg;
-    /* Both residue planes carry the fragment's own element under bf16 (ozaki_common.cl). */
+    /* Both residue planes carry the fragment's own element under bf16 (libxstream_ozaki_common.cl). */
     const size_t bs_esz = (0 != ctx->use_bf16) ? 2 : 1, as_esz = bs_esz;
 
     if (k_grp_pad < 64) k_grp_pad = 64;
@@ -1101,12 +1100,12 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
      * never both apply and no masking is needed here.
      */
     if (0 == dev && n_kgroups <= 1) {
-      ozaki_cache_check(ctx, a, b, M, N, K, lda, ldb, ta, tb, as_size, bs_size, expa_size, expb_size, &d_as, &d_bs, &d_expa_g,
+      libxstream_ozaki_cache_check(ctx, a, b, M, N, K, lda, ldb, ta, tb, as_size, bs_size, expa_size, expb_size, &d_as, &d_bs, &d_expa_g,
         &d_expb_g, &cache_hit_a, &cache_hit_b);
     }
     /**
      * Claim the scratch arena for this call, sized to what this call carves and
-     * not to the upper bound ozaki_scratch_size reports: a cache hit removes an
+     * not to the upper bound libxstream_ozaki_scratch_size reports: a cache hit removes an
      * operand upload and panelling shrinks the residue planes.
      *
      * The residue planes of the operands are carved too, but only where caching
@@ -1118,24 +1117,24 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
      */
     { size_t need = 0;
       if (0 == dev) { /* a/b/c are host matrices, hence staged on the device */
-        need += LIBXS_UP2(c_nbytes, OZAKI_SCRATCH_ALIGN);
-        if (0 == cache_hit_a) need += LIBXS_UP2((size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, OZAKI_SCRATCH_ALIGN);
-        if (0 == cache_hit_b) need += LIBXS_UP2((size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, OZAKI_SCRATCH_ALIGN);
+        need += LIBXS_UP2(c_nbytes, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+        if (0 == cache_hit_a) need += LIBXS_UP2((size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+        if (0 == cache_hit_b) need += LIBXS_UP2((size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       }
       if (0 == cache_hit_a && 0 == cacheable_a) {
-        need += LIBXS_UP2(as_size, OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expa_size, OZAKI_SCRATCH_ALIGN);
+        need += LIBXS_UP2(as_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expa_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       }
       if (0 == cache_hit_b && 0 == cacheable_b) {
-        need += LIBXS_UP2(bs_size, OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expb_size, OZAKI_SCRATCH_ALIGN);
+        need += LIBXS_UP2(bs_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expb_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       }
-      if (0 != ctx->unfuse) need += LIBXS_UP2((size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn, OZAKI_SCRATCH_ALIGN);
-      if (0 != ctx->tzdetect) need += LIBXS_UP2(2 * sizeof(cl_int), OZAKI_SCRATCH_ALIGN);
-      if (0 != need) claimed = ozaki_scratch_claim(ctx, need);
+      if (0 != ctx->unfuse) need += LIBXS_UP2((size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+      if (0 != ctx->tzdetect) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+      if (0 != need) claimed = libxstream_ozaki_scratch_claim(ctx, need);
     }
 
     /**
      * Allocate device memory (skip cached sides and host-preprocessed sides).
-     * When dev != 0, a/b/c are already device pointers (e.g. from ozaki_gemm_complex).
+     * When dev != 0, a/b/c are already device pointers (e.g. from libxstream_ozaki_enqueue_complex).
      */
     if (0 != dev) {
       LIBXS_UNION_ASSIGN(void*, d_ag, const void*, a);
@@ -1144,35 +1143,35 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
     }
     else {
       if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-        result = ozaki_scratch_alloc(ctx, claimed, &d_ag, (size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, 0);
+        result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_ag, (size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, 0);
       }
       if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-        result = ozaki_scratch_alloc(ctx, claimed, &d_bg, (size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, 0);
+        result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_bg, (size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, 0);
       }
-      if (EXIT_SUCCESS == result) result = ozaki_scratch_alloc(ctx, claimed, &d_cg, c_nbytes, 1 /*atomics*/);
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cg, c_nbytes, 1 /*atomics*/);
     }
     /**
      * A plane that will be handed to the cache must not come from the arena:
      * passing claimed=0 for a cacheable side selects the allocator that can
-     * outlive the call, which is what ozaki_cache_update takes ownership of. The
+     * outlive the call, which is what libxstream_ozaki_cache_update takes ownership of. The
      * int-indexed buffers come first, ahead of the planes a long indexes.
      */
     if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-      result = ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_expa_g, expa_size, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_expa_g, expa_size, 0);
     }
     if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-      result = ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_expb_g, expb_size, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_expb_g, expb_size, 0);
     }
     /* Two counters: the trimmable low bits of A and of B, minimised over the operand. */
     if (EXIT_SUCCESS == result && 0 != ctx->tzdetect) {
-      result = ozaki_scratch_alloc(ctx, claimed, &d_tz, 2 * sizeof(cl_int), 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_tz, 2 * sizeof(cl_int), 0);
       if (EXIT_SUCCESS == result) result = libxstream_mem_zero(d_tz, 0, 2 * sizeof(cl_int), stream);
     }
     if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-      result = ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0);
     }
     if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-      result = ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0);
     }
     /**
      * Residue planes for the unfused reconstruction: one byte per modulus and per
@@ -1182,7 +1181,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
      * it is launched with. Never cached: it is scratch between two kernels.
      */
     if (EXIT_SUCCESS == result && 0 != ctx->unfuse) {
-      result = ozaki_scratch_alloc(ctx, claimed, &d_res, (size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_res, (size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn, 0);
     }
 
     /**
@@ -1210,7 +1209,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
 
     /* Scale C when beta != 0 and beta != 1 (once, before K-group loop) */
     if (EXIT_SUCCESS == result && 1.0 != beta && 0.0 != beta) {
-      result = ozaki_enqueue_scale_beta(ctx, stream, ctx->kern_crt_scale_beta, d_cg, M, N, ldc, beta);
+      result = libxstream_ozaki_enqueue_scale_beta(ctx, stream, ctx->kern_crt_scale_beta, d_cg, M, N, ldc, beta);
     }
     first_tile = (0.0 == beta) ? 1 : 0;
 
@@ -1252,7 +1251,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
         result = libxstream_mem_zero(d_expa_g, 0, expa_size, stream_a);
         if (EXIT_SUCCESS == result && m_pad > M) result = libxstream_mem_zero(d_as, 0, as_size, stream_a);
         if (EXIT_SUCCESS == result) {
-          result = ozaki_enqueue_preprocess(ctx, stream_a, crt_var->kern_preprocess_a, (char*)d_ag + a_off, d_as, d_expa_g,
+          result = libxstream_ozaki_enqueue_preprocess(ctx, stream_a, crt_var->kern_preprocess_a, (char*)d_ag + a_off, d_as, d_expa_g,
             sizeof(cl_int), M, K_len, lda, ta, k_pad, m_pad, bm_pre, bk_pre, d_tz, 1 /*kmajor*/);
         }
       }
@@ -1264,7 +1263,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
        * B preprocessing on stream_b, panel pj's GEMM on stream, and panel
        * pj-1's C download on stream_a. The slot events are what decouple them:
        * a panel reusing slot s waits only on the GEMM that consumed slot s
-       * (OZAKI_NSLOTS panels back), not on the immediately preceding one.
+       * (LIBXSTREAM_OZAKI_NSLOTS panels back), not on the immediately preceding one.
        */
       for (pj = 0; pj < npanels && EXIT_SUCCESS == result; ++pj) {
         const int nb = pj * n_panel;
@@ -1312,7 +1311,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
             result = libxstream_mem_zero(d_bs_s, 0, bs_used, stream_b);
           }
           if (EXIT_SUCCESS == result) {
-            result = ozaki_enqueue_preprocess(ctx, stream_b, crt_var->kern_preprocess_b, (char*)d_bg + b_off + bp_off, d_bs_s,
+            result = libxstream_ozaki_enqueue_preprocess(ctx, stream_b, crt_var->kern_preprocess_b, (char*)d_bg + b_off + bp_off, d_bs_s,
               d_expb_s, sizeof(cl_int), N_len, K_len, ldb, tb, k_pad, n_pad, bn_pre, bk_pre,
               (NULL != d_tz) ? ((char*)d_tz + sizeof(cl_int)) : NULL, 0 /*kmajor*/);
           }
@@ -1328,9 +1327,9 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
          */
         if (EXIT_SUCCESS == result) {
           const int bounds = (0 != M % tm || 0 != N_len % tn);
-          const ozaki_crt_kernel_set_t* const kset = ozaki_get_crt_kernel(ctx, bounds, tm, tn, rt0.m, rtn_g);
+          const libxstream_ozaki_crt_kernel_set_t* const kset = libxstream_ozaki_get_crt_kernel(ctx, bounds, tm, tn, rt0.m, rtn_g);
           if (NULL != kset) {
-            result = ozaki_launch_fused(ctx, stream, kset->kern_fused, kset->kern_reduce, d_as, d_bs_s, d_expa_g, d_expb_s,
+            result = libxstream_ozaki_launch_fused(ctx, stream, kset->kern_fused, kset->kern_reduce, d_as, d_bs_s, d_expa_g, d_expb_s,
               sizeof(cl_int), (char*)d_cg + cp_off, d_res, M, N_len, k_pad, n_pad, ldc, m_pad, tm, tn, ntm, ntn, alpha,
               first_tile, ctx->use_double, 1 /*reduce*/);
           }
@@ -1360,7 +1359,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
      */
     if (0 == dev && n_kgroups <= 1) {
       const int prev_owned = (0 != cache_hit_a || 0 != cache_hit_b);
-      ozaki_cache_update(ctx, result, a, b, M, N, K, lda, ldb, ta, tb, as_size, bs_size, expa_size, expb_size, d_as, d_bs, d_expa_g,
+      libxstream_ozaki_cache_update(ctx, result, a, b, M, N, K, lda, ldb, ta, tb, as_size, bs_size, expa_size, expb_size, d_as, d_bs, d_expa_g,
         d_expb_g, prev_owned, &cache_hit_a, &cache_hit_b);
     }
 
@@ -1390,9 +1389,9 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
     }
 
     if (0 == dev) {
-      ozaki_scratch_free(ctx, d_ag, 0);
-      ozaki_scratch_free(ctx, d_bg, 0);
-      ozaki_scratch_free(ctx, d_cg, 1 /*atomics*/);
+      libxstream_ozaki_scratch_free(ctx, d_ag, 0);
+      libxstream_ozaki_scratch_free(ctx, d_bg, 0);
+      libxstream_ozaki_scratch_free(ctx, d_cg, 1 /*atomics*/);
     }
     /**
      * What the data's precision actually was. The kernels report the complement so a
@@ -1407,26 +1406,26 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
       if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
       if (EXIT_SUCCESS == result) {
         const int sig = ctx->use_double ? 53 : 24;
-        const int tza = (0 < tz[0]) ? LIBXS_MIN(OZAKI_TZ_BIAS_HOST - tz[0], sig - 1) : 0;
-        const int tzb = (0 < tz[1]) ? LIBXS_MIN(OZAKI_TZ_BIAS_HOST - tz[1], sig - 1) : 0;
+        const int tza = (0 < tz[0]) ? LIBXS_MIN(LIBXSTREAM_OZAKI_TZ_BIAS_HOST - tz[0], sig - 1) : 0;
+        const int tzb = (0 < tz[1]) ? LIBXS_MIN(LIBXSTREAM_OZAKI_TZ_BIAS_HOST - tz[1], sig - 1) : 0;
         const int uniform = LIBXS_MIN(tza, tzb);
-        const int np_min = ozaki_crt_moduli(sig - uniform, ctx->crt_lgk);
+        const int np_min = libxstream_ozaki_crt_moduli(sig - uniform, ctx->crt_lgk);
         fprintf(stderr, "INFO OZAKI: data carries %i of %i significand bits (spare A=%i B=%i)"
                         " -> %i moduli suffice, %i in use (OZAKI_TRIM=%i)\n",
           sig - uniform, sig, tza, tzb, np_min, ctx->nmoduli, ctx->nmoduli - np_min);
       }
-      ozaki_scratch_free(ctx, d_tz, 0);
+      libxstream_ozaki_scratch_free(ctx, d_tz, 0);
     }
-    ozaki_scratch_free(ctx, d_res, 0); /* scratch, never cached */
+    libxstream_ozaki_scratch_free(ctx, d_res, 0); /* scratch, never cached */
     if (0 == cache_hit_a) { /* a carved plane is recognized and left to the arena */
-      ozaki_scratch_free(ctx, d_as, 0);
-      ozaki_scratch_free(ctx, d_expa_g, 0);
+      libxstream_ozaki_scratch_free(ctx, d_as, 0);
+      libxstream_ozaki_scratch_free(ctx, d_expa_g, 0);
     }
     if (0 == cache_hit_b) {
-      ozaki_scratch_free(ctx, d_bs, 0);
-      ozaki_scratch_free(ctx, d_expb_g, 0);
+      libxstream_ozaki_scratch_free(ctx, d_bs, 0);
+      libxstream_ozaki_scratch_free(ctx, d_expb_g, 0);
     }
-    ozaki_scratch_release(ctx, claimed);
+    libxstream_ozaki_scratch_release(ctx, claimed);
     if (0 != cache_hit_a || 0 != cache_hit_b) {
       LIBXS_ATOMIC_SUB_FETCH(&ctx->cache.nusers, 1, LIBXS_ATOMIC_LOCKORDER);
     }
@@ -1438,7 +1437,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
    * stale preprocessed data from before the write would be used.
    */
   if (0 != ctx->cache.flags) {
-    ozaki_invalidate_cache(ctx, c, c);
+    libxstream_ozaki_invalidate(ctx, c, c);
   }
 
   return result;
@@ -1460,7 +1459,7 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
  * INT_MAX at a large K_pad/N_pad (nmoduli * k_pad * n_pad), while the matrices
  * stay within int.
  */
-static int ozaki_set_ptr_base(cl_kernel kern, cl_int* i, const void* ptr, size_t elsize, int wide)
+static int libxstream_ozaki_set_ptr_base(cl_kernel kern, cl_int* i, const void* ptr, size_t elsize, int wide)
 {
   libxstream_opencl_info_memptr_t info;
   size_t offset = 0;
@@ -1497,7 +1496,7 @@ static int ozaki_set_ptr_base(cl_kernel kern, cl_int* i, const void* ptr, size_t
  * preprocess_a_crt_dense wants the latter, and the shape is declared per kernel
  * via reqd_work_group_size, so the two must agree.
  */
-static int ozaki_enqueue_preprocess(ozaki_context_t* ctx, libxstream_stream_t* stream, cl_kernel kern, void* d_src, void* d_slices,
+static int libxstream_ozaki_enqueue_preprocess(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern, void* d_src, void* d_slices,
   void* d_exp, size_t expsize, int M, int K, int ld, int trans, int k_pad, int pad, int bm_pre, int bk_pre, void* d_occ,
   int kmajor)
 {
@@ -1519,17 +1518,17 @@ static int ozaki_enqueue_preprocess(ozaki_context_t* ctx, libxstream_stream_t* s
   {
     const size_t elsize = ctx->use_double ? sizeof(double) : sizeof(float);
     cl_int i = 0;
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern, &i, d_src, elsize, 0 /*int*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &i, d_src, elsize, 0 /*int*/);
     CL_CHECK(result, clSetKernelArg(kern, i++, sizeof(int), &M));
     CL_CHECK(result, clSetKernelArg(kern, i++, sizeof(int), &K));
     CL_CHECK(result, clSetKernelArg(kern, i++, sizeof(int), &ld));
     CL_CHECK(result, clSetKernelArg(kern, i++, sizeof(int), &trans));
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern, &i, d_slices, 1 /*char*/, 1 /*long*/);
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern, &i, d_exp, expsize, 0 /*int*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &i, d_slices, 1 /*char*/, 1 /*long*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &i, d_exp, expsize, 0 /*int*/);
     CL_CHECK(result, clSetKernelArg(kern, i++, sizeof(int), &k_pad));
     CL_CHECK(result, clSetKernelArg(kern, i++, sizeof(int), &pad));
     if (NULL != d_occ) {
-      if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern, &i, d_occ, sizeof(cl_int), 0 /*int*/);
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &i, d_occ, sizeof(cl_int), 0 /*int*/);
     }
   }
   CL_CHECK(result, libxstream_opencl_launch(stream, kern, 2, NULL, global, local, 0, NULL, NULL));
@@ -1537,8 +1536,8 @@ static int ozaki_enqueue_preprocess(ozaki_context_t* ctx, libxstream_stream_t* s
 }
 
 
-static int ozaki_enqueue_scale_beta(
-  ozaki_context_t* ctx, libxstream_stream_t* stream, cl_kernel kern_scale, void* d_cg, int M, int N, int ldc, double beta)
+static int libxstream_ozaki_enqueue_scale_beta(
+  libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_scale, void* d_cg, int M, int N, int ldc, double beta)
 {
   int result = EXIT_SUCCESS;
   size_t global_s[2], local_s[2];
@@ -1549,7 +1548,7 @@ static int ozaki_enqueue_scale_beta(
   {
     const size_t elsize = ctx->use_double ? sizeof(double) : sizeof(float);
     cl_int i = 0;
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern_scale, &i, d_cg, elsize, 0 /*int*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_scale, &i, d_cg, elsize, 0 /*int*/);
     CL_CHECK(result, clSetKernelArg(kern_scale, i++, sizeof(int), &M));
     CL_CHECK(result, clSetKernelArg(kern_scale, i++, sizeof(int), &N));
     CL_CHECK(result, clSetKernelArg(kern_scale, i++, sizeof(int), &ldc));
@@ -1567,10 +1566,10 @@ static int ozaki_enqueue_scale_beta(
 }
 
 
-static cl_kernel ozaki_get_fused_kernel(ozaki_context_t* ctx, int cutoff, int bounds, int tm, int tn, int rtm, int rtn)
+static cl_kernel libxstream_ozaki_get_fused_kernel(libxstream_ozaki_t* ctx, int cutoff, int bounds, int tm, int tn, int rtm, int rtn)
 {
-  ozaki_kernel_key_t key;
-  ozaki_kernel_set_t* kset;
+  libxstream_ozaki_kernel_key_t key;
+  libxstream_ozaki_kernel_set_t* kset;
   memset(&key, 0, sizeof(key));
   key.cutoff = cutoff;
   key.bounds = bounds;
@@ -1578,15 +1577,15 @@ static cl_kernel ozaki_get_fused_kernel(ozaki_context_t* ctx, int cutoff, int bo
   key.tn = tn;
   key.rtm = rtm;
   key.rtn = rtn;
-  kset = (ozaki_kernel_set_t*)libxs_registry_get(ctx->kernel_registry, &key,
+  kset = (libxstream_ozaki_kernel_set_t*)libxs_registry_get(ctx->kernel_registry, &key,
     sizeof(key), libxs_registry_lock(ctx->kernel_registry));
   if (NULL == kset || NULL == kset->kern_fused) {
     LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, &ctx->kernel_lock);
-    kset = (ozaki_kernel_set_t*)libxs_registry_get(ctx->kernel_registry, &key,
+    kset = (libxstream_ozaki_kernel_set_t*)libxs_registry_get(ctx->kernel_registry, &key,
       sizeof(key), libxs_registry_lock(ctx->kernel_registry));
     if (NULL == kset || NULL == kset->kern_fused) {
       char flags[1408];
-      ozaki_kernel_set_t newset;
+      libxstream_ozaki_kernel_set_t newset;
       cl_program program = NULL;
       int n;
       memset(&newset, 0, sizeof(newset));
@@ -1596,7 +1595,7 @@ static cl_kernel ozaki_get_fused_kernel(ozaki_context_t* ctx, int cutoff, int bo
           ctx->base_flags, tm, tn, rtm, rtn, cutoff, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "");
         LIBXS_UNUSED(n);
         if (EXIT_SUCCESS == libxstream_opencl_program(
-              0, OPENCL_KERNELS_SOURCE_OZAKI1, pname, flags,
+              0, libxstream_ozaki_source(1), pname, flags,
               ctx->base_options, NULL, NULL, NULL, 0, &program))
         {
           libxstream_opencl_kernel_query(program, "gemm_fused", &newset.kern_fused);
@@ -1604,7 +1603,7 @@ static cl_kernel ozaki_get_fused_kernel(ozaki_context_t* ctx, int cutoff, int bo
       }
       if (NULL != program) clReleaseProgram(program);
       if (NULL != newset.kern_fused) {
-        kset = (ozaki_kernel_set_t*)libxs_registry_set(ctx->kernel_registry, &key,
+        kset = (libxstream_ozaki_kernel_set_t*)libxs_registry_set(ctx->kernel_registry, &key,
           sizeof(key), &newset, sizeof(newset), libxs_registry_lock(ctx->kernel_registry));
       }
       if (0 > ctx->verbosity || 2 < ctx->verbosity) {
@@ -1618,10 +1617,10 @@ static cl_kernel ozaki_get_fused_kernel(ozaki_context_t* ctx, int cutoff, int bo
 }
 
 
-static const ozaki_crt_kernel_set_t* ozaki_get_crt_kernel(ozaki_context_t* ctx, int bounds, int tm, int tn, int rtm, int rtn)
+static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(libxstream_ozaki_t* ctx, int bounds, int tm, int tn, int rtm, int rtn)
 {
-  ozaki_crt_kernel_key_t key;
-  ozaki_crt_kernel_set_t* kset;
+  libxstream_ozaki_crt_kernel_key_t key;
+  libxstream_ozaki_crt_kernel_set_t* kset;
   memset(&key, 0, sizeof(key));
   key.bounds = bounds;
   key.tm = tm;
@@ -1629,33 +1628,33 @@ static const ozaki_crt_kernel_set_t* ozaki_get_crt_kernel(ozaki_context_t* ctx, 
   key.rtm = rtm;
   key.rtn = rtn;
   key.nmoduli = ctx->nmoduli;
-  kset = (ozaki_crt_kernel_set_t*)libxs_registry_get(ctx->crt_registry, &key,
+  kset = (libxstream_ozaki_crt_kernel_set_t*)libxs_registry_get(ctx->crt_registry, &key,
     sizeof(key), libxs_registry_lock(ctx->crt_registry));
   if (NULL == kset || NULL == kset->kern_fused) {
     LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, &ctx->kernel_lock);
-    kset = (ozaki_crt_kernel_set_t*)libxs_registry_get(ctx->crt_registry, &key,
+    kset = (libxstream_ozaki_crt_kernel_set_t*)libxs_registry_get(ctx->crt_registry, &key,
       sizeof(key), libxs_registry_lock(ctx->crt_registry));
     if (NULL == kset || NULL == kset->kern_fused) {
       /* An explicit cap wins over the one the resident tile derives. */
-      const int maxnreg = (0 != ctx->maxnreg) ? ctx->maxnreg : ozaki_wgmma_resident(ctx, tm, tn);
+      const int maxnreg = (0 != ctx->maxnreg) ? ctx->maxnreg : libxstream_ozaki_wgmma_resident(ctx, tm, tn);
       char base[sizeof(ctx->crt_flags) + 1024]; /* context flags plus the modulus tables */
       char flags[sizeof(base) + 256]; /* and every specialization suffix below */
-      ozaki_crt_kernel_set_t newset;
+      libxstream_ozaki_crt_kernel_set_t newset;
       cl_program program = NULL;
       memset(&newset, 0, sizeof(newset));
       { char pname[64], options_grf[sizeof(ctx->crt_options) + 32];
         const char* options = ctx->crt_options;
         int defer = 0, stages = 2;
-        const int wku = ozaki_wgmma_depth(ctx, tm, tn, &defer, &stages);
+        const int wku = libxstream_ozaki_wgmma_depth(ctx, tm, tn, &defer, &stages);
         char spec[64];
         /* The modulus count sizes the reconstruction tables, so it belongs in the base and in the name. */
-        ozaki_crt_base_flags(ctx, base, sizeof(base));
+        libxstream_ozaki_crt_base_flags(ctx, base, sizeof(base));
         LIBXS_SNPRINTF(pname, sizeof(pname), "oz2_%dx%d_r%dx%d_p%d%s", tm, tn, rtm, rtn, ctx->nmoduli,
           0 != bounds ? "b" : "");
         /* NWAIT is what the buffers buy, and the kernel clamps it to STAGES-3 either way. */
         LIBXS_SNPRINTF(spec, sizeof(spec), " -DOZAKI_WGMMA_STAGES=%i -DOZAKI_WGMMA_NWAIT=%i",
           stages, LIBXS_MAX(stages - 3, 0));
-        if (0 != ctx->crt_grf256 && 16 <= rtm * rtn) { /* the registers the 4x4 tile spends; see ozaki_init */
+        if (0 != ctx->crt_grf256 && 16 <= rtm * rtn) { /* the registers the 4x4 tile spends; see libxstream_ozaki_init */
           LIBXS_SNPRINTF(options_grf, sizeof(options_grf), "%s -cl-intel-256-GRF-per-thread", ctx->crt_options);
           options = options_grf;
         }
@@ -1671,10 +1670,10 @@ static const ozaki_crt_kernel_set_t* ozaki_get_crt_kernel(ozaki_context_t* ctx, 
             base, tm, tn, rtm, rtn, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "");
         }
         if (EXIT_SUCCESS == libxstream_opencl_program(
-              0, OPENCL_KERNELS_SOURCE_OZAKI2, pname, flags,
+              0, libxstream_ozaki_source(2), pname, flags,
               options, NULL, NULL, NULL, 0, &program))
         {
-          if (1 == ctx->wgmma) ozaki_wgmma_program(ctx, pname, maxnreg, &program);
+          if (1 == ctx->wgmma) libxstream_ozaki_wgmma_program(ctx, pname, maxnreg, &program);
           if (NULL != program) {
             libxstream_opencl_kernel_query(program, "gemm_crt_fused", &newset.kern_fused);
             if (0 != ctx->unfuse) {
@@ -1688,7 +1687,7 @@ static const ozaki_crt_kernel_set_t* ozaki_get_crt_kernel(ozaki_context_t* ctx, 
       }
       if (NULL != program) clReleaseProgram(program);
       if (NULL != newset.kern_fused) {
-        kset = (ozaki_crt_kernel_set_t*)libxs_registry_set(ctx->crt_registry, &key,
+        kset = (libxstream_ozaki_crt_kernel_set_t*)libxs_registry_set(ctx->crt_registry, &key,
           sizeof(key), &newset, sizeof(newset), libxs_registry_lock(ctx->crt_registry));
       }
       if (0 > ctx->verbosity || 2 < ctx->verbosity) {
@@ -1702,7 +1701,7 @@ static const ozaki_crt_kernel_set_t* ozaki_get_crt_kernel(ozaki_context_t* ctx, 
 }
 
 
-static int ozaki_launch_fused(ozaki_context_t* ctx, libxstream_stream_t* stream, cl_kernel kern_g, cl_kernel kern_r,
+static int libxstream_ozaki_launch_fused(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_g, cl_kernel kern_r,
   void* d_as, void* d_bs, void* d_expa_g, void* d_expb_g, size_t expsize, void* d_cg, void* d_res, int M, int N, int k_pad,
   int n_pad, int ldc, int m_pad, int tm, int tn, int ntm, int ntn, double alpha, int first_pair, int use_double, int reduce)
 {
@@ -1719,11 +1718,11 @@ static int ozaki_launch_fused(ozaki_context_t* ctx, libxstream_stream_t* stream,
   {
     const size_t elsize = use_double ? sizeof(double) : sizeof(float);
     cl_int i = 0;
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern_g, &i, d_as, 1 /*char*/, 1 /*long*/);
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern_g, &i, d_bs, 1 /*char*/, 1 /*long*/);
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern_g, &i, d_expa_g, expsize, 0 /*int*/);
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern_g, &i, d_expb_g, expsize, 0 /*int*/);
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern_g, &i, d_cg, elsize, 0 /*int*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_g, &i, d_as, 1 /*char*/, 1 /*long*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_g, &i, d_bs, 1 /*char*/, 1 /*long*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_g, &i, d_expa_g, expsize, 0 /*int*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_g, &i, d_expb_g, expsize, 0 /*int*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_g, &i, d_cg, elsize, 0 /*int*/);
     CL_CHECK(result, clSetKernelArg(kern_g, i++, sizeof(int), &M));
     CL_CHECK(result, clSetKernelArg(kern_g, i++, sizeof(int), &N));
     CL_CHECK(result, clSetKernelArg(kern_g, i++, sizeof(int), &k_pad));
@@ -1741,7 +1740,7 @@ static int ozaki_launch_fused(ozaki_context_t* ctx, libxstream_stream_t* stream,
     CL_CHECK(result, clSetKernelArg(kern_g, i++, sizeof(int), &first_pair));
     /* Residue planes: present only in the unfused build, hence set only there. */
     if (NULL != kern_r) {
-      if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern_g, &i, d_res, 1 /*char*/, 1 /*long*/);
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_g, &i, d_res, 1 /*char*/, 1 /*long*/);
     }
   }
   /**
@@ -1754,14 +1753,14 @@ static int ozaki_launch_fused(ozaki_context_t* ctx, libxstream_stream_t* stream,
   CL_CHECK(result, libxstream_opencl_launch_work(stream, kern_g, 2, NULL, global_g, local_g, 0, NULL, NULL,
                      2 * (size_t)M * (size_t)N * (size_t)k_pad, 0 /*nbytes*/));
   if (EXIT_SUCCESS == result && NULL != kern_r && 0 != reduce) {
-    result = ozaki_launch_reduce(ctx, stream, kern_r, d_res, d_expa_g, d_expb_g, d_cg, M, N, ldc, tm, tn, ntm, ntn, alpha,
+    result = libxstream_ozaki_launch_reduce(ctx, stream, kern_r, d_res, d_expa_g, d_expb_g, d_cg, M, N, ldc, tm, tn, ntm, ntn, alpha,
       first_pair, use_double);
   }
   return result;
 }
 
 
-static int ozaki_launch_reduce(ozaki_context_t* ctx, libxstream_stream_t* stream, cl_kernel kern_r, void* d_res,
+static int libxstream_ozaki_launch_reduce(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_r, void* d_res,
   void* d_expa_g, void* d_expb_g, void* d_cg, int M, int N, int ldc, int tm, int tn, int ntm, int ntn, double alpha,
   int first_pair, int use_double)
 {
@@ -1775,7 +1774,7 @@ static int ozaki_launch_reduce(ozaki_context_t* ctx, libxstream_stream_t* stream
    */
   {
     const size_t elsize = use_double ? sizeof(double) : sizeof(float);
-    const int nsub = (tm / (ntm * OZAKI_XMX_M(ctx))) * (tn / (ntn * OZAKI_XMX_N(ctx)));
+    const int nsub = (tm / (ntm * LIBXSTREAM_OZAKI_XMX_M(ctx))) * (tn / (ntn * LIBXSTREAM_OZAKI_XMX_N(ctx)));
     const int ntiles = LIBXS_UPDIV(M, tm) * LIBXS_UPDIV(N, tn);
     const int nsplit = (0 < ctx->nunits) ? LIBXS_MIN(nsub, LIBXS_UPDIV(2 * ctx->nunits, ntiles)) : nsub;
     size_t local_r[3], global_r[3];
@@ -1786,10 +1785,10 @@ static int ozaki_launch_reduce(ozaki_context_t* ctx, libxstream_stream_t* stream
     global_r[0] = (size_t)LIBXS_UPDIV(M, tm) * local_r[0];
     global_r[1] = (size_t)LIBXS_UPDIV(N, tn) * local_r[1];
     global_r[2] = (size_t)LIBXS_MAX(nsplit, 1);
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern_r, &i, d_res, 1 /*char*/, 1 /*long*/);
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern_r, &i, d_expa_g, sizeof(cl_int), 0 /*int*/);
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern_r, &i, d_expb_g, sizeof(cl_int), 0 /*int*/);
-    if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern_r, &i, d_cg, elsize, 0 /*int*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_r, &i, d_res, 1 /*char*/, 1 /*long*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_r, &i, d_expa_g, sizeof(cl_int), 0 /*int*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_r, &i, d_expb_g, sizeof(cl_int), 0 /*int*/);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_r, &i, d_cg, elsize, 0 /*int*/);
     CL_CHECK(result, clSetKernelArg(kern_r, i++, sizeof(int), &M));
     CL_CHECK(result, clSetKernelArg(kern_r, i++, sizeof(int), &N));
     CL_CHECK(result, clSetKernelArg(kern_r, i++, sizeof(int), &ldc));
@@ -1811,14 +1810,14 @@ static int ozaki_launch_reduce(ozaki_context_t* ctx, libxstream_stream_t* stream
 /**
  * N-panel width that bounds what scales with N - B's residue planes and the product
  * residues - by the panel rather than N: a memory policy, unlike the upload overlap
- * ozaki_npanel serves. Aims for twice OZAKI_NSLOTS equal panels, never below the tiles
- * that saturate the device; an explicit OZAKI_NPANEL width is honored.
+ * libxstream_ozaki_npanel serves. Aims for twice LIBXSTREAM_OZAKI_NSLOTS equal panels, never below the tiles
+ * that saturate the device; an explicit LIBXSTREAM_OZAKI_NPANEL width is honored.
  */
-static int ozaki_npanel_memory(const ozaki_context_t* ctx, int N, int nblk_m, int tn)
+static int libxstream_ozaki_npanel_memory(const libxstream_ozaki_t* ctx, int N, int nblk_m, int tn)
 {
   const int nwg_min = (0 < ctx->nunits) ? (ctx->nunits / ctx->tile_sat) : 32;
   const int ntile_min = LIBXS_UPDIV(nwg_min, nblk_m);
-  const int ntile_n = LIBXS_UPDIV(LIBXS_UPDIV(N, tn), 2 * OZAKI_NSLOTS);
+  const int ntile_n = LIBXS_UPDIV(LIBXS_UPDIV(N, tn), 2 * LIBXSTREAM_OZAKI_NSLOTS);
   int width = (1 < ctx->npanel) ? LIBXS_UP(ctx->npanel, tn) : (LIBXS_MAX(ntile_n, ntile_min) * tn);
   width = LIBXS_MAX(LIBXS_MIN(width, N), 1);
   /* Equal panels for that count: a remainder panel of a tile or two falls below the floor. */
@@ -1833,26 +1832,26 @@ static int ozaki_npanel_memory(const ozaki_context_t* ctx, int N, int nblk_m, in
  * upload overlap. The caller then selects the tile for the panel, which is what each
  * launch is.
  */
-static int ozaki_crt_npanel(const ozaki_context_t* ctx, int M, int N, int K, int dev, int n_kgroups, int cacheable_b)
+static int libxstream_ozaki_crt_npanel(const libxstream_ozaki_t* ctx, int M, int N, int K, int dev, int n_kgroups, int cacheable_b)
 {
   int result = N;
   if (n_kgroups <= 1 && 0 == cacheable_b) {
-    const ozaki_tile_t rt = ozaki_rtile_select(ctx, M, N, 1 /*Scheme 2*/);
-    const ozaki_tile_t tile = ozaki_tile_select(ctx, M, N, K, rt.m, rt.n);
-    result = (0 == dev) ? ozaki_npanel(ctx, M, N, tile.m, tile.n)
-                        : ozaki_npanel_memory(ctx, N, LIBXS_UPDIV(M, tile.m), tile.n);
+    const libxstream_ozaki_tile_t rt = libxstream_ozaki_rtile_select(ctx, M, N, 1 /*Scheme 2*/);
+    const libxstream_ozaki_tile_t tile = libxstream_ozaki_tile_select(ctx, M, N, K, rt.m, rt.n);
+    result = (0 == dev) ? libxstream_ozaki_npanel(ctx, M, N, tile.m, tile.n)
+                        : libxstream_ozaki_npanel_memory(ctx, N, LIBXS_UPDIV(M, tile.m), tile.n);
   }
   return result;
 }
 
 
 /* Residues of re+im into the third set from the first two (zgemm3m_sum), plane bytes per modulus. */
-static int ozaki_crt3m_sum(cl_kernel kern, libxstream_stream_t* stream, void* d_x3, size_t set_stride, size_t plane)
+static int libxstream_ozaki_crt3m_sum(cl_kernel kern, libxstream_stream_t* stream, void* d_x3, size_t set_stride, size_t plane)
 {
   const cl_long set = (cl_long)set_stride, pl = (cl_long)plane;
   size_t global = LIBXS_UPDIV(plane, 16);
   cl_int iarg = 0;
-  int result = ozaki_set_ptr_base(kern, &iarg, d_x3, 1 /*char*/, 1 /*long*/);
+  int result = libxstream_ozaki_set_ptr_base(kern, &iarg, d_x3, 1 /*char*/, 1 /*long*/);
   CL_CHECK(result, clSetKernelArg(kern, iarg++, sizeof(cl_long), &set));
   CL_CHECK(result, clSetKernelArg(kern, iarg++, sizeof(cl_long), &pl));
   CL_CHECK(result, libxstream_opencl_launch(stream, kern, 1, NULL, &global, NULL, 0, NULL, NULL));
@@ -1862,10 +1861,10 @@ static int ozaki_crt3m_sum(cl_kernel kern, libxstream_stream_t* stream, void* d_
 
 /**
  * Preprocess op(X) from its interleaved complex form into the re and im residue sets
- * (preprocess_a_crt3m/preprocess_b_crt3m), in the geometry ozaki_enqueue_preprocess uses:
+ * (preprocess_a_crt3m/preprocess_b_crt3m), in the geometry libxstream_ozaki_enqueue_preprocess uses:
  * one work-group per BM_PRE rows (A) or BN_PRE columns (B), looping over K itself.
  */
-static int ozaki_crt3m_preprocess(ozaki_context_t* ctx, libxstream_stream_t* stream, cl_kernel kern, int side,
+static int libxstream_ozaki_crt3m_preprocess(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern, int side,
   const void* d_z, int extent, int K, int ld, int trans, int conj, void* d_x3, size_t set_stride, void* d_exp, int K_pad,
   int pad)
 {
@@ -1887,15 +1886,15 @@ static int ozaki_crt3m_preprocess(ozaki_context_t* ctx, libxstream_stream_t* str
     global[0] = (size_t)LIBXS_UPDIV(extent, bx) * bx;
     global[1] = local[1];
   }
-  result = ozaki_set_ptr_base(kern, &iarg, d_z, elsize, 0 /*int*/);
+  result = libxstream_ozaki_set_ptr_base(kern, &iarg, d_z, elsize, 0 /*int*/);
   CL_CHECK(result, clSetKernelArg(kern, iarg++, sizeof(int), &extent));
   CL_CHECK(result, clSetKernelArg(kern, iarg++, sizeof(int), &K));
   CL_CHECK(result, clSetKernelArg(kern, iarg++, sizeof(int), &ld));
   CL_CHECK(result, clSetKernelArg(kern, iarg++, sizeof(int), &trans));
   CL_CHECK(result, clSetKernelArg(kern, iarg++, sizeof(int), &conj));
-  if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern, &iarg, d_x3, 1 /*char*/, 1 /*long*/);
+  if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &iarg, d_x3, 1 /*char*/, 1 /*long*/);
   CL_CHECK(result, clSetKernelArg(kern, iarg++, sizeof(cl_long), &set));
-  if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(kern, &iarg, d_exp, sizeof(cl_int), 0 /*int*/);
+  if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &iarg, d_exp, sizeof(cl_int), 0 /*int*/);
   CL_CHECK(result, clSetKernelArg(kern, iarg++, sizeof(int), &K_pad));
   CL_CHECK(result, clSetKernelArg(kern, iarg++, sizeof(int), &pad));
   CL_CHECK(result, libxstream_opencl_launch(stream, kern, 2, NULL, global, local, 0, NULL, NULL));
@@ -1904,21 +1903,21 @@ static int ozaki_crt3m_preprocess(ozaki_context_t* ctx, libxstream_stream_t* str
 
 
 /* Panel width, then the tile, register tiling and K staging depth of one M x panel launch. */
-static void ozaki_crt3m_geometry(const ozaki_context_t* ctx, int M, int N, int K, int* n_panel, ozaki_tile_t* rt0,
-  ozaki_tile_t* tile, int* rtn_g, int* ku_bk)
+static void libxstream_ozaki_crt3m_geometry(const libxstream_ozaki_t* ctx, int M, int N, int K, int* n_panel, libxstream_ozaki_tile_t* rt0,
+  libxstream_ozaki_tile_t* tile, int* rtn_g, int* ku_bk)
 {
-  { const ozaki_tile_t rt = ozaki_rtile_select(ctx, M, N, 1 /*Scheme 2*/);
-    const ozaki_tile_t whole = ozaki_tile_select(ctx, M, N, K, rt.m, rt.n);
-    *n_panel = ozaki_npanel_memory(ctx, N, LIBXS_UPDIV(M, whole.m), whole.n);
+  { const libxstream_ozaki_tile_t rt = libxstream_ozaki_rtile_select(ctx, M, N, 1 /*Scheme 2*/);
+    const libxstream_ozaki_tile_t whole = libxstream_ozaki_tile_select(ctx, M, N, K, rt.m, rt.n);
+    *n_panel = libxstream_ozaki_npanel_memory(ctx, N, LIBXS_UPDIV(M, whole.m), whole.n);
   }
-  *rt0 = ozaki_rtile_select(ctx, M, *n_panel, 1 /*Scheme 2*/);
-  *tile = ozaki_tile_select(ctx, M, *n_panel, K, rt0->m, rt0->n);
-  *rtn_g = (0 != ctx->wgmma) ? (tile->n / OZAKI_XMX_N(ctx)) : rt0->n;
-  *ku_bk = ((0 != ctx->wgmma) ? ozaki_wgmma_depth(ctx, tile->m, tile->n, NULL, NULL) : ctx->ku) * ctx->bk_pre;
+  *rt0 = libxstream_ozaki_rtile_select(ctx, M, *n_panel, 1 /*Scheme 2*/);
+  *tile = libxstream_ozaki_tile_select(ctx, M, *n_panel, K, rt0->m, rt0->n);
+  *rtn_g = (0 != ctx->wgmma) ? (tile->n / LIBXSTREAM_OZAKI_XMX_N(ctx)) : rt0->n;
+  *ku_bk = ((0 != ctx->wgmma) ? libxstream_ozaki_wgmma_depth(ctx, tile->m, tile->n, NULL, NULL) : ctx->ku) * ctx->bk_pre;
 }
 
 
-int ozaki_gemm_crt3m_kpad(ozaki_context_t* ctx, int M, int N, int K)
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt3m_kpad(libxstream_ozaki_t* ctx, int M, int N, int K)
 {
   int result = 0;
   const double min3m = (double)ctx->complex3m_min;
@@ -1926,13 +1925,13 @@ int ozaki_gemm_crt3m_kpad(ozaki_context_t* ctx, int M, int N, int K)
     && NULL != ctx->crt_registry && 0 < K
     && (0 < ctx->complex3m || min3m * min3m * min3m <= (double)M * N * K))
   {
-    const ozaki_crt_variant_t* const var = ozaki_crt_variant(ctx, ctx->nmoduli);
+    const libxstream_ozaki_crt_variant_t* const var = libxstream_ozaki_crt_variant(ctx, ctx->nmoduli);
     if (NULL != var && NULL != var->kern_pre3m_a && NULL != var->kern_pre3m_b && NULL != var->kern_sum3
       && NULL != var->kern_combine3)
     {
-      ozaki_tile_t rt0, tile;
+      libxstream_ozaki_tile_t rt0, tile;
       int n_panel, rtn_g, ku_bk, kh;
-      ozaki_crt3m_geometry(ctx, M, N, K, &n_panel, &rt0, &tile, &rtn_g, &ku_bk);
+      libxstream_ozaki_crt3m_geometry(ctx, M, N, K, &n_panel, &rt0, &tile, &rtn_g, &ku_bk);
       kh = LIBXS_UP(LIBXS_MAX(K, 64), ku_bk);
       /* One K-group: the bit budget then covers Re = T1 - T2, a sum over 2*KH terms. */
       if (0 >= ctx->maxk || 2 * kh <= ctx->maxk) result = kh;
@@ -1942,33 +1941,33 @@ int ozaki_gemm_crt3m_kpad(ozaki_context_t* ctx, int M, int N, int K)
 }
 
 
-int ozaki_gemm_crt3m(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K,
+LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K,
   int KH, const void* a, int lda, const void* b, int ldb, void* c2)
 {
-  const ozaki_crt_variant_t* const var = (0 < KH && KH == ozaki_gemm_crt3m_kpad(ctx, M, N, K))
-    ? ozaki_crt_variant(ctx, ctx->nmoduli) : NULL;
+  const libxstream_ozaki_crt_variant_t* const var = (0 < KH && KH == libxstream_ozaki_crt3m_kpad(ctx, M, N, K))
+    ? libxstream_ozaki_crt_variant(ctx, ctx->nmoduli) : NULL;
   int result = (NULL != var) ? EXIT_SUCCESS : EXIT_FAILURE;
   if (EXIT_SUCCESS == result) {
     const size_t elem_size = ctx->use_double ? sizeof(double) : sizeof(float);
     const int ta = ('N' != transa && 'n' != transa), ca = ('C' == transa || 'c' == transa);
     const int tb = ('N' != transb && 'n' != transb), cb = ('C' == transb || 'c' == transb);
     const int nmoduli_max = ctx->nmoduli_max;
-    ozaki_tile_t rt0, tile;
+    libxstream_ozaki_tile_t rt0, tile;
     int rtn_g, ku_bk, tm, tn, ntm, ntn, nblk_gm, nblk_pn, m_pad, n_pad, n_panel, npanels, nslots, pj, i;
     size_t as3_set, bs3_set, res_set, expa_size, expb_size, need = 0;
     void *d_as3 = NULL, *d_bs3 = NULL, *d_res = NULL, *d_expa = NULL, *d_expb = NULL;
     libxstream_stream_t* const sa = (NULL != ctx->stream_a) ? ctx->stream_a : stream;
     libxstream_stream_t* const sb = (NULL != ctx->stream_b) ? ctx->stream_b : stream;
     int claimed = 0;
-    ozaki_crt3m_geometry(ctx, M, N, K, &n_panel, &rt0, &tile, &rtn_g, &ku_bk);
+    libxstream_ozaki_crt3m_geometry(ctx, M, N, K, &n_panel, &rt0, &tile, &rtn_g, &ku_bk);
     tm = tile.m;
     tn = tile.n;
-    ntm = tm / (OZAKI_XMX_M(ctx) * rt0.m);
-    ntn = tn / (OZAKI_XMX_N(ctx) * rtn_g);
+    ntm = tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rt0.m);
+    ntn = tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rtn_g);
     nblk_gm = LIBXS_UPDIV(M, tm);
     m_pad = LIBXS_MAX(LIBXS_UP(M, ctx->bm_pre), nblk_gm * tm);
     npanels = LIBXS_UPDIV(N, n_panel);
-    nslots = (1 < npanels) ? OZAKI_NSLOTS : 1;
+    nslots = (1 < npanels) ? LIBXSTREAM_OZAKI_NSLOTS : 1;
     nblk_pn = LIBXS_UPDIV(n_panel, tn);
     n_pad = LIBXS_MAX(LIBXS_MAX(LIBXS_UP(n_panel, ctx->bn_pre), 64), nblk_pn * tn);
     /* Three sets per operand (re, im, re+im), each laid out like a real operand of K = KH. */
@@ -1977,16 +1976,16 @@ int ozaki_gemm_crt3m(ozaki_context_t* ctx, libxstream_stream_t* stream, char tra
     res_set = (size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn;
     expa_size = (size_t)nblk_gm * tm * sizeof(cl_int);
     expb_size = (size_t)npanels * nblk_pn * tn * sizeof(cl_int);
-    need += LIBXS_UP2(expa_size, OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expb_size, OZAKI_SCRATCH_ALIGN);
-    need += LIBXS_UP2(3 * as3_set, OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(nslots * 3 * bs3_set, OZAKI_SCRATCH_ALIGN);
-    need += LIBXS_UP2(3 * res_set, OZAKI_SCRATCH_ALIGN);
-    claimed = ozaki_scratch_claim(ctx, need);
+    need += LIBXS_UP2(expa_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expb_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+    need += LIBXS_UP2(3 * as3_set, LIBXSTREAM_OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(nslots * 3 * bs3_set, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+    need += LIBXS_UP2(3 * res_set, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+    claimed = libxstream_ozaki_scratch_claim(ctx, need);
     /* The exponents first: kernels index them with an int, the residue planes with a long. */
-    result = ozaki_scratch_alloc(ctx, claimed, &d_expa, expa_size, 0);
-    if (EXIT_SUCCESS == result) result = ozaki_scratch_alloc(ctx, claimed, &d_expb, expb_size, 0);
-    if (EXIT_SUCCESS == result) result = ozaki_scratch_alloc(ctx, claimed, &d_as3, 3 * as3_set, 0);
-    if (EXIT_SUCCESS == result) result = ozaki_scratch_alloc(ctx, claimed, &d_bs3, nslots * 3 * bs3_set, 0);
-    if (EXIT_SUCCESS == result) result = ozaki_scratch_alloc(ctx, claimed, &d_res, 3 * res_set, 0);
+    result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_expa, expa_size, 0);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_expb, expb_size, 0);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_as3, 3 * as3_set, 0);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_bs3, nslots * 3 * bs3_set, 0);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_res, 3 * res_set, 0);
 
     /**
      * A once on stream_a, straight from its interleaved form into the re and im sets, then
@@ -1999,10 +1998,10 @@ int ozaki_gemm_crt3m(ozaki_context_t* ctx, libxstream_stream_t* stream, char tra
     if (EXIT_SUCCESS == result) result = libxstream_mem_zero(d_expa, 0, expa_size, sa);
     if (EXIT_SUCCESS == result && m_pad > M) result = libxstream_mem_zero(d_as3, 0, 2 * as3_set, sa);
     if (EXIT_SUCCESS == result) {
-      result = ozaki_crt3m_preprocess(ctx, sa, var->kern_pre3m_a, 0 /*A*/, a, M, K, lda, ta, ca, d_as3, as3_set, d_expa, KH,
+      result = libxstream_ozaki_crt3m_preprocess(ctx, sa, var->kern_pre3m_a, 0 /*A*/, a, M, K, lda, ta, ca, d_as3, as3_set, d_expa, KH,
         m_pad);
     }
-    if (EXIT_SUCCESS == result) result = ozaki_crt3m_sum(var->kern_sum3, sa, d_as3, as3_set, (size_t)m_pad * KH);
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_crt3m_sum(var->kern_sum3, sa, d_as3, as3_set, (size_t)m_pad * KH);
     if (EXIT_SUCCESS == result) result = libxstream_event_record(ctx->evt_prep_a, sa);
     if (EXIT_SUCCESS == result) result = libxstream_stream_wait_event(stream, ctx->evt_prep_a);
     if (EXIT_SUCCESS == result) result = libxstream_mem_zero(d_expb, 0, expb_size, sb);
@@ -2015,23 +2014,23 @@ int ozaki_gemm_crt3m(ozaki_context_t* ctx, libxstream_stream_t* stream, char tra
       char* const c2_p = (char*)c2 + (size_t)nb * 2 * M * elem_size;
       /* op(B) column nb is complex element nb of a row of B when transposed, else column nb. */
       const char* const b_p = (const char*)b + (size_t)nb * (0 != tb ? 1 : ldb) * 2 * elem_size;
-      const ozaki_crt_kernel_set_t* const kset = ozaki_get_crt_kernel(ctx, (0 != M % tm || 0 != N_len % tn), tm, tn,
+      const libxstream_ozaki_crt_kernel_set_t* const kset = libxstream_ozaki_get_crt_kernel(ctx, (0 != M % tm || 0 != N_len % tn), tm, tn,
         rt0.m, rtn_g);
       if (NULL == kset || NULL == kset->kern_reduce) result = EXIT_FAILURE;
       /* A slot is reused once the products that read it, nslots panels back, are done. */
       if (EXIT_SUCCESS == result && pj >= nslots) result = libxstream_stream_wait_event(sb, ctx->evt_slot[slot]);
       if (EXIT_SUCCESS == result && n_pad > N_len) result = libxstream_mem_zero(d_bs3_s, 0, 2 * bs3_set, sb);
       if (EXIT_SUCCESS == result) {
-        result = ozaki_crt3m_preprocess(ctx, sb, var->kern_pre3m_b, 1 /*B*/, b_p, N_len, K, ldb, tb, cb, d_bs3_s, bs3_set,
+        result = libxstream_ozaki_crt3m_preprocess(ctx, sb, var->kern_pre3m_b, 1 /*B*/, b_p, N_len, K, ldb, tb, cb, d_bs3_s, bs3_set,
           d_expb_p, KH, n_pad);
       }
-      if (EXIT_SUCCESS == result) result = ozaki_crt3m_sum(var->kern_sum3, sb, d_bs3_s, bs3_set, (size_t)KH * n_pad);
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_crt3m_sum(var->kern_sum3, sb, d_bs3_s, bs3_set, (size_t)KH * n_pad);
       if (EXIT_SUCCESS == result) result = libxstream_event_record(ctx->evt_prep_b, sb);
       if (EXIT_SUCCESS == result) result = libxstream_stream_wait_event(stream, ctx->evt_prep_b);
 
       /* T1 = re*re, T2 = im*im, T3 = sum*sum, each an M x N_len x KH product stored as residues. */
       for (i = 0; i < 3 && EXIT_SUCCESS == result; ++i) {
-        result = ozaki_launch_fused(ctx, stream, kset->kern_fused, kset->kern_reduce, (char*)d_as3 + i * as3_set,
+        result = libxstream_ozaki_launch_fused(ctx, stream, kset->kern_fused, kset->kern_reduce, (char*)d_as3 + i * as3_set,
           d_bs3_s + i * bs3_set, d_expa, d_expb_p, sizeof(cl_int), c2_p, (char*)d_res + i * res_set, M, N_len, KH, n_pad,
           2 * M, m_pad, tm, tn, ntm, ntn, 1.0, 1, ctx->use_double, 0 /*reduce*/);
       }
@@ -2044,17 +2043,17 @@ int ozaki_gemm_crt3m(ozaki_context_t* ctx, libxstream_stream_t* stream, char tra
         const cl_long set = (cl_long)res_set, rplane = (cl_long)nblk_gm * tm * LIBXS_UPDIV(N_len, tn) * tn;
         size_t global = (size_t)LIBXS_UPDIV(rplane, 16);
         cl_int iarg = 0;
-        if (EXIT_SUCCESS == result) result = ozaki_set_ptr_base(var->kern_combine3, &iarg, d_res, 1 /*char*/, 1 /*long*/);
+        if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(var->kern_combine3, &iarg, d_res, 1 /*char*/, 1 /*long*/);
         CL_CHECK(result, clSetKernelArg(var->kern_combine3, iarg++, sizeof(cl_long), &set));
         CL_CHECK(result, clSetKernelArg(var->kern_combine3, iarg++, sizeof(cl_long), &rplane));
         CL_CHECK(result, libxstream_opencl_launch(stream, var->kern_combine3, 1, NULL, &global, NULL, 0, NULL, NULL));
       }
       if (EXIT_SUCCESS == result) {
-        result = ozaki_launch_reduce(ctx, stream, kset->kern_reduce, d_res, d_expa, d_expb_p, c2_p, M, N_len, 2 * M, tm, tn,
+        result = libxstream_ozaki_launch_reduce(ctx, stream, kset->kern_reduce, d_res, d_expa, d_expb_p, c2_p, M, N_len, 2 * M, tm, tn,
           ntm, ntn, 1.0, 1, ctx->use_double);
       }
       if (EXIT_SUCCESS == result) {
-        result = ozaki_launch_reduce(ctx, stream, kset->kern_reduce, (char*)d_res + 2 * res_set, d_expa, d_expb_p,
+        result = libxstream_ozaki_launch_reduce(ctx, stream, kset->kern_reduce, (char*)d_res + 2 * res_set, d_expa, d_expb_p,
           c2_p + (size_t)M * elem_size, M, N_len, 2 * M, tm, tn, ntm, ntn, 1.0, 1, ctx->use_double);
       }
       if (EXIT_SUCCESS == result) result = libxstream_event_record(ctx->evt_slot[slot], stream);
@@ -2062,18 +2061,18 @@ int ozaki_gemm_crt3m(ozaki_context_t* ctx, libxstream_stream_t* stream, char tra
     if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
     if (EXIT_SUCCESS == result && sa != stream) result = libxstream_stream_sync(sa);
     if (EXIT_SUCCESS == result && sb != stream) result = libxstream_stream_sync(sb);
-    ozaki_scratch_free(ctx, d_as3, 0);
-    ozaki_scratch_free(ctx, d_bs3, 0);
-    ozaki_scratch_free(ctx, d_res, 0);
-    ozaki_scratch_free(ctx, d_expa, 0);
-    ozaki_scratch_free(ctx, d_expb, 0);
-    ozaki_scratch_release(ctx, claimed);
+    libxstream_ozaki_scratch_free(ctx, d_as3, 0);
+    libxstream_ozaki_scratch_free(ctx, d_bs3, 0);
+    libxstream_ozaki_scratch_free(ctx, d_res, 0);
+    libxstream_ozaki_scratch_free(ctx, d_expa, 0);
+    libxstream_ozaki_scratch_free(ctx, d_expb, 0);
+    libxstream_ozaki_scratch_release(ctx, claimed);
   }
   return result;
 }
 
 
-unsigned int ozaki_cache_fingerprint(const void* ptr, size_t elem_size, int ncontig, int nld, int ld)
+LIBXSTREAM_API_INTERN unsigned int libxstream_ozaki_cache_fingerprint(const void* ptr, size_t elem_size, int ncontig, int nld, int ld)
 {
   const unsigned char* p = (const unsigned char*)ptr;
   const size_t stride = (size_t)ld * elem_size;
@@ -2105,7 +2104,7 @@ unsigned int ozaki_cache_fingerprint(const void* ptr, size_t elem_size, int ncon
 }
 
 
-static void ozaki_cache_check(ozaki_context_t* ctx, const void* a, const void* b, int M, int N, int K, int lda, int ldb, int ta,
+static void libxstream_ozaki_cache_check(libxstream_ozaki_t* ctx, const void* a, const void* b, int M, int N, int K, int lda, int ldb, int ta,
   int tb, size_t as_size, size_t bs_size, size_t expa_size, size_t expb_size, void** d_as, void** d_bs, void** d_expa_g,
   void** d_expb_g, int* cache_hit_a, int* cache_hit_b)
 {
@@ -2114,7 +2113,7 @@ static void ozaki_cache_check(ozaki_context_t* ctx, const void* a, const void* b
   if (0 != (ctx->cache.flags & 1) && a == ctx->cache.a.ptr && M == ctx->cache.a.dim && K == ctx->cache.a.K &&
       lda == ctx->cache.a.ld && ta == ctx->cache.a.trans && as_size == ctx->cache.a.slices_size &&
       expa_size == ctx->cache.a.exp_size && NULL != ctx->cache.a.d_slices && NULL != ctx->cache.a.d_exp &&
-      ctx->cache.a.fingerprint == ozaki_cache_fingerprint(a, elem_size, ta ? K : M, ta ? M : K, lda))
+      ctx->cache.a.fingerprint == libxstream_ozaki_cache_fingerprint(a, elem_size, ta ? K : M, ta ? M : K, lda))
   {
     *d_as = ctx->cache.a.d_slices;
     *d_expa_g = ctx->cache.a.d_exp;
@@ -2123,7 +2122,7 @@ static void ozaki_cache_check(ozaki_context_t* ctx, const void* a, const void* b
   if (0 != (ctx->cache.flags & 2) && b == ctx->cache.b.ptr && N == ctx->cache.b.dim && K == ctx->cache.b.K &&
       ldb == ctx->cache.b.ld && tb == ctx->cache.b.trans && bs_size == ctx->cache.b.slices_size &&
       expb_size == ctx->cache.b.exp_size && NULL != ctx->cache.b.d_slices && NULL != ctx->cache.b.d_exp &&
-      ctx->cache.b.fingerprint == ozaki_cache_fingerprint(b, elem_size, tb ? N : K, tb ? K : N, ldb))
+      ctx->cache.b.fingerprint == libxstream_ozaki_cache_fingerprint(b, elem_size, tb ? N : K, tb ? K : N, ldb))
   {
     *d_bs = ctx->cache.b.d_slices;
     *d_expb_g = ctx->cache.b.d_exp;
@@ -2134,7 +2133,7 @@ static void ozaki_cache_check(ozaki_context_t* ctx, const void* a, const void* b
 }
 
 
-static void ozaki_cache_update(ozaki_context_t* ctx, int result, const void* a, const void* b, int M, int N, int K, int lda,
+static void libxstream_ozaki_cache_update(libxstream_ozaki_t* ctx, int result, const void* a, const void* b, int M, int N, int K, int lda,
   int ldb, int ta, int tb, size_t as_size, size_t bs_size, size_t expa_size, size_t expb_size, void* d_as, void* d_bs,
   void* d_expa_g, void* d_expb_g, int prev_owned, int* cache_hit_a, int* cache_hit_b)
 {
@@ -2145,11 +2144,11 @@ static void ozaki_cache_update(ozaki_context_t* ctx, int result, const void* a, 
   }
   if (0 == *cache_hit_a && 0 != (ctx->cache.flags & 1) && EXIT_SUCCESS == result) {
     if (NULL != ctx->cache.a.d_slices) {
-      OZAKI_DEV_FREE(ctx->cache.a.d_slices);
+      LIBXSTREAM_OZAKI_DEV_FREE(ctx->cache.a.d_slices);
       ctx->cache.a.d_slices = NULL;
     }
     if (NULL != ctx->cache.a.d_exp) {
-      OZAKI_DEV_FREE(ctx->cache.a.d_exp);
+      LIBXSTREAM_OZAKI_DEV_FREE(ctx->cache.a.d_exp);
       ctx->cache.a.d_exp = NULL;
     }
     ctx->cache.a.ptr = a;
@@ -2161,16 +2160,16 @@ static void ozaki_cache_update(ozaki_context_t* ctx, int result, const void* a, 
     ctx->cache.a.d_exp = d_expa_g;
     ctx->cache.a.slices_size = as_size;
     ctx->cache.a.exp_size = expa_size;
-    ctx->cache.a.fingerprint = ozaki_cache_fingerprint(a, elem_size, ta ? K : M, ta ? M : K, lda);
+    ctx->cache.a.fingerprint = libxstream_ozaki_cache_fingerprint(a, elem_size, ta ? K : M, ta ? M : K, lda);
     *cache_hit_a = 1; /* ownership transferred; suppress cleanup free */
   }
   if (0 == *cache_hit_b && 0 != (ctx->cache.flags & 2) && EXIT_SUCCESS == result) {
     if (NULL != ctx->cache.b.d_slices) {
-      OZAKI_DEV_FREE(ctx->cache.b.d_slices);
+      LIBXSTREAM_OZAKI_DEV_FREE(ctx->cache.b.d_slices);
       ctx->cache.b.d_slices = NULL;
     }
     if (NULL != ctx->cache.b.d_exp) {
-      OZAKI_DEV_FREE(ctx->cache.b.d_exp);
+      LIBXSTREAM_OZAKI_DEV_FREE(ctx->cache.b.d_exp);
       ctx->cache.b.d_exp = NULL;
     }
     ctx->cache.b.ptr = b;
@@ -2182,7 +2181,7 @@ static void ozaki_cache_update(ozaki_context_t* ctx, int result, const void* a, 
     ctx->cache.b.d_exp = d_expb_g;
     ctx->cache.b.slices_size = bs_size;
     ctx->cache.b.exp_size = expb_size;
-    ctx->cache.b.fingerprint = ozaki_cache_fingerprint(b, elem_size, tb ? N : K, tb ? K : N, ldb);
+    ctx->cache.b.fingerprint = libxstream_ozaki_cache_fingerprint(b, elem_size, tb ? N : K, tb ? K : N, ldb);
     *cache_hit_b = 1; /* ownership transferred; suppress cleanup free */
   }
   if (0 == prev_owned && (0 != *cache_hit_a || 0 != *cache_hit_b)) ++ctx->cache.nusers;

@@ -7,8 +7,8 @@
 * Further information: https://github.com/hfp/libxstream/                     *
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
-#include "../../../libxstream/opencl/libxstream_common.h"
-#include "ozaki_common.cl"
+#include "../../libxstream/opencl/libxstream_common.h"
+#include "libxstream_ozaki_common.cl"
 
 /**
  * Ozaki Scheme 1 - GEMM-based XMX path.
@@ -84,7 +84,7 @@
 # define SG 16
 #endif
 
-/* DPAS tile dimensions are in ozaki_common.cl (XMX_M=8, XMX_N=16); the
+/* DPAS tile dimensions are in libxstream_ozaki_common.cl (XMX_M=8, XMX_N=16); the
  * sub-tiles per work-group dimension account for register tiling */
 #define NTM (BM / (XMX_M * RTM))
 #define NTN (BN / (XMX_N * RTN))
@@ -316,7 +316,7 @@
 /**
  * MMA scale+flush: accumulator is OZAKI_ACC_T[RTM*RTN], one fragment per sub-tile.
  * The (row, col) each fragment element lands on comes from OZAKI_FRAG_ROW /
- * OZAKI_FRAG_COL in ozaki_common.cl - the same mapping Scheme 2 stores
+ * OZAKI_FRAG_COL in libxstream_ozaki_common.cl - the same mapping Scheme 2 stores
  * through, so the layout is stated in exactly one place.
  *
  * EA_CACHE is indexed by the fragment's row within the sub-tile; EB_CACHE has

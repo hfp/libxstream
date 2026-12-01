@@ -1,0 +1,48 @@
+# Ozaki
+
+GEMM emulated by integer products (Ozaki scheme) on the active device (`libxstream_ozaki.h`): Ozaki-1 splits the significands into int8 slices, Ozaki-2 into residues of a set of moduli (CRT), on the matrix engines where a device has them (DPAS/XMX, `mma.sync`, warp-group MMA, MFMA/WMMA). The configuration is LIBXS' (`libxs_ozaki_config_t`, see [LIBXS' Ozaki](https://libxs.readthedocs.io/en/latest/libxs_ozaki/)): zero means automatic throughout. The [Ozaki sample](samples/libxstream_ozaki.md) benchmarks it.
+
+## Context
+
+```C
+libxstream_ozaki_t* libxstream_ozaki_create(const libxs_ozaki_config_t* config, libxs_data_t datatype);
+void libxstream_ozaki_release(libxstream_ozaki_t* ozaki);
+void libxstream_ozaki_info(const libxstream_ozaki_t* ozaki, libxs_ozaki_info_t* info);
+```
+
+A context serves one precision, `LIBXS_DATATYPE_F64` or `F32` (`C64` or `C32` select the same), and one thread at a time. Creating one for F64 fails on a device without FP64 support. With a verbosity of 2 or more (or negative), a failure says why.
+
+## Call
+
+```C
+int libxstream_ozaki_gemm(libxstream_ozaki_t* ozaki, libxstream_stream_t* stream, libxs_data_t datatype,
+  char transa, char transb, int m, int n, int k, const void* alpha, const void* a, int lda,
+  const void* b, int ldb, const void* beta, void* c, int ldc, int device);
+int libxstream_ozaki_sync(libxstream_ozaki_t* ozaki, libxstream_stream_t* stream);
+void libxstream_ozaki_invalidate(libxstream_ozaki_t* ozaki, const void* a, const void* b);
+```
+
+C := alpha\*op(A)\*op(B) + beta\*C (column-major) is enqueued on the stream, or on the context's own stream if NULL. Operands are host memory, or device memory (`libxstream_mem_allocate`) if `device` is nonzero (real datatypes only); C is valid after `libxstream_ozaki_sync`. Preprocessed host operands are kept across calls (`LIBXSTREAM_OZAKI_CACHE`), hence `libxstream_ozaki_invalidate` after a matrix changed in place.
+
+## Scratch
+
+```C
+size_t libxstream_ozaki_scratch_size(const libxstream_ozaki_t* ozaki, char transa, char transb,
+  int m, int n, int k, int lda, int ldb, int ldc);
+int libxstream_ozaki_scratch_set(libxstream_ozaki_t* ozaki, void* dev_mem, size_t nbytes);
+```
+
+Without caller-owned scratch, a context grows its own arena on first use where LIBXSTREAM has no device pool (`LIBXSTREAM_OZAKI_ARENA`). An application which owns device memory installs it instead (allocated with `libxstream_mem_dev_allocate_hint` and `libxstream_opencl_mem_hint_atomics`); a scratch too small for a call makes that call allocate per buffer.
+
+## LIBXS
+
+```C
+int libxstream_ozaki_device(const libxs_ozaki_config_t* config, libxs_data_t datatype,
+  libxs_ozaki_device_t* device);
+```
+
+The device of LIBXS' Ozaki (`libxs_ozaki_create`): host operands, synchronous, serialized per context, and declining what it cannot serve (then LIBXS computes on the host). The LIBXS sample's BLAS interceptor uses it with `OZAKI_OCL=1`.
+
+## Environment Variables
+
+The tuning knobs (`LIBXSTREAM_OZAKI_*`) are internal to the implementation and listed with the [Ozaki sample](samples/libxstream_ozaki.md). They change how a GEMM is computed, never what it promises, which is the configuration's.

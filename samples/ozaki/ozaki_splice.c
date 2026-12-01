@@ -7,13 +7,13 @@
 * Further information: https://github.com/hfp/libxstream/                     *
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
-#include "ozaki_opencl.h"
+#include <libxstream/libxstream_ozaki.h>
 #include <libxs/libxs_mem.h>
 #include <libxs/libxs.h>
 
 /**
  * Splices the warp-group MMA into PTX that carries the kernel's markers, as the
- * sample does in-process (ozaki_wgmma_splice), for a runtime that does not hand
+ * library does in-process (libxstream_ozaki_wgmma_splice), for a runtime that does not hand
  * out the PTX it built or to assemble the result with ptxas. Reads the input
  * completely before writing, so the output may be the same file.
  */
@@ -35,7 +35,7 @@ int main(int argc, char* argv[])
   }
   if (NULL != text && (size_t)size == fread(text, 1, (size_t)size, file)) {
     text[size] = '\0';
-    patched = ozaki_wgmma_splice(text, (size_t)size, entry, maxnreg);
+    patched = libxstream_ozaki_wgmma_splice(text, (size_t)size, entry, maxnreg);
   }
   if (NULL != file) fclose(file);
   if (NULL != patched) {

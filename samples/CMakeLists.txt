@@ -22,33 +22,9 @@ libxstream_sample(libxstream_sample_dbm dbm dbm_bench smm/acc_bench.c
                   ${smm_sources} dbm/dbm_opencl.c)
 add_dependencies(libxstream_sample_dbm smm_kernels_h dbm_kernels_h)
 
-set(ozaki_dir "${CMAKE_CURRENT_SOURCE_DIR}/ozaki")
-set(ozaki_header "${CMAKE_CURRENT_BINARY_DIR}/ozaki_kernels.h")
-file(GLOB ozaki_kernels CONFIGURE_DEPENDS "${ozaki_dir}/kernels/*.cl")
-add_custom_command(
-  OUTPUT "${ozaki_header}"
-  COMMAND
-    "${PROJECT_SOURCE_DIR}/scripts/tool_opencl.sh" -p ""
-    "${ozaki_dir}/kernels/ozaki1.cl" "${ozaki_dir}/kernels/ozaki2.cl"
-    "${ozaki_dir}/kernels/gemm3m.cl" "${ozaki_header}"
-  DEPENDS ${ozaki_kernels} ${LIBXSTREAM_OPENCL_H}
-          "${PROJECT_SOURCE_DIR}/scripts/tool_opencl.sh"
-  COMMENT "Generating ozaki_kernels.h from .cl sources"
-  VERBATIM)
-libxstream_sample(
-  libxstream_sample_ozaki
-  ozaki
-  ozaki
-  ozaki/ozaki_bench.c
-  ozaki/ozaki_opencl.c
-  ozaki/ozaki_gemm.c
-  ozaki/ozaki_gemm3m.c
-  ozaki/ozaki_wgmma.c
-  "${ozaki_header}")
-target_include_directories(libxstream_sample_ozaki
-                           PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+libxstream_sample(libxstream_sample_ozaki ozaki ozaki ozaki/ozaki_bench.c)
 libxstream_sample(libxstream_sample_ozaki_splice ozaki ozaki_splice
-                  ozaki/ozaki_splice.c ozaki/ozaki_wgmma.c)
+                  ozaki/ozaki_splice.c)
 
 set(mixes_dir "${CMAKE_CURRENT_SOURCE_DIR}/mixes")
 set(mixes_header "${CMAKE_CURRENT_BINARY_DIR}/mixes_kernels.h")

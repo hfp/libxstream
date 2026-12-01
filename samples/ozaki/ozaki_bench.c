@@ -15,7 +15,8 @@
  * matrix engines. The preprocessing (decompose FP64/FP32 into int8 slices)
  * and the dot-product accumulation are performed entirely on the device.
  */
-#include "ozaki_opencl.h"
+#include <libxstream/libxstream_ozaki.h>
+#include <libxstream/libxstream_opencl.h>
 #include <libxs/libxs_timer.h>
 #include <libxs/libxs_rng.h>
 #if defined(__CUBLAS)
@@ -64,7 +65,11 @@ static int cublas_gemm(libxstream_stream_t* stream, int use_double, char transa,
 
 int main(int argc, char* argv[])
 {
-  ozaki_context_t ctx;
+  libxstream_ozaki_t* ozaki = NULL;
+  libxs_ozaki_info_t ozinfo;
+  float alpha32 = 0, beta32 = 0; /* scalars of the context's datatype (palpha, pbeta) */
+  const void *palpha = NULL, *pbeta = NULL;
+  int use_double = 1, verbosity = 0;
   const char* const env_nrepeat = getenv("NREPEAT");
   const int nrepeat = (NULL != env_nrepeat ? LIBXS_MAX(atoi(env_nrepeat), 1) : 1);
   const int M = (1 < argc ? atoi(argv[1]) : 257);
@@ -115,7 +120,7 @@ int main(int argc, char* argv[])
   int result = EXIT_SUCCESS;
   int initialized = 0;
 
-  memset(&ctx, 0, sizeof(ctx)); /* exceeds LIBXS_MEMZERO scope */
+  memset(&ozinfo, 0, sizeof(ozinfo)); /* exceeds LIBXS_MEMZERO scope */
   if (1 > M || 1 > N || 1 > K || lda < (0 == ta ? M : K) || ldb < (0 == tb ? K : N) || ldc < M) {
     fprintf(stderr, "Invalid dimensions: M=%d N=%d K=%d lda=%d ldb=%d ldc=%d\n", M, N, K, lda, ldb, ldc);
     result = EXIT_FAILURE;
@@ -150,30 +155,45 @@ int main(int argc, char* argv[])
     printf("GEMM: %c%c M=%d N=%d K=%d lda=%d ldb=%d ldc=%d alpha=%g beta=%g\n", transa, transb, M, N, K, lda, ldb, ldc, alpha, beta);
   }
 
-  /* Initialize Ozaki context (kernels) */
+  /* Ozaki context (kernels): the OZAKI_* variables are this driver's, zeros ask the library for defaults */
   if (EXIT_SUCCESS == result) {
+    libxs_ozaki_config_t config;
     const char* env;
-    int ozflags = -1 /*auto*/, oztrim = 0, ndecomp = 0 /*auto*/;
-    int ozgroups = 0, kind = 0 /*auto: ozaki_init decides*/, verbosity = 0;
-    /* tm/tn stay 0: ozaki_init reads OZAKI_TM/OZAKI_TN and selects per call. */
-    const int tm = 0, tn = 0;
-    int use_double = 1;
-    env = getenv("OZAKI_FLAGS");
-    if (NULL != env) ozflags = atoi(env);
-    env = getenv("OZAKI_TRIM");
-    if (NULL != env) oztrim = atoi(env);
+    memset(&config, 0, sizeof(config));
     env = getenv("OZAKI");
-    if (NULL != env) kind = atoi(env);
+    if (NULL != env && (1 == atoi(env) || 2 == atoi(env))) config.scheme = atoi(env);
+    env = getenv("OZAKI_N");
+    if (NULL != env) config.ndecomp = LIBXS_MAX(atoi(env), 0);
+    env = getenv("OZAKI_FLAGS"); /* 3: triangular and symmetrized, 0: all pairs */
+    if (NULL != env) config.triangular = (0 != atoi(env) ? 1 : -1);
+    env = getenv("OZAKI_TRIM");
+    if (NULL != env) config.trim = atoi(env);
     env = getenv("OZAKI_GROUPS");
-    if (NULL != env) ozgroups = atoi(env);
+    if (NULL != env) config.groups = atoi(env);
+    env = getenv("OZAKI_MAXK");
+    if (NULL != env) config.maxk = LIBXS_MAX(atoi(env), 0);
+    env = getenv("OZAKI_BF16");
+    if (NULL != env && '\0' != *env) config.carrier = (0 != atoi(env) ? LIBXS_DATATYPE_BF16 : LIBXS_DATATYPE_I8);
+    env = getenv("OZAKI_COMPLEX_3M");
+    if (NULL != env && '\0' != *env) config.complex3m = (0 != atoi(env) ? 1 : -1);
+    env = getenv("OZAKI_TM");
+    if (NULL != env) config.tm = atoi(env);
+    env = getenv("OZAKI_TN");
+    if (NULL != env) config.tn = atoi(env);
     env = getenv("OZAKI_VERBOSE");
     if (NULL != env) verbosity = atoi(env);
+    config.verbosity = verbosity;
     env = getenv("OZAKI_FP");
     if (NULL != env) use_double = (32 != atoi(env));
-    /* Zero leaves OZAKI_N and OZAKI_MAXK to ozaki_init, which is where they are resolved. */
-    result = ozaki_init(&ctx, tm, tn, use_double, kind, verbosity, ndecomp, ozflags, oztrim, ozgroups, 0 /*maxk*/);
-    if (EXIT_SUCCESS != result) {
+    alpha32 = (float)alpha;
+    beta32 = (float)beta;
+    palpha = (0 != use_double ? (const void*)&alpha : (const void*)&alpha32);
+    pbeta = (0 != use_double ? (const void*)&beta : (const void*)&beta32);
+    ozaki = libxstream_ozaki_create(&config, 0 != use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32);
+    if (NULL != ozaki) libxstream_ozaki_info(ozaki, &ozinfo);
+    else {
       fprintf(stderr, "Failed to initialize Ozaki OpenCL context\n");
+      result = EXIT_FAILURE;
     }
   }
 
@@ -187,7 +207,7 @@ int main(int argc, char* argv[])
 
   /* Element size matches actual precision (may fall back to fp32) */
   if (EXIT_SUCCESS == result) {
-    elem_size = ctx.use_double ? sizeof(double) : sizeof(float);
+    elem_size = use_double ? sizeof(double) : sizeof(float);
   }
 
   /* Allocate and fill matrices (column-major) */
@@ -210,7 +230,7 @@ int main(int argc, char* argv[])
       result = EXIT_FAILURE;
     }
     else {
-      if (ctx.use_double) {
+      if (use_double) {
         LIBXS_MATRNG(int, double, evil, a, a_rows, a_cols, lda, 1.0);
         LIBXS_MATRNG(int, double, -evil, b, b_rows, b_cols, ldb, 1.0);
         LIBXS_MATRNG(int, double, 0, c_oz, M, N, ldc, 1.0);
@@ -230,12 +250,12 @@ int main(int argc, char* argv[])
        */
       { const int mbits = tame;
         if (0 < mbits) {
-          const int mant = ctx.use_double ? 53 : 24;
+          const int mant = use_double ? 53 : 24;
           const int drop = (mbits < mant) ? (mant - mbits) : 0;
           if (0 < drop) {
             const size_t na = (size_t)lda * a_cols, nb = (size_t)ldb * b_cols;
             size_t i;
-            if (ctx.use_double) {
+            if (use_double) {
               const unsigned long long mask = ~((1ULL << drop) - 1ULL);
               union { double d; unsigned long long u; } v;
               for (i = 0; i < na; ++i) { v.d = ((double*)a)[i]; v.u &= mask; ((double*)a)[i] = v.d; }
@@ -269,7 +289,7 @@ int main(int argc, char* argv[])
         if (NULL != c_bnd) {
           const size_t nc = (size_t)ldc * N;
           size_t i;
-          if (ctx.use_double) {
+          if (use_double) {
             for (i = 0; i < nc; ++i) ((double*)c_bnd)[i] = fabs(((const double*)c_oz)[i]);
           }
           else {
@@ -288,13 +308,13 @@ int main(int argc, char* argv[])
    * the internal arena remains.
    */
   if (EXIT_SUCCESS == result && NULL != getenv("OZAKI_SCRATCH") && 0 != atoi(getenv("OZAKI_SCRATCH"))) {
-    const size_t nbytes = ozaki_scratch_size(&ctx, transa, transb, M, N, K, lda, ldb, ldc);
+    const size_t nbytes = libxstream_ozaki_scratch_size(ozaki, transa, transb, M, N, K, lda, ldb, ldc);
     if (EXIT_SUCCESS == libxstream_mem_dev_allocate_hint(&scratch, nbytes, libxstream_opencl_mem_hint_atomics)) {
-      if (EXIT_SUCCESS != ozaki_scratch_set(&ctx, scratch, nbytes)) {
+      if (EXIT_SUCCESS != libxstream_ozaki_scratch_set(ozaki, scratch, nbytes)) {
         libxstream_mem_dev_deallocate_hint(scratch, libxstream_opencl_mem_hint_atomics);
         scratch = NULL;
       }
-      else if (0 != ctx.verbosity) fprintf(stderr, "INFO OZAKI: %u MB of caller-owned scratch\n", (unsigned int)(nbytes >> 20));
+      else if (0 != verbosity) fprintf(stderr, "INFO OZAKI: %u MB of caller-owned scratch\n", (unsigned int)(nbytes >> 20));
     }
   }
 
@@ -302,15 +322,17 @@ int main(int argc, char* argv[])
   if (EXIT_SUCCESS == result) {
     int i;
     /* warmup (not timed) */
-    result = ozaki_gemm(&ctx, stream, transa, transb, M, N, K, alpha, a, lda, b, ldb, beta, c_oz, ldc, 0);
-    libxstream_stream_sync(stream);
+    result = libxstream_ozaki_gemm(ozaki, stream, use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32, transa, transb,
+        M, N, K, palpha, a, lda, b, ldb, pbeta, c_oz, ldc, 0 /*host operands*/);
+    libxstream_ozaki_sync(ozaki, stream);
     /**
      * Switch the modulus count between calls, which is what the precision detection
      * does once it has seen the data. Here it is explicit so that the switch can be
      * compared against starting at the same count, which must give the same result.
      */
     if (EXIT_SUCCESS == result && NULL != getenv("OZAKI_SWITCH")) {
-      result = ozaki_crt_select(&ctx, atoi(getenv("OZAKI_SWITCH")));
+      result = libxstream_ozaki_crt_select(ozaki, atoi(getenv("OZAKI_SWITCH")));
+      if (EXIT_SUCCESS == result) libxstream_ozaki_info(ozaki, &ozinfo);
     }
     /* restore C for the timed run (beta may be non-zero) */
     if (EXIT_SUCCESS == result) memcpy(c_oz, c_ref, (size_t)ldc * N * elem_size);
@@ -324,8 +346,9 @@ int main(int argc, char* argv[])
     t0 = libxs_timer_tick();
     for (i = 0; i < nrepeat; ++i) {
       const libxs_timer_tick_t tick = libxs_timer_tick();
-      result = ozaki_gemm(&ctx, stream, transa, transb, M, N, K, alpha, a, lda, b, ldb, beta, c_oz, ldc, 0);
-      if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
+      result = libxstream_ozaki_gemm(ozaki, stream, use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32, transa, transb,
+        M, N, K, palpha, a, lda, b, ldb, pbeta, c_oz, ldc, 0 /*host operands*/);
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_sync(ozaki, stream);
       if (EXIT_SUCCESS != result) break;
       if (NULL != times) times[i] = libxs_timer_duration(tick, libxs_timer_tick());
     }
@@ -352,7 +375,7 @@ int main(int argc, char* argv[])
     t0 = libxs_timer_tick();
     for (i = 0; i < nrepeat; ++i) {
       const libxs_timer_tick_t tick = libxs_timer_tick();
-      if (ctx.use_double) {
+      if (use_double) {
         DGEMM(&transa, &transb, &M, &N, &K, &alpha, (const double*)a, &lda, (const double*)b, &ldb, &beta, (double*)c_ref, &ldc);
       }
       else {
@@ -382,10 +405,10 @@ int main(int argc, char* argv[])
    */
   if (EXIT_SUCCESS == result) {
     double devtime[3] = {0, 0, 0}, duration = 0;
-    cublas_result = cublas_gemm(stream, ctx.use_double, transa, transb, M, N, K, alpha, a, lda, b, ldb, beta, c_oz, c_cu, ldc,
-      nrepeat, ctx.ndecomp, &duration, devtime);
+    cublas_result = cublas_gemm(stream, use_double, transa, transb, M, N, K, alpha, a, lda, b, ldb, beta, c_oz, c_cu, ldc,
+      nrepeat, ozinfo.config.ndecomp, &duration, devtime);
     if (EXIT_SUCCESS == cublas_result) {
-      printf("cuBLAS GEMM: %.3f ms (%s)\n", 1E3 * duration, cublas_mode(ctx.use_double));
+      printf("cuBLAS GEMM: %.3f ms (%s)\n", 1E3 * duration, cublas_mode(use_double));
       if (0 < devtime[0]) { /* device-side split as measured with CUDA events */
         printf("cuBLAS: median gemm %.3f ms, h2d %.3f ms, d2h %.3f ms\n", devtime[0], devtime[1], devtime[2]);
       }
@@ -396,16 +419,17 @@ int main(int argc, char* argv[])
 
   /* Recompute Ozaki GEMM once for accuracy comparison (c_oz holds original C) */
   if (EXIT_SUCCESS == result) {
-    result = ozaki_gemm(&ctx, stream, transa, transb, M, N, K, alpha, a, lda, b, ldb, beta, c_oz, ldc, 0);
-    libxstream_stream_sync(stream);
+    result = libxstream_ozaki_gemm(ozaki, stream, use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32, transa, transb,
+        M, N, K, palpha, a, lda, b, ldb, pbeta, c_oz, ldc, 0 /*host operands*/);
+    libxstream_ozaki_sync(ozaki, stream);
   }
 
   /* Every result compared below is one call from the original C, so is the reference. */
   if (EXIT_SUCCESS == result && NULL != x_ref) {
-    const libxs_data_t dtype = ctx.use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32;
+    const libxs_data_t dtype = use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32;
     const float falpha = (float)alpha, fbeta = (float)beta;
-    const void* const pa = ctx.use_double ? (const void*)&alpha : (const void*)&falpha;
-    const void* const pb = ctx.use_double ? (const void*)&beta : (const void*)&fbeta;
+    const void* const pa = use_double ? (const void*)&alpha : (const void*)&falpha;
+    const void* const pb = use_double ? (const void*)&beta : (const void*)&fbeta;
     int s, nfail = 0;
 #if defined(_OPENMP)
 #   pragma omp parallel for reduction(+:nfail) schedule(dynamic)
@@ -431,12 +455,12 @@ int main(int argc, char* argv[])
    * libxs_matdiff_grade fills what libxs_matdiff fills.
    */
   if (EXIT_SUCCESS == result && NULL != c_bnd) {
-    gemm_bound(ctx.use_double, transa, transb, M, N, K, alpha, a, lda, b, ldb, beta, c_bnd, ldc);
+    gemm_bound(use_double, transa, transb, M, N, K, alpha, a, lda, b, ldb, beta, c_bnd, ldc);
   }
 
   /* Compare */
   if (EXIT_SUCCESS == result) {
-    const libxs_data_t dtype = ctx.use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32;
+    const libxs_data_t dtype = use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32;
     if (NULL != c_bnd) {
       result = libxs_matdiff_grade(&diff, dtype, M, N, c_ref, c_oz, c_bnd, &ldc, &ldc, &ldc);
     }
@@ -475,7 +499,7 @@ int main(int argc, char* argv[])
 
   /* The keys carry a prefix: a bare linf_rel= would be read as the BLAS-relative error. */
   if (EXIT_SUCCESS == result && NULL != x_ref) {
-    const libxs_data_t dtype = ctx.use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32;
+    const libxs_data_t dtype = use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32;
     const size_t nx = (size_t)xrows * N * elem_size;
     char* const x_tst = (char*)malloc(nx * (NULL != c_bnd ? 2 : 1));
     if (NULL != x_tst) {
@@ -521,7 +545,7 @@ int main(int argc, char* argv[])
 #endif
       libxstream_stream_destroy(stream);
     }
-    ozaki_destroy(&ctx);
+    libxstream_ozaki_release(ozaki);
     /* after the context, which never frees caller-owned scratch */
     if (NULL != scratch) libxstream_mem_dev_deallocate_hint(scratch, libxstream_opencl_mem_hint_atomics);
     libxstream_finalize();

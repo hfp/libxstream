@@ -175,8 +175,29 @@ add_custom_command(
   WORKING_DIRECTORY "${LIBXSTREAM_ROOT_DIR}"
   COMMENT "Generating libxstream_syrk_kernels.h from libxstream_syrk.cl"
   VERBATIM)
+set(LIBXSTREAM_OZAKI_KERNELS_H "${LIBXSTREAM_ROOT_DIR}/src/libxstream_ozaki_kernels.h")
+# the included libxstream_ozaki_common.cl is a dependency too
+file(
+  GLOB LIBXSTREAM_OZAKI_CL
+  LIST_DIRECTORIES false
+  CONFIGURE_DEPENDS "${LIBXSTREAM_ROOT_DIR}/src/kernels/libxstream_ozaki*.cl")
+add_custom_command(
+  OUTPUT "${LIBXSTREAM_OZAKI_KERNELS_H}"
+  COMMAND
+    "${LIBXSTREAM_ROOT_DIR}/scripts/tool_opencl.sh" -b 9 -p "" -I
+    "${LIBXSTREAM_ROOT_DIR}/libxstream"
+    "${LIBXSTREAM_ROOT_DIR}/src/kernels/libxstream_ozaki1.cl"
+    "${LIBXSTREAM_ROOT_DIR}/src/kernels/libxstream_ozaki2.cl"
+    "${LIBXSTREAM_ROOT_DIR}/src/kernels/libxstream_ozaki_gemm3m.cl"
+    "${LIBXSTREAM_OZAKI_KERNELS_H}"
+  DEPENDS ${LIBXSTREAM_OZAKI_CL} ${LIBXSTREAM_OPENCL_H}
+          "${LIBXSTREAM_ROOT_DIR}/scripts/tool_opencl.sh"
+  WORKING_DIRECTORY "${LIBXSTREAM_ROOT_DIR}"
+  COMMENT "Generating libxstream_ozaki_kernels.h from libxstream_ozaki*.cl"
+  VERBATIM)
 
-add_library(libxstream ${LIBXSTREAM_SRCS} "${LIBXSTREAM_SYRK_KERNELS_H}")
+add_library(libxstream ${LIBXSTREAM_SRCS} "${LIBXSTREAM_SYRK_KERNELS_H}"
+                       "${LIBXSTREAM_OZAKI_KERNELS_H}")
 add_library(libxstream::libxstream ALIAS libxstream)
 set_target_properties(
   libxstream

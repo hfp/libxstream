@@ -26,7 +26,7 @@
  *   Scheme 1 (slicing) always uses i8 (signed slice digits).
  */
 
-#include "../../../libxstream/opencl/libxstream_common.h"
+#include "../../libxstream/opencl/libxstream_common.h"
 
 
 /**

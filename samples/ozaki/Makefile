@@ -38,7 +38,6 @@ ifneq (,$(LIBXSROOT))
   LIBXS := $(strip $(if $(LIBXS),$(LIBXS), \
     $(if $(LIBXS_SL),$(LIBXS_SL),$(LIBXS_DL))))
   IFLAGS += -I$(call quote,$(LIBXSROOT))
-  IFLAGS += -I$(call quote,$(LIBXSROOT)/samples/ozaki)
   ifneq (,$(LIBXS))
     DFLAGS += -D__LIBXS
   else ifneq (,$(wildcard $(LIBXSROOT)/libxs/libxs_source.h))
@@ -53,13 +52,13 @@ ifneq (,$(LIBXS))
   DFLAGS += -D__LIBXSTREAM
 else
   DFLAGS += -D__LIBXSTREAM -DLIBXSTREAM_SOURCE
-  XSTREAM_SRCDEP := $(wildcard $(DEPDIR)/src/*.c) $(sort $(wildcard $(DEPDIR)/src/*.h) $(DEPDIR)/src/libxstream_syrk_kernels.h)
+  XSTREAM_SRCDEP := $(wildcard $(DEPDIR)/src/*.c) $(sort $(wildcard $(DEPDIR)/src/*.h) $(DEPDIR)/src/libxstream_syrk_kernels.h $(DEPDIR)/src/libxstream_ozaki_kernels.h)
 endif
 else
   XSTREAM_SOURCE := $(wildcard $(DEPDIR)/libxstream/libxstream_source.h)
   ifneq (,$(XSTREAM_SOURCE))
     DFLAGS += -D__LIBXSTREAM -DLIBXSTREAM_SOURCE
-    XSTREAM_SRCDEP := $(wildcard $(DEPDIR)/src/*.c) $(sort $(wildcard $(DEPDIR)/src/*.h) $(DEPDIR)/src/libxstream_syrk_kernels.h)
+    XSTREAM_SRCDEP := $(wildcard $(DEPDIR)/src/*.c) $(sort $(wildcard $(DEPDIR)/src/*.h) $(DEPDIR)/src/libxstream_syrk_kernels.h $(DEPDIR)/src/libxstream_ozaki_kernels.h)
   endif
 endif
 
@@ -79,23 +78,9 @@ endif
 IFLAGS += -I$(call quote,$(DEPDIR))
 IFLAGS += -I$(call quote,$(INCDIR))
 
-SCRDIR := $(DEPDIR)/scripts
-KRNELS := $(SRCDIR)/kernels/ozaki1.cl \
-          $(SRCDIR)/kernels/ozaki2.cl \
-          $(SRCDIR)/kernels/gemm3m.cl \
-          $(NULL)
-GENHDR := $(SRCDIR)/ozaki_kernels.h
-GENSCR := $(SCRDIR)/tool_opencl.sh
-GENARG := -p ""
-
-ifneq (0,$(SYM))
-  GENARG += -d
-endif
-
 OUTNAME := $(shell basename "$(ROOTDIR)")
 # header-only builds also depend on the sources libxs_source.h and libxstream_source.h include
 HEADERS := $(wildcard $(INCDIR)/*.h) \
-           $(GENHDR) \
            $(wildcard $(DEPDIR)/libxstream/*.h) \
            $(wildcard $(DEPDIR)/libxstream/opencl/*.h) \
            $(wildcard $(LIBXSROOT)/libxs/*.h) \
@@ -112,11 +97,6 @@ all: $(XFILES)
 .PHONY: compile
 compile: $(OBJECTS)
 
-# Generate embedded kernel header from .cl sources (resolves #include directives)
-# The included kernels are prerequisites too, or editing one leaves the header stale
-$(GENHDR): $(wildcard $(SRCDIR)/kernels/*.cl) $(KRNELS) $(wildcard $(DEPDIR)/libxstream/opencl/*.h) $(GENSCR) Makefile $(LIBXSROOT)/Makefile.inc
-	$(GENSCR) $(GENARG) $(KRNELS) $@
-
 $(OUTDIR)/$(OUTNAME).x: $(OUTDIR)/.make $(OBJECTS) $(XLIB) $(LIBXS)
 	$(LD) -o $@ $(OBJECTS) $(XLIB) $(LIBXS) $(SLDFLAGS) $(LDFLAGS) $(CLDFLAGS) $(LIBS)
 
@@ -126,8 +106,8 @@ $(BLDDIR)/%-c.o: $(SRCDIR)/%.c .state $(BLDDIR)/.make $(HEADERS) Makefile $(LIBX
 .PHONY: splice
 splice: $(OUTDIR)/ozaki_splice.x
 
-$(OUTDIR)/ozaki_splice.x: $(OUTDIR)/.make $(BLDDIR)/ozaki_splice-c.o $(BLDDIR)/ozaki_wgmma-c.o $(XLIB) $(LIBXS)
-	$(LD) -o $@ $(BLDDIR)/ozaki_splice-c.o $(BLDDIR)/ozaki_wgmma-c.o $(XLIB) $(LIBXS) $(SLDFLAGS) $(LDFLAGS) $(CLDFLAGS) $(LIBS)
+$(OUTDIR)/ozaki_splice.x: $(OUTDIR)/.make $(BLDDIR)/ozaki_splice-c.o $(XLIB) $(LIBXS)
+	$(LD) -o $@ $(BLDDIR)/ozaki_splice-c.o $(XLIB) $(LIBXS) $(SLDFLAGS) $(LDFLAGS) $(CLDFLAGS) $(LIBS)
 
 .PHONY: test
 test: $(XFILES)
@@ -154,7 +134,6 @@ endif
 ifneq (,$(wildcard $(OUTDIR))) # still exists
 	@-rm -f $(XFILES) $(OUTDIR)/ozaki_splice.x
 endif
-	@-rm -f $(GENHDR)
 
 .PHONY: deepclean
 deepclean: realclean
@@ -167,4 +146,6 @@ $(XFILES): $(LNKSTATE)
 
 # header-only: the library's embedded kernels are generated (not tracked)
 $(DEPDIR)/src/libxstream_syrk_kernels.h: $(DEPDIR)/src/kernels/libxstream_syrk.cl
+	@$(MAKE) --no-print-directory -C $(DEPDIR) kernels
+$(DEPDIR)/src/libxstream_ozaki_kernels.h: $(wildcard $(DEPDIR)/src/kernels/libxstream_ozaki*.cl)
 	@$(MAKE) --no-print-directory -C $(DEPDIR) kernels

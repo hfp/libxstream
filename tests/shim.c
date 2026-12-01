@@ -27,7 +27,7 @@
 #include <libxs/libxs_macros.h>
 
 #include <libxstream/opencl/libxstream_cpu_begin.h>
-#include "../samples/ozaki/kernels/gemm3m.cl"
+#include "../src/kernels/libxstream_ozaki_gemm3m.cl"
 #include <libxstream/opencl/libxstream_cpu_end.h>
 
 /**
@@ -125,7 +125,7 @@ static void shim_fill(real_t z[], int n, unsigned int* seed)
 
 
 /**
- * One transpose/conjugate combination, as ozaki_gemm_complex drives it: embed,
+ * One transpose/conjugate combination, as libxstream_ozaki_enqueue_complex drives it: embed,
  * multiply the real matrices, extract. The multiplication in the middle is a
  * plain loop, since what is under test is the embedding around it.
  */

@@ -7,10 +7,10 @@
 * Further information: https://github.com/hfp/libxstream/                     *
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
-#include "../../../libxstream/opencl/libxstream_common.h"
+#include "../../libxstream/opencl/libxstream_common.h"
 
 /**
- * Resolved before the include, because ozaki_common.cl reads OZAKI_U8 to pick the
+ * Resolved before the include, because libxstream_ozaki_common.cl reads OZAKI_U8 to pick the
  * signed or unsigned datapath and that has to agree with the fold applied here. The
  * host always emits one of the two; the default keeps a build without one valid rather
  * than silently signed with residues that were never folded to fit.
@@ -19,7 +19,7 @@
 # define OZAKI_U8 1
 #endif
 
-#include "ozaki_common.cl"
+#include "libxstream_ozaki_common.cl"
 
 /**
  * Ozaki Scheme 2: CRT residue GEMM.
@@ -124,7 +124,7 @@
 #endif
 
 /* DPAS tile dimensions and the accumulator fragment layout are in
- * ozaki_common.cl; the sub-tiles per work-group dimension account for
+ * libxstream_ozaki_common.cl; the sub-tiles per work-group dimension account for
  * register tiling */
 #define NTM (BM / (XMX_M * RTM))
 #define NTN (BN / (XMX_N * RTN))
@@ -710,7 +710,7 @@
  * the instruction needs sm_90a. OZAKI_WGMMA_ISSUE is therefore a comment-only asm
  * carrying the real operands, so the compiler allocates and names the registers,
  * and the host splices the instruction into the PTX by those names (see
- * ozaki_wgmma_splice in ozaki_gemm.c). Operands: the 32 accumulators as "+r",
+ * libxstream_ozaki_wgmma_splice in libxstream_ozaki_wgmma.c). Operands: the 32 accumulators as "+r",
  * then the two shared-memory tile pointers. The descriptor's layout fields are
  * compile-time constants and are baked into the spliced text by the host.
  */

@@ -50,7 +50,7 @@
  * Root kernels with the parameters their host supplies: shape and configuration
  * are mandatory and have no defaults, so every level must provide them, and the
  * levels below vary only the language version and the optional features. Taken
- * from the build strings in samples/ozaki/ozaki_opencl.c rather than invented.
+ * from the build strings in src/libxstream_ozaki.c rather than invented.
  *
  * INTEL stays below 2: the DPAS path needs 2D-block-read builtins that no compiler
  * but the vendor's own accepts, whereas INTEL=1 reaches only the sub-group builtins
@@ -94,7 +94,7 @@
  * The staging depth is not free either, and is not part of the base: the ring is static
  * local memory, the kernel refuses more of it than the reachability probe validates, and
  * a value over that bound only compiled here because a host C compiler has no
- * local-memory budget to exceed. Each depth below is what ozaki_wgmma_depth resolves for
+ * local-memory budget to exceed. Each depth below is what libxstream_ozaki_wgmma_depth resolves for
  * this shape at that buffer count, NWAIT included - appending an override instead would
  * redefine the macro, which is an error at the warning level this test compiles with.
  */
@@ -254,34 +254,34 @@ typedef struct { const char* path; const char* flavor; const char* params; int v
 typedef struct { const char* name; const char* defines; const char* std; const char* ext; int sg; } kernels_level_t;
 
 static const kernels_file_t kernel_files[] = {
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/gemm3m.cl", "", "", 0, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki1.cl", "fp64", KERNELS_OZAKI_FP64, 0, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki1.cl", "fp32", KERNELS_OZAKI_FP32, 0, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki1.cl", "sym", KERNELS_OZAKI_SYM, 0, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "fp64", KERNELS_OZAKI_FP64, 0, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "fp32", KERNELS_OZAKI_FP32, 0, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "flat", KERNELS_OZAKI_FLAT, 0, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "kgroups", KERNELS_OZAKI_KGROUPS, 0, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "wgmma", KERNELS_OZAKI_WGMMA, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "wgmma4", KERNELS_OZAKI_WGMMA4, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "symres", KERNELS_OZAKI_SYMRES, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "bf16", KERNELS_OZAKI_BF16, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "bf16sym", KERNELS_OZAKI_BF16_SYMRES, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "wgmmabulk", KERNELS_OZAKI_WGMMA_BULK, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "wgmmabulkbf16", KERNELS_OZAKI_WGMMA_BULK_BF16, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "wgmmabulk2", KERNELS_OZAKI_WGMMA_BULK2, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "wgmmabulk2bf16", KERNELS_OZAKI_WGMMA_BULK2_BF16, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "tcgen05", KERNELS_OZAKI_TCGEN05, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "tcgen05sym", KERNELS_OZAKI_TCGEN05_SYMRES, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "tcgen05bf16", KERNELS_OZAKI_TCGEN05_BF16, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "tcgen05bf16sym", KERNELS_OZAKI_TCGEN05_BF16_SYMRES, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki1.cl", "mfma", KERNELS_OZAKI1_MFMA, 2, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "mfma", KERNELS_OZAKI_MFMA, 2, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "mfma4", KERNELS_OZAKI_MFMA4, 3, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "wmma3", KERNELS_OZAKI_WMMA3, 4, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki1.cl", "wmma", KERNELS_OZAKI1_WMMA, 5, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "wmma", KERNELS_OZAKI_WMMA, 5, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/samples/ozaki/kernels/ozaki2.cl", "wmmasym", KERNELS_OZAKI_WMMA_SYMRES, 5, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki_gemm3m.cl", "", "", 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki1.cl", "fp64", KERNELS_OZAKI_FP64, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki1.cl", "fp32", KERNELS_OZAKI_FP32, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki1.cl", "sym", KERNELS_OZAKI_SYM, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "fp64", KERNELS_OZAKI_FP64, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "fp32", KERNELS_OZAKI_FP32, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "flat", KERNELS_OZAKI_FLAT, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "kgroups", KERNELS_OZAKI_KGROUPS, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmma", KERNELS_OZAKI_WGMMA, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmma4", KERNELS_OZAKI_WGMMA4, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "symres", KERNELS_OZAKI_SYMRES, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "bf16", KERNELS_OZAKI_BF16, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "bf16sym", KERNELS_OZAKI_BF16_SYMRES, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmmabulk", KERNELS_OZAKI_WGMMA_BULK, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmmabulkbf16", KERNELS_OZAKI_WGMMA_BULK_BF16, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmmabulk2", KERNELS_OZAKI_WGMMA_BULK2, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmmabulk2bf16", KERNELS_OZAKI_WGMMA_BULK2_BF16, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05", KERNELS_OZAKI_TCGEN05, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05sym", KERNELS_OZAKI_TCGEN05_SYMRES, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16", KERNELS_OZAKI_TCGEN05_BF16, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16sym", KERNELS_OZAKI_TCGEN05_BF16_SYMRES, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki1.cl", "mfma", KERNELS_OZAKI1_MFMA, 2, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mfma", KERNELS_OZAKI_MFMA, 2, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mfma4", KERNELS_OZAKI_MFMA4, 3, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wmma3", KERNELS_OZAKI_WMMA3, 4, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki1.cl", "wmma", KERNELS_OZAKI1_WMMA, 5, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wmma", KERNELS_OZAKI_WMMA, 5, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wmmasym", KERNELS_OZAKI_WMMA_SYMRES, 5, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_syrk.cl", "fp64", KERNELS_SYRK_BASE "-DT=double", 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_syrk.cl", "fp32", KERNELS_SYRK_BASE "-DT=float", 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_syrk.cl", "fixed", KERNELS_SYRK_BASE "-DT=double" KERNELS_SYRK_FIXED, 0, 0, 0 },

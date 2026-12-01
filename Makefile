@@ -177,14 +177,14 @@ ifeq (file,$(origin AVX))
 endif
 AVX_STATIC ?= $(AVX)
 
-HEADERS_MAIN := $(ROOTINC)/libxstream_blas.h $(ROOTINC)/libxstream_cp2k.h $(ROOTINC)/libxstream_dbcsr.h $(ROOTINC)/libxstream_macros.h $(ROOTINC)/libxstream_opencl.h $(ROOTINC)/libxstream_syrk.h $(ROOTINC)/libxstream.h
+HEADERS_MAIN := $(ROOTINC)/libxstream_blas.h $(ROOTINC)/libxstream_cp2k.h $(ROOTINC)/libxstream_dbcsr.h $(ROOTINC)/libxstream_macros.h $(ROOTINC)/libxstream_opencl.h $(ROOTINC)/libxstream_ozaki.h $(ROOTINC)/libxstream_syrk.h $(ROOTINC)/libxstream.h
 LIBXS_SOURCE := $(wildcard $(LIBXSROOT)/libxs/libxs_source.h)
 # without a LIBXS library, the objects embed the sources libxs_source.h includes
 LIBXS_SRCDEP := $(if $(LIBXS)$(LIBXS_PC),,$(if $(LIBXS_SOURCE), \
   $(wildcard $(LIBXSROOT)/src/*.c) $(wildcard $(LIBXSROOT)/src/*.h)))
-HEADERS_SRC := $(sort $(wildcard $(ROOTSRC)/*.h) $(ROOTSRC)/libxstream_syrk_kernels.h)
+HEADERS_SRC := $(sort $(wildcard $(ROOTSRC)/*.h) $(ROOTSRC)/libxstream_syrk_kernels.h $(ROOTSRC)/libxstream_ozaki_kernels.h)
 HEADERS := $(HEADERS_SRC) $(HEADERS_MAIN)
-SRCFILES := $(patsubst %,$(ROOTSRC)/%,libxstream_blas.c libxstream_cp2k.c libxstream_dbcsr.c libxstream.c libxstream_event.c libxstream_mem.c libxstream_mps.c libxstream_stream.c libxstream_syrk.c)
+SRCFILES := $(patsubst %,$(ROOTSRC)/%,libxstream_blas.c libxstream_cp2k.c libxstream_dbcsr.c libxstream.c libxstream_event.c libxstream_mem.c libxstream_mps.c libxstream_ozaki.c libxstream_ozaki_gemm.c libxstream_ozaki_gemm3m.c libxstream_ozaki_wgmma.c libxstream_stream.c libxstream_syrk.c)
 # OpenCL-MPS server and the ICD given to the OpenCL loader, both beside the shared library
 # in the build tree (installed into PBINDIR and POUTDIR/libxstream, the ICD versioned)
 MPSFILE := $(ROOTSRC)/libxstream_mpsd.c
@@ -270,9 +270,13 @@ config: $(INCDIR)/$(PROJECT)_version.h
 
 # the library's own kernels, embedded: the header is generated (not tracked), also for header-only builds
 .PHONY: kernels
-kernels: $(ROOTSRC)/libxstream_syrk_kernels.h
+kernels: $(ROOTSRC)/libxstream_syrk_kernels.h $(ROOTSRC)/libxstream_ozaki_kernels.h
 $(ROOTSRC)/libxstream_syrk_kernels.h: $(ROOTSRC)/kernels/libxstream_syrk.cl $(wildcard $(ROOTINC)/opencl/*.h) $(ROOTSCR)/tool_opencl.sh
 	$(ROOTSCR)/tool_opencl.sh -b 9 -p "" -I $(ROOTINC) $(ROOTSRC)/kernels/libxstream_syrk.cl $@
+# the included libxstream_ozaki_common.cl is a prerequisite too, or editing it leaves the header stale
+$(ROOTSRC)/libxstream_ozaki_kernels.h: $(wildcard $(ROOTSRC)/kernels/libxstream_ozaki*.cl) $(wildcard $(ROOTINC)/opencl/*.h) $(ROOTSCR)/tool_opencl.sh
+	$(ROOTSCR)/tool_opencl.sh -b 9 -p "" -I $(ROOTINC) $(ROOTSRC)/kernels/libxstream_ozaki1.cl \
+		$(ROOTSRC)/kernels/libxstream_ozaki2.cl $(ROOTSRC)/kernels/libxstream_ozaki_gemm3m.cl $@
 
 .PHONY: cheader
 cheader: $(INCDIR)/$(PROJECT)_source.h $(INCDIR)/$(PROJECT)_version.h
@@ -494,7 +498,7 @@ endif
 
 .PHONY: realclean
 realclean: clean
-	@-rm -f $(ROOTSRC)/libxstream_syrk_kernels.h
+	@-rm -f $(ROOTSRC)/libxstream_syrk_kernels.h $(ROOTSRC)/libxstream_ozaki_kernels.h
 ifneq ($(call qapath,$(BLDTOP)),$(ROOTDIR))
 ifneq ($(call qapath,$(BLDTOP)),$(HEREDIR))
 	@-rm -rf $(BLDTOP)

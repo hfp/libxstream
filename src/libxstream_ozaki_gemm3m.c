@@ -15,7 +15,7 @@
  *   1. H2D: upload interleaved complex A, B, C
  *   2. GPU: construct A_hat (2*a_rows x 2*a_cols) from interleaved A
  *   3. GPU: construct B_hat from interleaved B
- *   4. GPU: ozaki_gemm(A_hat, B_hat) -> C_hat (2M x N)
+ *   4. GPU: libxstream_ozaki_enqueue(A_hat, B_hat) -> C_hat (2M x N)
  *   5. GPU: finalize(C_hat, alpha, beta) -> C (interleaved)
  *   6. D2H: download result C
  *
@@ -24,7 +24,7 @@
  * the catastrophic cancellation that plagued the 3M (Karatsuba) method.
  */
 
-#include "ozaki_opencl.h"
+#include "libxstream_ozaki.h"
 
 
 /**
@@ -33,7 +33,7 @@
  * allocation again on the way back up. atomics selects the allocator so a slot
  * keeps the properties it would have had without the workspace.
  */
-static int ozaki_zwork_get(ozaki_context_t* ctx, int slot, void** ptr, size_t nbytes, int atomics)
+static int libxstream_ozaki_zwork_get(libxstream_ozaki_t* ctx, int slot, void** ptr, size_t nbytes, int atomics)
 {
   int result = EXIT_SUCCESS;
   if (ctx->zwork.size[slot] < nbytes) {
@@ -41,11 +41,11 @@ static int ozaki_zwork_get(ozaki_context_t* ctx, int slot, void** ptr, size_t nb
     if (0 != atomics) {
       result = libxstream_mem_dev_allocate_hint(&fresh, nbytes, libxstream_opencl_mem_hint_atomics);
     }
-    else result = OZAKI_DEV_ALLOC(&fresh, nbytes);
+    else result = LIBXSTREAM_OZAKI_DEV_ALLOC(&fresh, nbytes);
     if (EXIT_SUCCESS == result) {
       if (NULL != ctx->zwork.ptr[slot]) {
         if (0 != atomics) libxstream_mem_dev_deallocate_hint(ctx->zwork.ptr[slot], libxstream_opencl_mem_hint_atomics);
-        else OZAKI_DEV_FREE(ctx->zwork.ptr[slot]);
+        else LIBXSTREAM_OZAKI_DEV_FREE(ctx->zwork.ptr[slot]);
       }
       ctx->zwork.ptr[slot] = fresh;
       ctx->zwork.size[slot] = nbytes;
@@ -56,7 +56,7 @@ static int ozaki_zwork_get(ozaki_context_t* ctx, int slot, void** ptr, size_t nb
 }
 
 
-int ozaki_gemm_complex(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K,
+LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_complex(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K,
   const double* alpha, const void* a, int lda, const void* b, int ldb, const double* beta, void* c, int ldc)
 {
   const size_t elem_size = ctx->use_double ? sizeof(double) : sizeof(float);
@@ -92,7 +92,7 @@ int ozaki_gemm_complex(ozaki_context_t* ctx, libxstream_stream_t* stream, char t
 
   if (EXIT_SUCCESS == result) {
     ctx->stream = stream; /* expose to deallocate wrapper */
-    kh = ozaki_gemm_crt3m_kpad(ctx, M, N, K);
+    kh = libxstream_ozaki_crt3m_kpad(ctx, M, N, K);
   }
 
   /* Buffer sizes */
@@ -116,13 +116,13 @@ int ozaki_gemm_complex(ozaki_context_t* ctx, libxstream_stream_t* stream, char t
    * is what dominates on a runtime without a memory pool. Each stays a
    * standalone allocation, so the kernels keep taking plain pointers.
    */
-  if (EXIT_SUCCESS == result) result = ozaki_zwork_get(ctx, 0, &d_ag, sz_a_complex, 0);
-  if (EXIT_SUCCESS == result) result = ozaki_zwork_get(ctx, 1, &d_bg, sz_b_complex, 0);
-  if (EXIT_SUCCESS == result) result = ozaki_zwork_get(ctx, 2, &d_cg, sz_c_complex, 0);
+  if (EXIT_SUCCESS == result) result = libxstream_ozaki_zwork_get(ctx, 0, &d_ag, sz_a_complex, 0);
+  if (EXIT_SUCCESS == result) result = libxstream_ozaki_zwork_get(ctx, 1, &d_bg, sz_b_complex, 0);
+  if (EXIT_SUCCESS == result) result = libxstream_ozaki_zwork_get(ctx, 2, &d_cg, sz_c_complex, 0);
   /* 3M reads the interleaved operands directly: no real operands are staged. */
-  if (EXIT_SUCCESS == result && 0 == kh) result = ozaki_zwork_get(ctx, 3, &d_a_hat, sz_a_hat, 0);
-  if (EXIT_SUCCESS == result && 0 == kh) result = ozaki_zwork_get(ctx, 4, &d_b_hat, sz_b_hat, 0);
-  if (EXIT_SUCCESS == result) result = ozaki_zwork_get(ctx, 5, (void**)&d_c_hat, sz_c_hat, 1);
+  if (EXIT_SUCCESS == result && 0 == kh) result = libxstream_ozaki_zwork_get(ctx, 3, &d_a_hat, sz_a_hat, 0);
+  if (EXIT_SUCCESS == result && 0 == kh) result = libxstream_ozaki_zwork_get(ctx, 4, &d_b_hat, sz_b_hat, 0);
+  if (EXIT_SUCCESS == result) result = libxstream_ozaki_zwork_get(ctx, 5, (void**)&d_c_hat, sz_c_hat, 1);
 
   /**
    * H2D: upload interleaved complex A, B.
@@ -140,7 +140,7 @@ int ozaki_gemm_complex(ozaki_context_t* ctx, libxstream_stream_t* stream, char t
 
   /* 3M: three products on the residues of op(A) and op(B), read in their interleaved form */
   if (EXIT_SUCCESS == result && 0 < kh) {
-    result = ozaki_gemm_crt3m(ctx, stream, transa, transb, M, N, K, kh, d_ag, lda, d_bg, ldb, d_c_hat);
+    result = libxstream_ozaki_enqueue_crt3m(ctx, stream, transa, transb, M, N, K, kh, d_ag, lda, d_bg, ldb, d_c_hat);
   }
 
   /* Phase 1: Construct A_hat from interleaved A */
@@ -178,7 +178,7 @@ int ozaki_gemm_complex(ozaki_context_t* ctx, libxstream_stream_t* stream, char t
   /* Phase 2: Single real GEMM via Ozaki: C_hat = op(A_hat) * op(B_hat) */
   if (EXIT_SUCCESS == result && 0 == kh) {
     const double one = 1.0, zero = 0.0;
-    result = ozaki_gemm(ctx, stream, transa, transb, m_hat, N, k_hat, one,
+    result = libxstream_ozaki_enqueue(ctx, stream, transa, transb, m_hat, N, k_hat, one,
       d_a_hat, lda_hat, d_b_hat, ldb_hat, zero, d_c_hat, ldc_hat, 1);
   }
 
@@ -226,7 +226,7 @@ int ozaki_gemm_complex(ozaki_context_t* ctx, libxstream_stream_t* stream, char t
 
   /**
    * no device buffers to clean up: the workspace outlives the call and
-   * ozaki_destroy releases it
+   * libxstream_ozaki_destroy releases it
    */
 
   return result;

@@ -7,24 +7,25 @@
 * Further information: https://github.com/hfp/libxstream/                     *
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
-#ifndef OZAKI_OPENCL_H
-#define OZAKI_OPENCL_H
+#ifndef LIBXSTREAM_OZAKI_INTERNAL_H
+#define LIBXSTREAM_OZAKI_INTERNAL_H
 
+#include <libxstream/libxstream_ozaki.h>
 #include <libxstream/libxstream_opencl.h>
 #include <libxs/libxs_reg.h>
 
-#if !defined(K_GRP_GPU)
-# define K_GRP_GPU 32768
+#if !defined(LIBXSTREAM_OZAKI_KGROUP)
+# define LIBXSTREAM_OZAKI_KGROUP 32768
 #endif
 
 /**
  * Groups the hierarchical CRT's level-2 stage can reconstruct. The kernel writes
  * its group-product, Barrett and inverse tables out for this many groups and
  * restates the bound with #error, so the leaf group size must be chosen to keep
- * ceil(nmoduli / HIER_GS) within it - see ozaki_hier_gs.
+ * ceil(nmoduli / HIER_GS) within it - see libxstream_ozaki_hier_gs.
  */
-#if !defined(OZAKI_HIER_NGROUPS_MAX)
-# define OZAKI_HIER_NGROUPS_MAX 5
+#if !defined(LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX)
+# define LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX 5
 #endif
 
 /**
@@ -33,8 +34,8 @@
  * there is no "unbounded" setting: an undeclared K would force the bit budget to
  * assume the worst case. Matches K_GRP, the same default the LIBXS wrapper applies.
  */
-#if !defined(OZAKI_MAXK_DEFAULT)
-# define OZAKI_MAXK_DEFAULT 32768
+#if !defined(LIBXSTREAM_OZAKI_MAXK_DEFAULT)
+# define LIBXSTREAM_OZAKI_MAXK_DEFAULT 32768
 #endif
 
 /**
@@ -42,20 +43,20 @@
  * upload+preprocess latency; more only helps if panel preprocessing time
  * varies enough to stall, at a proportional cost in B-slice memory.
  */
-#if !defined(OZAKI_NSLOTS)
-# define OZAKI_NSLOTS 2
+#if !defined(LIBXSTREAM_OZAKI_NSLOTS)
+# define LIBXSTREAM_OZAKI_NSLOTS 2
 #endif
 
 /**
- * Device memory allocation macros (shared by ozaki_opencl.c and ozaki_gemm.c).
+ * Device memory allocation macros (shared by libxstream_ozaki.c and libxstream_ozaki_gemm.c).
  * Uses libxstream's internal device pool when available.
  */
-#define OZAKI_DEV_ALLOC(PTR, SIZE) \
+#define LIBXSTREAM_OZAKI_DEV_ALLOC(PTR, SIZE) \
     ((NULL != libxstream_opencl_config.pool_dev) \
       ? (NULL != (*(PTR) = libxs_malloc(libxstream_opencl_config.pool_dev, SIZE, LIBXS_MALLOC_NATIVE)) \
           ? EXIT_SUCCESS : EXIT_FAILURE) \
       : libxstream_mem_allocate((void**)(PTR), SIZE))
-#define OZAKI_DEV_FREE(PTR) \
+#define LIBXSTREAM_OZAKI_DEV_FREE(PTR) \
     do { \
       if (NULL != (PTR)) { \
         if (NULL != libxstream_opencl_config.pool_dev) libxs_free(PTR); \
@@ -65,22 +66,22 @@
 
 
 /**
- * Hardware sub-tile dimensions, mirroring XMX_M/XMX_N in ozaki_common.cl.
+ * Hardware sub-tile dimensions, mirroring XMX_M/XMX_N in libxstream_ozaki_common.cl.
  * The MMA path transposes them (16x8 instead of 8x16), so any host-side
  * NTM/NTN arithmetic must derive from these rather than hard-code 8 and 16:
  * the kernel's reqd_work_group_size is SG x (NTM*NTN), and a mismatch means
  * sub-groups that never launch, i.e. silently unwritten parts of C.
  */
-#define OZAKI_XMX_M(CTX) ((0 != (CTX)->nv_mma || 0 != (CTX)->amd_wmma) ? 16 : ((0 != (CTX)->amd_mfma) ? 32 : 8))
-#define OZAKI_XMX_N(CTX) ((0 != (CTX)->nv_mma) ? 8 : ((0 != (CTX)->amd_mfma) ? 32 : 16))
+#define LIBXSTREAM_OZAKI_XMX_M(CTX) ((0 != (CTX)->nv_mma || 0 != (CTX)->amd_wmma) ? 16 : ((0 != (CTX)->amd_mfma) ? 32 : 8))
+#define LIBXSTREAM_OZAKI_XMX_N(CTX) ((0 != (CTX)->nv_mma) ? 8 : ((0 != (CTX)->amd_mfma) ? 32 : 16))
 
 
 /* Ozaki flags */
-typedef enum ozaki_flags_t { OZAKI_TRIANGULAR = 1, OZAKI_SYMMETRIZE = 2 } ozaki_flags_t;
+typedef enum libxstream_ozaki_flags_t { LIBXSTREAM_OZAKI_TRIANGULAR = 1, LIBXSTREAM_OZAKI_SYMMETRIZE = 2 } libxstream_ozaki_flags_t;
 
 /**
  * Host-side preprocessing callback for A or B (GEMM single-shot model).
- * When non-NULL in the context, ozaki_gemm calls these instead of
+ * When non-NULL in the context, libxstream_ozaki_enqueue calls these instead of
  * the GPU preprocess kernels and skips the full-matrix H2D.
  *
  * matrix   : host pointer to source matrix (A or B)
@@ -88,22 +89,22 @@ typedef enum ozaki_flags_t { OZAKI_TRIANGULAR = 1, OZAKI_SYMMETRIZE = 2 } ozaki_
  * Per-side preprocessing cache: check fields + cached device buffers.
  * dim is the outer dimension (M for A, N for B).
  */
-typedef struct ozaki_cache_side_t {
+typedef struct libxstream_ozaki_cache_side_t {
   const void* ptr;
   int dim, K, ld, trans;
   void* d_slices;
   void* d_exp;
   size_t slices_size, exp_size;
   unsigned int fingerprint; /* content fingerprint to detect in-place modifications */
-} ozaki_cache_side_t;
+} libxstream_ozaki_cache_side_t;
 
-typedef struct ozaki_cache_t {
+typedef struct libxstream_ozaki_cache_t {
   libxs_lock_t lock;
   volatile LIBXS_ATOMIC_LOCKTYPE nusers;
   int flags; /* bitmask: 1=A, 2=B */
   int last_cutoff; /* occupancy-derived Scheme-1 cutoff cached across calls (reused on cache hit to skip D2H readback) */
-  ozaki_cache_side_t a, b;
-} ozaki_cache_t;
+  libxstream_ozaki_cache_side_t a, b;
+} libxstream_ozaki_cache_t;
 
 /**
  * Persistent workspace for the complex path, kept per context and grown on
@@ -115,14 +116,14 @@ typedef struct ozaki_cache_t {
  * was tried and does not work: a carved pointer is an offset into one
  * allocation, and clSetKernelArg cannot express an offset. The real path's
  * kernels take a (base, index) pair for exactly that reason
- * (ozaki_set_ptr_base), but the block-embedding kernels take plain pointers, so
+ * (libxstream_ozaki_set_ptr_base), but the block-embedding kernels take plain pointers, so
  * carving made every launch fail and the call fell back to host embedding
  * without saying so. Reuse gets the same saving and needs no kernel change.
  */
-typedef struct ozaki_zwork_t {
+typedef struct libxstream_ozaki_zwork_t {
   void* ptr[6];
   size_t size[6];
-} ozaki_zwork_t;
+} libxstream_ozaki_zwork_t;
 
 
 /**
@@ -136,7 +137,7 @@ typedef struct ozaki_zwork_t {
  * Per context, because that is what a BLAS interceptor can use: it holds one
  * context for the process and has no way to be handed memory by the
  * application. A caller that does own device memory can install it instead
- * (ozaki_scratch_set), in which case the arena is never grown or freed here.
+ * (libxstream_ozaki_scratch_set), in which case the arena is never grown or freed here.
  *
  * The arena is claimed for the duration of a call, so a second call on the same
  * context does not wait for it - it falls back to per-call allocation. That is
@@ -144,14 +145,14 @@ typedef struct ozaki_zwork_t {
  * one arena rather than one per thread; a caller that wants concurrency without
  * the fallback should use a context per thread.
  */
-typedef struct ozaki_scratch_t {
+typedef struct libxstream_ozaki_scratch_t {
   void* ptr; /* arena base, NULL until first use */
   size_t size; /* capacity of ptr */
   size_t used; /* bump offset, meaningful only while claimed */
-  size_t limit; /* upper bound for growth (OZAKI_ARENA), 0 disables the arena */
+  size_t limit; /* upper bound for growth (LIBXSTREAM_OZAKI_ARENA), 0 disables the arena */
   int owned; /* 1: allocated here, grown on demand, freed at destroy; 0: caller's */
   volatile LIBXS_ATOMIC_LOCKTYPE busy;
-} ozaki_scratch_t;
+} libxstream_ozaki_scratch_t;
 
 /**
  * Ozaki-1 kernel specialization key: compile-time cutoff.
@@ -160,28 +161,28 @@ typedef struct ozaki_scratch_t {
  * rtm/rtn: register tiling, likewise size-aware - it decides both the
  * work-group size and the tile granularity, so the two travel together.
  */
-typedef struct ozaki_kernel_key_t {
+typedef struct libxstream_ozaki_kernel_key_t {
   int cutoff;
   int bounds;
   int tm, tn;
   int rtm, rtn;
-} ozaki_kernel_key_t;
+} libxstream_ozaki_kernel_key_t;
 
 /* Ozaki-1 kernel set: one entry per registry specialization. */
-typedef struct ozaki_kernel_set_t {
+typedef struct libxstream_ozaki_kernel_set_t {
   cl_kernel kern_fused;
-} ozaki_kernel_set_t;
+} libxstream_ozaki_kernel_set_t;
 
 /**
  * Ozaki-2 kernel specialization key: output tile plus bounds variant.
  * Scheme 2 has no cutoff, so its registry is keyed by tile only.
  */
-typedef struct ozaki_crt_kernel_key_t {
+typedef struct libxstream_ozaki_crt_kernel_key_t {
   int bounds;
   int tm, tn;
   int rtm, rtn;
   int nmoduli; /* the reconstruction tables are sized by it, so it specializes too */
-} ozaki_crt_kernel_key_t;
+} libxstream_ozaki_crt_kernel_key_t;
 
 /**
  * Ozaki-2 preprocessing per modulus count: both kernels write one residue plane per
@@ -189,29 +190,29 @@ typedef struct ozaki_crt_kernel_key_t {
  * serves more than one modulus count needs one of these per count. scale_beta is not
  * here because it touches neither.
  */
-typedef struct ozaki_crt_variant_t {
+typedef struct libxstream_ozaki_crt_variant_t {
   cl_kernel kern_preprocess_a, kern_preprocess_b;
   /* Complex 3M on residues (OZAKI_COMPLEX_3M): NULL where the program lacks them. */
   cl_kernel kern_pre3m_a, kern_pre3m_b, kern_sum3, kern_combine3;
   int nmoduli, trunc;
-} ozaki_crt_variant_t;
+} libxstream_ozaki_crt_variant_t;
 
 /**
  * Ozaki-2 kernel set: one entry per registry specialization. kern_reduce is the
- * separate reconstruction pass (OZAKI_UNFUSE) and NULL when the epilogue is fused;
+ * separate reconstruction pass (LIBXSTREAM_OZAKI_UNFUSE) and NULL when the epilogue is fused;
  * it shares the specialization because it must agree with the GEMM on the tile,
  * the register tiling and hence the blocked residue layout.
  */
-typedef struct ozaki_crt_kernel_set_t {
+typedef struct libxstream_ozaki_crt_kernel_set_t {
   cl_kernel kern_fused;
   cl_kernel kern_reduce;
-} ozaki_crt_kernel_set_t;
+} libxstream_ozaki_crt_kernel_set_t;
 
 /**
  * State for an Ozaki OpenCL session.
- * All tuning parameters are set by ozaki_init (0 = auto).
+ * All tuning parameters are set by libxstream_ozaki_init (0 = auto).
  */
-typedef struct ozaki_context_t {
+struct libxstream_ozaki_t {
   /* Ozaki-1: preprocessing + scale kernels (shared across specializations) */
   cl_kernel kern_preprocess_a;
   cl_kernel kern_preprocess_b;
@@ -235,11 +236,11 @@ typedef struct ozaki_context_t {
   int ndecomp; /* number of decomposition components (slices or moduli, per active kind) */
   int nslices; /* Ozaki-1: number of mantissa slices (compiled into Scheme-1 kernels) */
   int nmoduli; /* Ozaki-2: number of CRT moduli (compiled into Scheme-2 kernels) */
-  int crt_lgk; /* Ozaki-2: accumulation headroom in bits (see ozaki_crt_lgk). */
+  int crt_lgk; /* Ozaki-2: accumulation headroom in bits (see libxstream_ozaki_crt_lgk). */
   int nmoduli_max; /* Ozaki-2: modulus count the residue planes are sized for. */
   int crt_trunc; /* Ozaki-2: significand bits dropped at the active modulus count. */
   int kind; /* resolved: 1 = ozaki1 int8, 2 = ozaki2 int8 (CRT), 3 = adaptive */
-  int ozflags; /* bitmask: OZAKI_TRIANGULAR | OZAKI_SYMMETRIZE */
+  int ozflags; /* bitmask: LIBXSTREAM_OZAKI_TRIANGULAR | LIBXSTREAM_OZAKI_SYMMETRIZE */
   int oztrim; /* Precision levels to trim (~2 bits each); negative buys precision back. */
   int cutoff_base; /* Scheme-1 pair cutoff before trim (the slices the significand needs). */
   int verbosity; /* 0: quiet, 1: info, 2+: debug */
@@ -257,7 +258,7 @@ typedef struct ozaki_context_t {
   int tile_sat; /* divisor for nwg_min: nunits / tile_sat work-groups */
   /**
    * Preferred work-group size ceiling for tile selection (0 = use max_wgs).
-   * Occupancy-driven and below the hardware bound; see ozaki_tile_select.
+   * Occupancy-driven and below the hardware bound; see libxstream_ozaki_tile_select.
    */
   int wgs_max;
   size_t max_wgs; /* work-group size bound (halved under 256-GRF) */
@@ -276,11 +277,11 @@ typedef struct ozaki_context_t {
    * budget on more output per thread, and it pays by a third to a half once the
    * problem is large enough to keep the device busy with the coarser tile
    * granularity it implies - but costs up to 2x below that. So it is a per-call
-   * choice like the tile: see ozaki_rtile_select, which picks between this pair
+   * choice like the tile: see libxstream_ozaki_rtile_select, which picks between this pair
    * and the base one and hands the result to the registry key.
    */
   int rtm_big, rtn_big, crt_rtm_big, crt_rtn_big;
-  int crt_grf256; /* the 4x4 CRT specialization alone builds with 256 GRF (see ozaki_init) */
+  int crt_grf256; /* the 4x4 CRT specialization alone builds with 256 GRF (see libxstream_ozaki_init) */
   int ku; /* K-loop unroll factor (compiled into kernel) */
   int sb; /* Scheme-1 slice-block width for the pair loop (1 = unblocked) */
   int rc; /* DPAS repeat count: 8 (default) or 4 (split) */
@@ -298,22 +299,22 @@ typedef struct ozaki_context_t {
    * Warp-group MMA (Hopper): the fused CRT kernel carries markers that the host
    * splices into real wgmma instructions, since OpenCL C cannot express them.
    * A marker-only kernel accumulates nothing, so a failed splice must never be
-   * used - ozaki_get_crt_kernel refuses the kernel instead.
+   * used - libxstream_ozaki_get_crt_kernel refuses the kernel instead.
    */
   int wgmma;
   /**
-   * Tensor-core MMA of the fifth generation (Blackwell, OZAKI_TCGEN05): the warp-group
+   * Tensor-core MMA of the fifth generation (Blackwell, LIBXSTREAM_OZAKI_TCGEN05): the warp-group
    * geometry with accumulators in tensor memory, its instructions spliced likewise.
    */
   int tcgen05;
-  /* Warp-group MMA with B staged by bulk copies (OZAKI_WGMMA_BULK: 1, 2 also without the barrier per round). */
+  /* Warp-group MMA with B staged by bulk copies (LIBXSTREAM_OZAKI_WGMMA_BULK: 1, 2 also without the barrier per round). */
   int wgmma_bulk;
   /**
    * Deferred MMA wait in the K-loop: -1 selects it for the full tile only, where
    * it measured a gain; 0 and 1 force it off or on for every specialization.
    */
   int wgmma_defer;
-  /* B staging depth of the deferred-wait loop, 2 or 3 (OZAKI_WGMMA_STAGES). */
+  /* B staging depth of the deferred-wait loop, 2 or 3 (LIBXSTREAM_OZAKI_WGMMA_STAGES). */
   int wgmma_stages;
   /**
    * Unfused reconstruction: the GEMM stores residue bytes and a second kernel
@@ -325,12 +326,12 @@ typedef struct ozaki_context_t {
   /**
    * Complex GEMM as three real products on the residues (OZAKI_COMPLEX_3M) rather than
    * one embedded product (4M): 1 always, 0 never, -1 (unset) from complex3m_min on, the
-   * cube root of M*N*K (OZAKI_COMPLEX_3M_MIN). Applies where ozaki_gemm_crt3m does, else
+   * cube root of M*N*K (LIBXSTREAM_OZAKI_COMPLEX_3M_MIN). Applies where libxstream_ozaki_enqueue_crt3m does, else
    * 4M runs.
    */
   int complex3m, complex3m_min;
   /**
-   * Precision detection (OZAKI_TZDETECT): the preprocessing reports how many low bits of
+   * Precision detection (LIBXSTREAM_OZAKI_TZDETECT): the preprocessing reports how many low bits of
    * the aligned mantissas are provably zero, which is how far MANT_TRUNC could shift
    * losslessly and hence how many moduli the data actually needs. Reporting only for now;
    * acting on it needs a kernel variant per modulus count, since the reconstruction tables
@@ -345,7 +346,7 @@ typedef struct ozaki_context_t {
   int use_bf16; /* Sch.2 carrier is bf16 rather than int8 (WIP: splice only) */
   /**
    * Registers per thread the spliced fused GEMM is capped to, 0 for the default,
-   * overriding the cap the resident tile derives (see ozaki_wgmma_resident). As a
+   * overriding the cap the resident tile derives (see libxstream_ozaki_wgmma_resident). As a
    * blanket setting it loses: on the 128x256 tile the registers ARE the
    * accumulators, so 168 cost 63% and 128 cost 17 times the runtime.
    */
@@ -353,14 +354,14 @@ typedef struct ozaki_context_t {
   /**
    * Registers per work-group (CL_DEVICE_REGISTERS_PER_BLOCK_NV), 0 where unknown,
    * and the tile count per compute unit below which the 128x256 tile yields to the
-   * resident 128x128 one (OZAKI_WGMMA_RESIDE, 0 disables). The resident form is
+   * resident 128x128 one (LIBXSTREAM_OZAKI_WGMMA_RESIDE, 0 disables). The resident form is
    * never selected without the register count, because its cap derives from it and
    * uncapped the same tile loses at every size.
    */
   int nv_regs, wgmma_reside;
   /**
    * Bound on M * K * (wide tiles per compute unit) for the resident tile
-   * (OZAKI_WGMMA_RESIDE_MKT, 0 disables the bound). Past it the resident tile's doubled
+   * (LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT, 0 disables the bound). Past it the resident tile's doubled
    * A traffic outweighs the epilogue it hides behind a second work-group.
    */
   double wgmma_reside_mkt;
@@ -379,11 +380,11 @@ typedef struct ozaki_context_t {
    * N-panel width for the pipelined Scheme-2 path (0 = auto, 1 = disabled).
    * Panels split the columns of B and C, so each panel owns a disjoint block
    * of C: unlike a K-split it adds no repeated read-modify-write of C, and
-   * panel GEMMs are mutually independent. See ozaki_npanel.
+   * panel GEMMs are mutually independent. See libxstream_ozaki_npanel.
    */
   int npanel;
   int biggrf; /* Ozaki-local 256-GRF decision */
-  /* Main stream (set per ozaki_gemm call for pool realloc sync) */
+  /* Main stream (set per libxstream_ozaki_enqueue call for pool realloc sync) */
   libxstream_stream_t* stream;
   /* Persistent helper streams for overlapped preprocessing */
   libxstream_stream_t *stream_a, *stream_b;
@@ -394,23 +395,27 @@ typedef struct ozaki_context_t {
    * the GEMM consuming slot i, so a later panel reusing that slot can wait on
    * it without serializing against the immediately preceding panel.
    */
-  libxstream_event_t* evt_slot[OZAKI_NSLOTS];
+  libxstream_event_t* evt_slot[LIBXSTREAM_OZAKI_NSLOTS];
   libxstream_event_t* evt_panel; /* GEMM completion, gates the panel D2H */
-  /* Preprocessing cache (OZAKI_CACHE env, bitmask: 1=A, 2=B, 3=both). */
-  ozaki_cache_t cache;
-  ozaki_scratch_t scratch;
-  ozaki_zwork_t zwork;
+  /* Preprocessing cache (LIBXSTREAM_OZAKI_CACHE env, bitmask: 1=A, 2=B, 3=both). */
+  libxstream_ozaki_cache_t cache;
+  libxstream_ozaki_scratch_t scratch;
+  libxstream_ozaki_zwork_t zwork;
   /* Complex GEMM block-embedding kernels (construct A_hat, B_hat, finalize) */
   cl_kernel kern_zgemm_block_construct_a;
   cl_kernel kern_zgemm_block_construct_b_n;
   cl_kernel kern_zgemm_block_construct_b_t;
   cl_kernel kern_zgemm_block_finalize;
-} ozaki_context_t;
+  /* own stream (libxstream_ozaki_gemm with NULL), serialization of the device hook, last decline */
+  libxstream_stream_t* stream;
+  libxs_lock_t lock;
+  const char* declined;
+};
 
 /* Selected output tile (BM x BN) for one GEMM call. */
-typedef struct ozaki_tile_t {
+typedef struct libxstream_ozaki_tile_t {
   int m, n;
-} ozaki_tile_t;
+} libxstream_ozaki_tile_t;
 
 /**
  * Compute a lightweight fingerprint by sampling matrix elements at
@@ -419,94 +424,88 @@ typedef struct ozaki_tile_t {
  * per layout rather than as a transpose flag, since the flag implies
  * opposite extents for A and B.
  */
-unsigned int ozaki_cache_fingerprint(const void* ptr, size_t elem_size, int ncontig, int nld, int ld);
+LIBXSTREAM_API_INTERN unsigned int libxstream_ozaki_cache_fingerprint(const void* ptr, size_t elem_size, int ncontig, int nld, int ld);
 
-LIBXS_API_INLINE int ozaki_count_pairs(int nslices, int co, int flags)
+LIBXS_API_INLINE int libxstream_ozaki_count_pairs(int nslices, int co, int flags)
 {
   int sa, n = 0;
   for (sa = 0; sa < nslices && sa <= co; ++sa) {
-    const int sb_start = (0 != (flags & OZAKI_TRIANGULAR)) ? sa : 0;
+    const int sb_start = (0 != (flags & LIBXSTREAM_OZAKI_TRIANGULAR)) ? sa : 0;
     const int sb_end = nslices < (co + 1 - sa) ? nslices : (co + 1 - sa);
     int sb;
     for (sb = sb_start; sb < sb_end; ++sb) {
       ++n;
-      if (0 != (flags & OZAKI_SYMMETRIZE) && sa != sb) ++n;
+      if (0 != (flags & LIBXSTREAM_OZAKI_SYMMETRIZE) && sa != sb) ++n;
     }
   }
   return n;
 }
 
 
+/** Embedded source of the Ozaki-1 (scheme 1) or Ozaki-2 kernels (otherwise). */
+LIBXSTREAM_API_INTERN const char* libxstream_ozaki_source(int scheme);
+
 /**
- * Function prototypes (public API).
- * Pass 0 for tm/tn/ndecomp to use auto defaults.
- * Pass -1 for ozflags to use the default (TRIANGULAR | SYMMETRIZE);
- * 0 disables both flags.  Auto defaults choose XMX-friendly sizes
- * when hardware support is detected.
- * kind: 1 = ozaki1 int8, 2 = ozaki2 int8 (CRT), anything else (pass 0) = no
- * request, i.e. adaptive per call. The default for an unspecified kind is
- * resolved here and not by the caller, so that two drivers cannot disagree
- * about what "unspecified" means; forcing a scheme stays the caller's right.
- * verbosity: 0 = quiet, 1 = info, 2+ = debug.
- * ozgroups (Scheme 2 only): K-grouping factor, 0/1 = disabled.
+ * Initialize a context from LIBXS' configuration (NULL: automatic, see libxs_ozaki_config_t), whose
+ * zeros ask for the defaults resolved here rather than in each driver. A scheme forces it, otherwise
+ * the scheme is adaptive per call. use_double selects FP64 (a device without FP64 support fails).
  */
-int ozaki_init(ozaki_context_t* ctx, int tm, int tn, int use_double, int kind, int verbosity, int ndecomp, int ozflags, int oztrim,
-  int ozgroups, int maxk);
-void ozaki_destroy(ozaki_context_t* ctx);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const libxs_ozaki_config_t* config, int use_double);
+LIBXSTREAM_API_INTERN void libxstream_ozaki_destroy(libxstream_ozaki_t* ctx);
 
 /**
  * The CRT bit budget, shared with the callers that report or re-select against it.
- * ozaki_crt_bits: significand bits nmoduli moduli carry with lgk bits of accumulation
- * headroom. ozaki_crt_moduli: the fewest moduli carrying that many. ozaki_crt_lgk:
+ * libxstream_ozaki_crt_bits: significand bits nmoduli moduli carry with lgk bits of accumulation
+ * headroom. libxstream_ozaki_crt_moduli: the fewest moduli carrying that many. libxstream_ozaki_crt_lgk:
  * the headroom a declared K needs. See the definitions for the accounting.
  *
- * ozaki_crt_window is a SEPARATE constraint on the same K and not part of that
+ * libxstream_ozaki_crt_window is a SEPARATE constraint on the same K and not part of that
  * budget: the moduli decide whether the reconstructed value wraps, the window
  * whether one accumulator overflows before reconstruction ever runs. More moduli
  * do not widen it.
  */
-int ozaki_crt_bits(int nmoduli, int lgk);
-int ozaki_crt_moduli(int bits, int lgk);
-int ozaki_crt_lgk(int maxk);
-int ozaki_crt_window(int use_bf16, int use_sym);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_bits(int nmoduli, int lgk);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_moduli(int bits, int lgk);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_lgk(int maxk);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym);
 
 /** Preprocessing kernels for one modulus count, compiled on first use. */
-const ozaki_crt_variant_t* ozaki_crt_variant(ozaki_context_t* ctx, int nmoduli);
+LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt_variant(libxstream_ozaki_t* ctx, int nmoduli);
 
 /** Scheme-2 flags for the active modulus count, before the tile specialization. */
-int ozaki_crt_base_flags(const ozaki_context_t* ctx, char* buf, size_t size);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_base_flags(const libxstream_ozaki_t* ctx, char* buf, size_t size);
 
 /** Make nmoduli the active modulus count, dropping operand planes that predate it. */
-int ozaki_crt_select(ozaki_context_t* ctx, int nmoduli);
+LIBXSTREAM_API int libxstream_ozaki_crt_select(libxstream_ozaki_t* ctx, int nmoduli);
 
 /**
- * Device scratch (Scheme 2) - see ozaki_scratch_t. Both are optional: without
+ * Device scratch (Scheme 2) - see libxstream_ozaki_scratch_t. Both are optional: without
  * them the context grows its own arena on first use, which is what a BLAS
  * interceptor relies on.
  *
- * ozaki_scratch_size reports the bytes one call of the given shape can need. It
+ * libxstream_ozaki_scratch_size reports the bytes one call of the given shape can need. It
  * is an upper bound (no cached operand, unpanelled), so it never under-sizes;
  * the internal arena instead grows to the exact requirement of the call.
  *
- * ozaki_scratch_set installs caller-owned memory, or reverts to the internal
+ * libxstream_ozaki_scratch_set installs caller-owned memory, or reverts to the internal
  * arena and releases it when dev_mem is NULL. Allocate it with
  * libxstream_mem_dev_allocate_hint(..., libxstream_opencl_mem_hint_atomics):
  * the device copy of C is carved from it and that is the hint it would
  * otherwise be allocated with. An arena too small for a given call is not an
  * error - that call falls back to allocating per buffer.
  */
-size_t ozaki_scratch_size(const ozaki_context_t* ctx, char transa, char transb, int M, int N, int K, int lda, int ldb, int ldc);
-int ozaki_scratch_set(ozaki_context_t* ctx, void* dev_mem, size_t nbytes);
+LIBXSTREAM_API size_t libxstream_ozaki_scratch_size(const libxstream_ozaki_t* ctx, char transa, char transb, int M, int N, int K, int lda, int ldb, int ldc);
+LIBXSTREAM_API int libxstream_ozaki_scratch_set(libxstream_ozaki_t* ctx, void* dev_mem, size_t nbytes);
 
 /**
  * The arena as it currently stands (NULL when there is none yet), so a caller
  * can see what it is holding or reuse it. Reuse is limited by what the pointer
  * is: without USM it is a token resolved to a cl_mem plus an offset rather than
  * an address, and it belongs to the OpenCL context either way - handing it to
- * another runtime is the OZAKI_CUBLAS_XPTR experiment in ozaki_bench.c, which
+ * another runtime is the OZAKI_CUBLAS_XPTR experiment in samples/ozaki/ozaki_bench.c, which
  * faults by design. It is a device pointer for libxstream and for nothing else.
  */
-void* ozaki_scratch_get(const ozaki_context_t* ctx, size_t* nbytes);
+LIBXSTREAM_API_INTERN void* libxstream_ozaki_scratch_get(const libxstream_ozaki_t* ctx, size_t* nbytes);
 /**
  * Size-aware output tile selection: pick the largest legal tile that still
  * saturates the device, breaking ties on least padding waste. rtm/rtn are
@@ -514,14 +513,14 @@ void* ozaki_scratch_get(const ozaki_context_t* ctx, size_t* nbytes);
  * tiling (rtm vs crt_rtm, rtn vs crt_rtn), which changes both the tile
  * granularity and the resulting work-group size.
  */
-ozaki_tile_t ozaki_tile_select(const ozaki_context_t* ctx, int M, int N, int K, int rtm, int rtn);
+LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const libxstream_ozaki_t* ctx, int M, int N, int K, int rtm, int rtn);
 
 /**
  * Register cap under which a warp-group tile keeps two work-groups resident per
  * compute unit, or 0 where the tile has no resident form. Derived from the tile,
  * like the depth and the register tiling: the tile is the one decision per call.
  */
-int ozaki_wgmma_resident(const ozaki_context_t* ctx, int tm, int tn);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_wgmma_resident(const libxstream_ozaki_t* ctx, int tm, int tn);
 
 /**
  * Register tiling for one call (crt: 0 = Scheme 1, 1 = Scheme 2), as an (m, n)
@@ -529,10 +528,10 @@ int ozaki_wgmma_resident(const ozaki_context_t* ctx, int tm, int tn);
  * of the context's two pairs when the problem still yields one tile per compute
  * unit at that granularity, since promoting halves the tile count; measured on
  * PVC as +14 to +36% from n=1024 up and up to 2x slower below n=768. The result
- * must be fed to ozaki_tile_select and to the kernel getter, which key their
+ * must be fed to libxstream_ozaki_tile_select and to the kernel getter, which key their
  * specializations on it.
  */
-ozaki_tile_t ozaki_rtile_select(const ozaki_context_t* ctx, int M, int N, int crt);
+LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_rtile_select(const libxstream_ozaki_t* ctx, int M, int N, int crt);
 
 /**
  * Whether warp-group MMA is reachable on this device, answered by splicing and
@@ -542,7 +541,7 @@ ozaki_tile_t ozaki_rtile_select(const ozaki_context_t* ctx, int M, int N, int cr
  * two do not assemble alike. Build-only, hence no stream: see the definition for
  * why nothing cheaper is conclusive. EXIT_SUCCESS means the path may be enabled.
  */
-int ozaki_wgmma_probe(const ozaki_context_t* ctx, int width, size_t lbytes);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_wgmma_probe(const libxstream_ozaki_t* ctx, int width, size_t lbytes);
 
 /**
  * Splice real warp-group MMA instructions into the PTX of the entry entry_name.
@@ -574,28 +573,28 @@ int ozaki_wgmma_probe(const ozaki_context_t* ctx, int width, size_t lbytes);
  * Returns the patched text (libxs_free by the caller) or NULL, in which case the
  * kernel must be refused rather than run: markers alone accumulate nothing.
  */
-char* ozaki_wgmma_splice(const char* ptx, size_t size, const char* entry_name, int maxnreg);
+LIBXSTREAM_API char* libxstream_ozaki_wgmma_splice(const char* ptx, size_t size, const char* entry_name, int maxnreg);
 
 /**
  * Whether the device compiler gets the 64-bit mul_hi with a constant operand wrong,
- * found by running it: emulate is then 1, which is OZAKI_MULHI of the Scheme-2
+ * found by running it: emulate is then 1, which is LIBXSTREAM_OZAKI_MULHI of the Scheme-2
  * kernels (the high half from 32-bit halves), and 0 otherwise. EXIT_SUCCESS means
  * the probe ran; if not, nothing is known and the caller keeps the built-in.
  */
-int ozaki_mulhi_probe(int* emulate);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_mulhi_probe(int* emulate);
 
 /**
  * The matrix engine's bf16 rate over its int8 rate (operations per second), timed
  * on the device with mma.sync. EXIT_SUCCESS means the probe ran and ratio is set.
  */
-int ozaki_carrier_probe(double* ratio);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_carrier_probe(double* ratio);
 
 /**
  * AMD matrix-core level the device compiler accepts (the LIBXSTREAM_AMD levels),
  * test-compiled rather than told by the target's name: 3 CDNA4's 32x32x32 int8 MFMA,
  * 2 CDNA3's 32x32x16, 5 RDNA4's 16x16x16 int8 WMMA, 4 RDNA3's, 1 none of them.
  */
-int ozaki_amd_probe(void);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_amd_probe(void);
 
 /**
  * N-panel width for the pipelined path, or N itself when panelling does not
@@ -604,16 +603,16 @@ int ozaki_amd_probe(void);
  * never straddle a panel boundary, and the per-panel tile count must still
  * saturate the device, otherwise pipelining trades throughput for latency.
  */
-int ozaki_npanel(const ozaki_context_t* ctx, int M, int N, int tm, int tn);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_npanel(const libxstream_ozaki_t* ctx, int M, int N, int tm, int tn);
 /**
- * ozaki_gemm enqueues the entire GEMM pipeline on stream and returns without
+ * libxstream_ozaki_enqueue enqueues the entire GEMM pipeline on stream and returns without
  * synchronizing - the caller must sync the stream before consuming the result.
  * Helper streams (ctx->stream_a/b) and events are kept persistent in the
  * context to avoid per-call creation overhead.  On the rare pool grow path
  * (larger problem size), the wrapped deallocator syncs all streams before
  * reallocating.
  */
-int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K, double alpha,
+LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K, double alpha,
   const void* a, int lda, const void* b, int ldb, double beta, void* c, int ldc, int dev);
 
 /**
@@ -623,28 +622,28 @@ int ozaki_gemm(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, c
  * All intermediate buffers remain on device - no round-trips through host.
  * Returns EXIT_SUCCESS or EXIT_FAILURE.
  */
-int ozaki_gemm_complex(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K,
+LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_complex(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K,
   const double* alpha, const void* a, int lda, const void* b, int ldb, const double* beta, void* c, int ldc);
 
 /**
  * Complex product C2 = [Re; Im] (2M x N, ld 2M) of op(A) (M x K) and op(B) (K x N), both
  * interleaved complex device operands and op one of 'N', 'T', 'C', by the 3M method on
- * residues; KH comes from ozaki_gemm_crt3m_kpad. Enqueues nothing and returns EXIT_FAILURE
+ * residues; KH comes from libxstream_ozaki_crt3m_kpad. Enqueues nothing and returns EXIT_FAILURE
  * where it does not apply (no unfused reconstruction, bf16 carrier, more than one K-group,
  * kernels missing), so the caller can run the embedded product instead.
  */
-int ozaki_gemm_crt3m(ozaki_context_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K,
+LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K,
   int KH, const void* a, int lda, const void* b, int ldb, void* c2);
 /* Half width KH of the 3M operands for a K-term product, or 0 where the method does not apply. */
-int ozaki_gemm_crt3m_kpad(ozaki_context_t* ctx, int M, int N, int K);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt3m_kpad(libxstream_ozaki_t* ctx, int M, int N, int K);
 
 /**
  * Invalidate preprocessing cache entries for the given matrix pointers.
  * This function must be called when matrices are modified outside of
- * ozaki_gemm (e.g., by CPU-side BLAS operations) to prevent stale
+ * libxstream_ozaki_enqueue (e.g., by CPU-side BLAS operations) to prevent stale
  * cached data from being reused. Pass NULL for pointers that should
  * not be invalidated. Thread-safe.
  */
-void ozaki_invalidate_cache(ozaki_context_t* ctx, const void* a, const void* b);
+LIBXSTREAM_API void libxstream_ozaki_invalidate(libxstream_ozaki_t* ctx, const void* a, const void* b);
 
-#endif /* OZAKI_OPENCL_H */
+#endif /*LIBXSTREAM_OZAKI_INTERNAL_H*/

@@ -156,13 +156,13 @@ repos:
         |samples/smm/(acc|acc_bench|acc_libsmm|smm_acc_opencl)\.h
         |samples/smm/acc_bench\.c
       )$
-  # One open finding, in LIBXSTREAM: two occurrences in ozaki_opencl.c.
+  # One open finding, in LIBXSTREAM: two occurrences in libxstream_ozaki.c.
   - id: no-double-hyphen
     name: no " -- " in a comment
     entry: '(/\*|^[ \t]*\*)[^*/]*[^-] -- '
     language: pygrep
     files: '\.(c|h|cl)$'
-    exclude: '^samples/ozaki/ozaki_opencl\.c$'
+    exclude: '^src/libxstream_ozaki\.c$'
   # Negated: this hook fails where the pattern is absent. No file is excluded.
   - id: spdx-header
     name: every source file carries the SPDX header

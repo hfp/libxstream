@@ -12,7 +12,7 @@
 
 /**
  * Ozaki scheme 2 on the host through libxstream_cpu_begin.h: the shipped kernels,
- * driven the way samples/ozaki/ozaki_gemm.c drives them. A flavor is one translation
+ * driven the way src/libxstream_ozaki_gemm.c drives them. A flavor is one translation
  * unit that states the build parameters before including this header, because the
  * precision and the reconstruction tables are compile-time and one unit holds one
  * of each.
@@ -69,7 +69,7 @@
 #define OZAKI_BOUNDS 1
 
 #include <libxstream/opencl/libxstream_cpu_begin.h>
-#include "../samples/ozaki/kernels/ozaki2.cl"
+#include "../src/kernels/libxstream_ozaki2.cl"
 #include <libxstream/opencl/libxstream_cpu_end.h>
 
 /**
@@ -186,7 +186,7 @@ static int shim_oz2_kpad(const char as[], const char bs[], int M, int N, int K, 
 
 
 /**
- * One call of ozaki_gemm's scheme-2 path for a single K-group and panel: the
+ * One call of libxstream_ozaki_enqueue's scheme-2 path for a single K-group and panel: the
  * padding, the zeroing, and the launch geometry are the host's.
  */
 static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)

@@ -50,6 +50,7 @@ nav:
   - "MPS": libxstream_mps.md
   - "DBCSR": libxstream_dbcsr.md
   - "CP2K": libxstream_cp2k.md
+  - "Ozaki": libxstream_ozaki.md
 - Samples:
   - Stencil: samples/libxstream_stencil.md
   - Ozaki: samples/libxstream_ozaki.md

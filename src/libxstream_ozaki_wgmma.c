@@ -7,11 +7,11 @@
 * Further information: https://github.com/hfp/libxstream/                     *
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
-#include "ozaki_opencl.h"
+#include "libxstream_ozaki.h"
 #include <libxs/libxs_mem.h>
 
 
-char* ozaki_wgmma_splice(const char* ptx, size_t size, const char* entry_name, int maxnreg)
+LIBXSTREAM_API char* libxstream_ozaki_wgmma_splice(const char* ptx, size_t size, const char* entry_name, int maxnreg)
 {
   static const char marker[] = "// WGMMA_SLOT n";
   static const char marker_wait[] = "// WGMMA_WAIT";

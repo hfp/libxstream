@@ -33,6 +33,10 @@
 #include "../src/libxstream_event.c"
 #include "../src/libxstream_mem.c"
 #include "../src/libxstream_mps.c"
+#include "../src/libxstream_ozaki.c"
+#include "../src/libxstream_ozaki_gemm.c"
+#include "../src/libxstream_ozaki_gemm3m.c"
+#include "../src/libxstream_ozaki_wgmma.c"
 #include "../src/libxstream_stream.c"
 #include "../src/libxstream_syrk.c"
 

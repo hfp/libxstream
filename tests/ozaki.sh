@@ -20,7 +20,7 @@
 # with the level the sample's probe chooses and unsigned residues (generic
 # kernels under MFMA), elsewhere the one generic level. A local device's vendor and top level are what the sample selects, and
 # a local NVIDIA device of compute capability 10.x or 11.x (nvidia-smi) takes the
-# fifth generation as well (opt-in, OZAKI_TCGEN05=1: spliced in-process). Both
+# fifth generation as well (opt-in, LIBXSTREAM_OZAKI_TCGEN05=1: spliced in-process). Both
 # schemes, with the carriers of Scheme 2 (int8, int8 with symmetric residues,
 # and bf16 with symmetric residues, which needs warp-group MMA), at a size of
 # whole tiles and at one that is not (SIZES). CASES selects cases by an
@@ -35,7 +35,7 @@
 # because the products are exact.
 #
 # On a simulated GPU, warp-group and fifth-generation MMA run from the PTX PoCL
-# built (OZAKI_WGMMA=2, OZAKI_TCGEN05=2): a first run leaves it in a kernel
+# built (LIBXSTREAM_OZAKI_WGMMA=2, LIBXSTREAM_OZAKI_TCGEN05=2): a first run leaves it in a kernel
 # cache of the case's own, samples/ozaki/ozaki_splice.x patches it there, and
 # the run from that cache is the one checked. The first run computes nothing by
 # construction and must not come out right, which shows that the patched kernel
@@ -77,79 +77,79 @@ cp "${ROOT}/samples/ozaki/ozaki.x" "${ROOT}/samples/ozaki/ozaki_splice.x" "${BIN
 
 # cases <var> <first> <top> <wgmma> <tcgen05> <int8>: name|environment|size,
 # levels first to top of the variable that selects them (none: one generic
-# level), warp-group MMA as OZAKI_WGMMA gives it and the fifth generation as
-# OZAKI_TCGEN05 does (none: not taken, bf16 always and int8 where <int8> is 1),
+# level), warp-group MMA as LIBXSTREAM_OZAKI_WGMMA gives it and the fifth generation as
+# LIBXSTREAM_OZAKI_TCGEN05 does (none: not taken, bf16 always and int8 where <int8> is 1),
 # each also on the 128x256 tile, warp-group MMA also with B by bulk copies; a
 # name ends in the precision
 cases() {
   local VAR=$1 TOP=$3 WG=$4 TC=$5 TCI=$6 LEVEL N
   # the full tile, which a small problem gives back below the saturation floor
-  local WIDE="OZAKI_TILE_SAT=1024 OZAKI_WGMMA_RESIDE=0"
+  local WIDE="LIBXSTREAM_OZAKI_TILE_SAT=1024 LIBXSTREAM_OZAKI_WGMMA_RESIDE=0"
   local TAG=${VAR#LIBXSTREAM_}
   TAG=${TAG,,}
   for N in ${SIZES}; do
     for LEVEL in ${LEVELS:-$(seq "$2" "$((4 < TOP ? 4 : TOP))")}; do
       local SEL="${VAR}=${LEVEL}"
       if [ -z "${VAR}" ]; then SEL=""; TAG="generic"; LEVEL=""; fi
-      if [ "LIBXSTREAM_NV" = "${VAR}" ] && [ 4 = "${LEVEL}" ]; then SEL="${SEL} OZAKI_WGMMA=0"; fi
+      if [ "LIBXSTREAM_NV" = "${VAR}" ] && [ 4 = "${LEVEL}" ]; then SEL="${SEL} LIBXSTREAM_OZAKI_WGMMA=0"; fi
       echo "oz1_${TAG}${LEVEL}_n${N}_double|OZAKI=1 ${SEL}|${N}"
       echo "oz2int8_${TAG}${LEVEL}_n${N}_double|OZAKI=2 ${SEL}|${N}"
-      echo "oz2sym_${TAG}${LEVEL}_n${N}_double|OZAKI=2 OZAKI_SYMRES=1 ${SEL}|${N}"
+      echo "oz2sym_${TAG}${LEVEL}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${SEL}|${N}"
       if [ -z "${VAR}" ]; then break; fi
     done
     # without a level the sample test-compiles the builtins; unsigned residues leave MFMA, not WMMA
     if [ "LIBXSTREAM_AMD" = "${VAR}" ]; then
       echo "oz2_amdprobe_n${N}_double|OZAKI=2|${N}"
-      if [ 2 -le "${TOP}" ]; then echo "oz2u8_amd${TOP}_n${N}_double|OZAKI=2 OZAKI_SYMRES=0 ${VAR}=${TOP}|${N}"; fi
+      if [ 2 -le "${TOP}" ]; then echo "oz2u8_amd${TOP}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=0 ${VAR}=${TOP}|${N}"; fi
     fi
     if [ -n "${WG}" ]; then
-      echo "oz2int8_wgmma_n${N}_double|OZAKI=2 ${VAR}=${TOP} OZAKI_WGMMA=${WG}|${N}"
-      echo "oz2sym_wgmma_n${N}_double|OZAKI=2 OZAKI_SYMRES=1 ${VAR}=${TOP} OZAKI_WGMMA=${WG}|${N}"
-      echo "oz2bf16_wgmma_n${N}_double|OZAKI=2 OZAKI_BF16=1 OZAKI_SYMRES=1 ${VAR}=${TOP} OZAKI_WGMMA=${WG}|${N}"
-      echo "oz2int8_wgmmawide_n${N}_double|OZAKI=2 ${VAR}=${TOP} OZAKI_WGMMA=${WG} ${WIDE}|${N}"
-      echo "oz2bf16_wgmmawide_n${N}_double|OZAKI=2 OZAKI_BF16=1 OZAKI_SYMRES=1 ${VAR}=${TOP} OZAKI_WGMMA=${WG} ${WIDE}|${N}"
-      local BULK="OZAKI_WGMMA_BULK=1"
-      echo "oz2int8_wgmmabulk_n${N}_double|OZAKI=2 ${VAR}=${TOP} OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2sym_wgmmabulk_n${N}_double|OZAKI=2 OZAKI_SYMRES=1 ${VAR}=${TOP} OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2bf16_wgmmabulk_n${N}_double|OZAKI=2 OZAKI_BF16=1 OZAKI_SYMRES=1 ${VAR}=${TOP} OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2int8_wgmmabulkwide_n${N}_double|OZAKI=2 ${VAR}=${TOP} OZAKI_WGMMA=${WG} ${BULK} ${WIDE}|${N}"
-      BULK="OZAKI_WGMMA_BULK=2"
-      echo "oz2int8_wgmmabulk2_n${N}_double|OZAKI=2 ${VAR}=${TOP} OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2sym_wgmmabulk2_n${N}_double|OZAKI=2 OZAKI_SYMRES=1 ${VAR}=${TOP} OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2bf16_wgmmabulk2_n${N}_double|OZAKI=2 OZAKI_BF16=1 OZAKI_SYMRES=1 ${VAR}=${TOP} OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2int8_wgmmabulk2wide_n${N}_double|OZAKI=2 ${VAR}=${TOP} OZAKI_WGMMA=${WG} ${BULK} ${WIDE}|${N}"
+      echo "oz2int8_wgmma_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
+      echo "oz2sym_wgmma_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
+      echo "oz2bf16_wgmma_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
+      echo "oz2int8_wgmmawide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
+      echo "oz2bf16_wgmmawide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
+      local BULK="LIBXSTREAM_OZAKI_WGMMA_BULK=1"
+      echo "oz2int8_wgmmabulk_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
+      echo "oz2sym_wgmmabulk_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
+      echo "oz2bf16_wgmmabulk_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
+      echo "oz2int8_wgmmabulkwide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK} ${WIDE}|${N}"
+      BULK="LIBXSTREAM_OZAKI_WGMMA_BULK=2"
+      echo "oz2int8_wgmmabulk2_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
+      echo "oz2sym_wgmmabulk2_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
+      echo "oz2bf16_wgmmabulk2_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
+      echo "oz2int8_wgmmabulk2wide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK} ${WIDE}|${N}"
     fi
-    # level 5 takes the fifth generation by default (no OZAKI_TCGEN05): named _nv5_, which the
+    # level 5 takes the fifth generation by default (no LIBXSTREAM_OZAKI_TCGEN05): named _nv5_, which the
     # check below expects to report it; a local part whose probe chose bf16 reports level 6
     if [ 5 -le "${TOP}" ] && [ -n "${TC}" ]; then
       if [ 1 = "${TCI}" ]; then
         echo "oz2int8_${TAG}5_n${N}_double|OZAKI=2 ${VAR}=5|${N}"
-        echo "oz2sym_${TAG}5_n${N}_double|OZAKI=2 OZAKI_SYMRES=1 ${VAR}=5|${N}"
+        echo "oz2sym_${TAG}5_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=5|${N}"
       fi
-      echo "oz2bf16_${TAG}5_n${N}_double|OZAKI=2 OZAKI_BF16=1 OZAKI_SYMRES=1 ${VAR}=5|${N}"
+      echo "oz2bf16_${TAG}5_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=5|${N}"
     fi
     if [ -n "${TC}" ] && [ 1 = "${TCI}" ]; then
-      echo "oz2int8_tcgen05_n${N}_double|OZAKI=2 ${VAR}=${TOP} OZAKI_TCGEN05=${TC}|${N}"
-      echo "oz2sym_tcgen05_n${N}_double|OZAKI=2 OZAKI_SYMRES=1 ${VAR}=${TOP} OZAKI_TCGEN05=${TC}|${N}"
-      echo "oz2int8_tcgen05wide_n${N}_double|OZAKI=2 ${VAR}=${TOP} OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
+      echo "oz2int8_tcgen05_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
+      echo "oz2sym_tcgen05_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
+      echo "oz2int8_tcgen05wide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
     fi
     if [ -n "${TC}" ]; then
       # level 6 takes bf16 by default, and without a level the carrier probe decides 5 or 6;
       # a simulated GPU names the fifth generation (spliced offline), a local one has it by default
       local TCSEL=""
-      if [ 2 = "${TC}" ]; then TCSEL=" OZAKI_TCGEN05=${TC}"; fi
+      if [ 2 = "${TC}" ]; then TCSEL=" LIBXSTREAM_OZAKI_TCGEN05=${TC}"; fi
       echo "oz2_${TAG}6_n${N}_double|OZAKI=2 ${VAR}=6${TCSEL}|${N}"
       # simulated, the probe's decision rests on no real timing, so the prime run and
       # the measured run may decide differently; without the fifth generation there is
       # no offline splice that both have to agree on
       if [ 2 = "${TC}" ]; then
-        echo "oz2_probe_n${N}_double|OZAKI=2 OZAKI_WGMMA=0|${N}"
+        echo "oz2_probe_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_WGMMA=0|${N}"
       else
         echo "oz2_probe_n${N}_double|OZAKI=2|${N}"
       fi
-      echo "oz2bf16_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 OZAKI_SYMRES=1 ${VAR}=${TOP} OZAKI_TCGEN05=${TC}|${N}"
-      echo "oz2bf16u8_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} OZAKI_TCGEN05=${TC}|${N}"
-      echo "oz2bf16_tcgen05wide_n${N}_double|OZAKI=2 OZAKI_BF16=1 OZAKI_SYMRES=1 ${VAR}=${TOP} OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
+      echo "oz2bf16_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
+      echo "oz2bf16u8_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
+      echo "oz2bf16_tcgen05wide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
     fi
   done
 }
@@ -256,12 +256,12 @@ for SPEC in ${GPUS}; do
     SETENV="${SETENV} OZAKI_VERBOSE=3"
     LOG=${LOGS}/logs/run-${TARGET}-${NAME}.log
     PRIME=${LOGS}/logs/prime-${TARGET}-${NAME}.log
-    TCGEN05=$(value OZAKI_TCGEN05 "${SETENV}")
-    if [[ "${NAME}" =~ _(nv5|nv6|probe)_ ]] && [ "0" != "$(value OZAKI_WGMMA "${SETENV}")" ]; then
+    TCGEN05=$(value LIBXSTREAM_OZAKI_TCGEN05 "${SETENV}")
+    if [[ "${NAME}" =~ _(nv5|nv6|probe)_ ]] && [ "0" != "$(value LIBXSTREAM_OZAKI_WGMMA "${SETENV}")" ]; then
       TCGEN05=${TCGEN05:-1}
     fi
     # the fifth generation takes the warp-group geometry, which the configuration names as such
-    WGMMA=$(value OZAKI_WGMMA "${SETENV}")
+    WGMMA=$(value LIBXSTREAM_OZAKI_WGMMA "${SETENV}")
     WGMMA=${WGMMA:-${TCGEN05}}
     RESULT=""
     export POCL_CACHE_DIR=${CACHE}
@@ -314,7 +314,7 @@ for SPEC in ${GPUS}; do
         EXPECT=""
         if [ -z "$(value OZAKI_BF16 "${SETENV}")" ]; then
           case "${LEVEL:-1}" in
-            2 | 3) if [ "0" != "$(value OZAKI_SYMRES "${SETENV}")" ]; then EXPECT="-DAMD_MFMA=$((LEVEL - 1))"; fi ;;
+            2 | 3) if [ "0" != "$(value LIBXSTREAM_OZAKI_SYMRES "${SETENV}")" ]; then EXPECT="-DAMD_MFMA=$((LEVEL - 1))"; fi ;;
             4 | 5) EXPECT="-DAMD_WMMA=$((LEVEL - 3))" ;;
           esac
         fi
@@ -334,12 +334,12 @@ for SPEC in ${GPUS}; do
         RESULT="FAIL: not built for level ${LEVEL} (${BUILT:-no build line})"
       elif [ "${WGMMA:-0}" != "$(value wgmma "${CONFIG}" | grep . || echo 0)" ]; then
         RESULT="FAIL: warp-group MMA is not ${WGMMA:-0} (${CONFIG#INFO OZAKI: })"
-      elif [ -n "$(value OZAKI_WGMMA_BULK "${SETENV}")" ] \
-        && [ "$(value OZAKI_WGMMA_BULK "${SETENV}")" != "$(value bulk "${CONFIG}")" ]; then
+      elif [ -n "$(value LIBXSTREAM_OZAKI_WGMMA_BULK "${SETENV}")" ] \
+        && [ "$(value LIBXSTREAM_OZAKI_WGMMA_BULK "${SETENV}")" != "$(value bulk "${CONFIG}")" ]; then
         RESULT="FAIL: B not staged by bulk copies (${CONFIG#INFO OZAKI: })"
       elif [ -n "${TCGEN05}" ] && [ 1 != "$(value tcgen05 "${CONFIG}")" ]; then
         RESULT="FAIL: not the fifth generation (${CONFIG#INFO OZAKI: })"
-      elif [ -n "$(value OZAKI_TILE_SAT "${SETENV}")" ] && ! grep -q "^INFO OZAKI: JIT crt .* tile=128x256 " "${LOG}"; then
+      elif [ -n "$(value LIBXSTREAM_OZAKI_TILE_SAT "${SETENV}")" ] && ! grep -q "^INFO OZAKI: JIT crt .* tile=128x256 " "${LOG}"; then
         RESULT="FAIL: not the 128x256 tile"
       elif [ -z "${DIFF}" ] || grep -q " -> " <<< "${DIFF}"; then
         RESULT="FAIL: wrong result (${DIFF:-none})"
