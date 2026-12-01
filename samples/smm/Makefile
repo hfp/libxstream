@@ -44,13 +44,13 @@ ifneq (,$(LIBXS))
   DFLAGS += -D__LIBXSTREAM
 else
   DFLAGS += -D__LIBXSTREAM -DLIBXSTREAM_SOURCE
-  XSTREAM_SRCDEP := $(wildcard $(DEPDIR)/src/*.c) $(sort $(wildcard $(DEPDIR)/src/*.h) $(DEPDIR)/src/libxstream_syrk_kernels.h)
+  XSTREAM_SRCDEP := $(wildcard $(DEPDIR)/src/*.c) $(sort $(wildcard $(DEPDIR)/src/*.h) $(DEPDIR)/src/libxstream_syrk_kernels.h $(DEPDIR)/src/libxstream_ozaki_kernels.h)
 endif
 else
   XSTREAM_SOURCE := $(wildcard $(DEPDIR)/libxstream/libxstream_source.h)
   ifneq (,$(XSTREAM_SOURCE))
     DFLAGS += -D__LIBXSTREAM -DLIBXSTREAM_SOURCE
-    XSTREAM_SRCDEP := $(wildcard $(DEPDIR)/src/*.c) $(sort $(wildcard $(DEPDIR)/src/*.h) $(DEPDIR)/src/libxstream_syrk_kernels.h)
+    XSTREAM_SRCDEP := $(wildcard $(DEPDIR)/src/*.c) $(sort $(wildcard $(DEPDIR)/src/*.h) $(DEPDIR)/src/libxstream_syrk_kernels.h $(DEPDIR)/src/libxstream_ozaki_kernels.h)
   endif
 endif
 
@@ -161,5 +161,5 @@ deepclean: realclean
 $(XFILES): $(LNKSTATE)
 
 # header-only: the library's embedded kernels are generated (not tracked)
-$(DEPDIR)/src/libxstream_syrk_kernels.h: $(DEPDIR)/src/kernels/libxstream_syrk.cl
+$(DEPDIR)/src/libxstream_syrk_kernels.h $(DEPDIR)/src/libxstream_ozaki_kernels.h: $(wildcard $(DEPDIR)/src/kernels/libxstream_*.cl)
 	@$(MAKE) --no-print-directory -C $(DEPDIR) kernels

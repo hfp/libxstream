@@ -145,7 +145,5 @@ deepclean: realclean
 $(XFILES): $(LNKSTATE)
 
 # header-only: the library's embedded kernels are generated (not tracked)
-$(DEPDIR)/src/libxstream_syrk_kernels.h: $(DEPDIR)/src/kernels/libxstream_syrk.cl
-	@$(MAKE) --no-print-directory -C $(DEPDIR) kernels
-$(DEPDIR)/src/libxstream_ozaki_kernels.h: $(wildcard $(DEPDIR)/src/kernels/libxstream_ozaki*.cl)
+$(DEPDIR)/src/libxstream_syrk_kernels.h $(DEPDIR)/src/libxstream_ozaki_kernels.h: $(wildcard $(DEPDIR)/src/kernels/libxstream_*.cl)
 	@$(MAKE) --no-print-directory -C $(DEPDIR) kernels

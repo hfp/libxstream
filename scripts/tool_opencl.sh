@@ -15,6 +15,7 @@ CAT=$(command -v cat)
 CPP=$(command -v cpp)
 TR=$(command -v tr)
 RM=$(command -v rm)
+MV=$(command -v mv)
 WC=$(command -v wc)
 
 # flags used to control preprocessor
@@ -113,7 +114,7 @@ process() {
 }
 
 if [ "${BASENAME}" ] && [ "${DIRNAME}" ] && [ "${HEAD}" ] && [ "${SORT}" ] && \
-   [ "${SED}" ] && [ "${CAT}" ] && [ "${TR}" ] && [ "${RM}" ] && [ "${WC}" ];
+   [ "${SED}" ] && [ "${CAT}" ] && [ "${TR}" ] && [ "${RM}" ] && [ "${MV}" ] && [ "${WC}" ];
 then
   OFILE="${*: -1}"
   while test $# -gt 0; do
@@ -151,8 +152,10 @@ then
       if [ "${VERBOSE}" ] && [ "0" != "${VERBOSE}" ]; then
         echo "$0 $*" # stdout
       fi
-      truncate -s0 "${OFILE}"
+      # written aside and renamed when complete: concurrent runs (parallel make) never interleave
       HFILE=${OFILE}
+      OFILE="${HFILE}.$$"
+      truncate -s0 "${OFILE}"
     elif [ "${OFILE##*.}" = "cl" ] || [ "${OFILE##*.}" = "csv" ]; then
       >&2 echo "ERROR: no output/header file given!"
       exit 1
@@ -329,6 +332,7 @@ then
         echo "#define OPENCL_${ANAME}_PREDICT_MODELS opencl_${RNAME}_predict_models"
       fi
     fi >>"${OFILE}"
+    if [ "${HFILE}" ]; then ${MV} -f "${OFILE}" "${HFILE}"; fi
   else
     echo "Usage: $0 infile.cl [infile2.cl .. infileN.cl] [infile.csv [.. infileN.csv]] outfile.h"
     echo "       At least one OpenCL file and one header file must be supplied."
