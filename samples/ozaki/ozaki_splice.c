@@ -8,6 +8,7 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 #include <libxstream/libxstream_ozaki.h>
+#include <libxs/libxs_malloc.h>
 #include <libxs/libxs_mem.h>
 #include <libxs/libxs.h>
 

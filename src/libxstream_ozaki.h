@@ -407,7 +407,7 @@ struct libxstream_ozaki_t {
   cl_kernel kern_zgemm_block_construct_b_t;
   cl_kernel kern_zgemm_block_finalize;
   /* own stream (libxstream_ozaki_gemm with NULL), serialization of the device hook, last decline */
-  libxstream_stream_t* stream;
+  libxstream_stream_t* own_stream;
   libxs_lock_t lock;
   const char* declined;
 };
