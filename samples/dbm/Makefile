@@ -168,4 +168,4 @@ $(XFILES): $(LNKSTATE)
 
 # header-only: the library's embedded kernels are generated (not tracked)
 $(DEPDIR)/src/libxstream_syrk_kernels.h $(DEPDIR)/src/libxstream_ozaki_kernels.h: $(wildcard $(DEPDIR)/src/kernels/libxstream_*.cl)
-	@$(MAKE) --no-print-directory -C $(DEPDIR) kernels
+	@$(FLOCK) $(DEPDIR) "$(MAKE) --no-print-directory kernels"
