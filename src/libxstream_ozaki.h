@@ -103,6 +103,7 @@ typedef struct libxstream_ozaki_cache_t {
   volatile LIBXS_ATOMIC_LOCKTYPE nusers;
   int flags; /* bitmask: 1=A, 2=B */
   int last_cutoff; /* occupancy-derived Scheme-1 cutoff cached across calls (reused on cache hit to skip D2H readback) */
+  size_t nhits, nmisses; /* per operand looked up (libxstream_ozaki_info) */
   libxstream_ozaki_cache_side_t a, b;
 } libxstream_ozaki_cache_t;
 

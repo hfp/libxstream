@@ -9,6 +9,7 @@
 ******************************************************************************/
 #include <libxstream/libxstream_blas.h>
 #include <libxstream/libxstream_opencl.h>
+#include <libxstream/libxstream_ozaki.h>
 #include "libxstream_blas_plugin.h"
 #if defined(LIBXS_INTERCEPT_DYNAMIC)
 # include <unistd.h>
@@ -26,15 +27,26 @@ static volatile int libxstream_blas_state;
 /* Context the plugin was asked about, and whether it serves it: 0 = not yet asked, 1 = asking, 2 = yes, -1 = no. */
 static void* volatile libxstream_blas_context;
 static volatile int libxstream_blas_serves;
+/**
+ * GEMMs by the Ozaki scheme (LIBXSTREAM_BLAS=ozaki): a context per precision ([f64]) on the device
+ * it was created for, kept for the process like the plugin, and the stream of its last call.
+ */
+static int libxstream_blas_ozaki_on;
+static libxstream_ozaki_t* libxstream_blas_ozaki[2];
+static void* libxstream_blas_ozaki_device[2];
+static libxstream_stream_t* libxstream_blas_ozaki_last[2];
+static libxs_lock_t libxstream_blas_ozaki_lock /*= LIBXS_LOCK_INITIALIZER*/;
 
 
-/* Loads the plugin (LIBXSTREAM_BLAS: 0 disables it, a path selects it), once per process. */
+/* Loads the plugin (LIBXSTREAM_BLAS: 0 disables it, a path selects it, ozaki adds Ozaki's GEMMs), once per process. */
 static void libxstream_blas_load(void);
 static void libxstream_blas_load(void)
 {
+  const char* const env_blas = getenv("LIBXSTREAM_BLAS");
   int state = -1;
 #if defined(LIBXS_INTERCEPT_DYNAMIC)
-  const char* const env = getenv("LIBXSTREAM_BLAS");
+  /* ozaki: the GEMMs are Ozaki's, everything else the default plugin's */
+  const char* const env = ((NULL != env_blas && 0 == strcmp("ozaki", env_blas)) ? NULL : env_blas);
   if (NULL == env || '0' != env[0] || '\0' != env[1]) {
     char path[PATH_MAX];
     union { void (*fn)(void); const void* ptr; } self;
@@ -82,6 +94,7 @@ static void libxstream_blas_load(void)
     }
   }
 #endif
+  libxstream_blas_ozaki_on = (NULL != env_blas && 0 == strcmp("ozaki", env_blas));
   LIBXS_ATOMIC_STORE(&libxstream_blas_state, state, LIBXS_ATOMIC_SEQ_CST);
 }
 
@@ -191,10 +204,49 @@ static int libxstream_blas_f64(libxs_data_t datatype)
 }
 
 
+/**
+ * GEMMs of a batch by the Ozaki scheme, device operands on the stream. A context releases its
+ * scratch once a call is enqueued, so a call on another stream first waits for the previous one:
+ * calls on one stream are ordered by the stream and stay asynchronous.
+ */
+static int libxstream_blas_ozaki_gemm(libxstream_stream_t* stream, int f64, char transa, char transb,
+  int m, int n, int k, double alpha, const void* const* a, int lda, const void* const* b, int ldb,
+  double beta, void* const* c, int ldc, int size);
+static int libxstream_blas_ozaki_gemm(libxstream_stream_t* stream, int f64, char transa, char transb,
+  int m, int n, int k, double alpha, const void* const* a, int lda, const void* const* b, int ldb,
+  double beta, void* const* c, int ldc, int size)
+{
+  const libxs_data_t datatype = (0 != f64 ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32);
+  void* const device = libxstream_opencl_config.device.context;
+  const float alpha32 = (float)alpha, beta32 = (float)beta;
+  const void* const palpha = (0 != f64 ? (const void*)&alpha : (const void*)&alpha32);
+  const void* const pbeta = (0 != f64 ? (const void*)&beta : (const void*)&beta32);
+  int result = EXIT_FAILURE, i;
+  LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, &libxstream_blas_ozaki_lock);
+  if (NULL == libxstream_blas_ozaki[f64]) {
+    libxstream_blas_ozaki[f64] = libxstream_ozaki_create(NULL /*automatic*/, datatype);
+    libxstream_blas_ozaki_device[f64] = device;
+  }
+  /* another device declines: the context's kernels and memory belong to the first */
+  if (NULL != libxstream_blas_ozaki[f64] && device == libxstream_blas_ozaki_device[f64]) {
+    libxstream_ozaki_t *const ozaki = libxstream_blas_ozaki[f64];
+    libxstream_stream_t *const last = libxstream_blas_ozaki_last[f64];
+    result = ((NULL != last && stream != last) ? libxstream_ozaki_sync(ozaki, last) : EXIT_SUCCESS);
+    for (i = 0; i < size && EXIT_SUCCESS == result; ++i) {
+      result = libxstream_ozaki_gemm(ozaki, stream, datatype, transa, transb, m, n, k,
+        palpha, a[i], lda, b[i], ldb, pbeta, c[i], ldc, 1 /*device operands*/);
+    }
+    libxstream_blas_ozaki_last[f64] = stream;
+  }
+  LIBXS_LOCK_RELEASE(LIBXS_LOCK, &libxstream_blas_ozaki_lock);
+  return result;
+}
+
+
 LIBXSTREAM_API const char* libxstream_blas_query(libxstream_stream_t* stream)
 {
   const libxstream_blas_plugin_t* const plugin = libxstream_blas_find(stream);
-  return (NULL != plugin ? plugin->name : NULL);
+  return (0 != libxstream_blas_ozaki_on ? "ozaki" : (NULL != plugin ? plugin->name : NULL));
 }
 
 
@@ -212,7 +264,11 @@ LIBXSTREAM_API int libxstream_blas_gemm_batch(libxstream_stream_t* stream, libxs
   const libxstream_blas_plugin_t* const plugin = libxstream_blas_find(stream);
   const int f64 = libxstream_blas_f64(datatype);
   int result = EXIT_FAILURE;
-  if (NULL != plugin && NULL != plugin->gemm_batch && 0 <= f64 && 0 <= size
+  if (0 != libxstream_blas_ozaki_on && NULL != stream && 0 <= f64 && 0 <= size) {
+    result = (0 == size ? EXIT_SUCCESS : libxstream_blas_ozaki_gemm(stream, f64, transa, transb,
+      m, n, k, alpha, a, lda, b, ldb, beta, c, ldc, size));
+  }
+  else if (NULL != plugin && NULL != plugin->gemm_batch && 0 <= f64 && 0 <= size
     && (0 == size || 0 == plugin->gemm_batch(libxstream_opencl_config.device.context, stream->queue, f64, transa, transb,
       m, n, k, alpha, a, lda, b, ldb, beta, c, ldc, size)))
   {

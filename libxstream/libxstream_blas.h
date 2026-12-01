@@ -17,7 +17,9 @@
  * work is enqueued on the stream in order with the stream's other work (asynchronous). Operands must
  * stay valid until the stream is synchronized. Every function returns EXIT_SUCCESS, or EXIT_FAILURE
  * if no plugin serves the stream's device (see libxstream_blas_query) or the precision, and then the
- * caller computes otherwise. LIBXSTREAM_BLAS=0 disables the plugin, and a path selects it.
+ * caller computes otherwise. LIBXSTREAM_BLAS=0 disables the plugin, and a path selects it. With
+ * LIBXSTREAM_BLAS=ozaki, the GEMMs are emulated by integer products (libxstream_ozaki.h) and the
+ * other functions remain the default plugin's; calls on another stream than the previous one wait.
  */
 #include "libxstream.h"
 #include <libxs/libxs.h>
@@ -25,7 +27,7 @@
 
 /**
  * Name of the plugin which serves the stream's device with memory of libxstream_mem_allocate (e.g.,
- * "mkl"), or NULL. Asked once per context: the plugin's own self-test, and a GEMM on such memory at an
+ * "mkl"), "ozaki" if LIBXSTREAM_BLAS=ozaki, or NULL. Asked once per context: the plugin's own self-test, and a GEMM on such memory at an
  * offset against the host. The oneMKL plugin serves an Intel device with Intel USM, with buffers where
  * memory is unified (LIBXSTREAM_USM=0), and with SVM on a CPU.
  */

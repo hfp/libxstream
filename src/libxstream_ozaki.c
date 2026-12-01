@@ -2571,6 +2571,8 @@ LIBXSTREAM_API void libxstream_ozaki_info(const libxstream_ozaki_t* ozaki, libxs
     info->declined = ozaki->declined;
     info->config.scheme = (1 == ozaki->kind || 2 == ozaki->kind) ? ozaki->kind : 0;
     info->config.ndecomp = ozaki->ndecomp;
+    info->nhits = ozaki->cache.nhits;
+    info->nmisses = ozaki->cache.nmisses;
   }
 }
 

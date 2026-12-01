@@ -43,6 +43,10 @@ int libxstream_ozaki_device(const libxs_ozaki_config_t* config, libxs_data_t dat
 
 The device of LIBXS' Ozaki (`libxs_ozaki_create`): host operands, synchronous, serialized per context, and declining what it cannot serve (then LIBXS computes on the host). The LIBXS sample's BLAS interceptor uses it with `OZAKI_OCL=1`.
 
+## Device BLAS
+
+With `LIBXSTREAM_BLAS=ozaki`, `libxstream_blas_gemm` and `libxstream_blas_gemm_batch` (F64 and F32, device operands) are computed by a context per precision, configured automatically and kept for the process, while the other functions of the [device BLAS](libxstream_opencl.md#device-blas) remain the plugin's. Calls stay asynchronous on their stream, but a call on another stream than the previous one waits for it (a context's scratch is reused once a call is enqueued).
+
 ## Environment Variables
 
 The tuning knobs (`LIBXSTREAM_OZAKI_*`) are internal to the implementation and listed with the [Ozaki sample](samples/libxstream_ozaki.md). They change how a GEMM is computed, never what it promises, which is the configuration's.

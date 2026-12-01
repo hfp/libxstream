@@ -2129,6 +2129,14 @@ static void libxstream_ozaki_cache_check(libxstream_ozaki_t* ctx, const void* a,
     *cache_hit_b = 1;
   }
   if (0 != *cache_hit_a || 0 != *cache_hit_b) ++ctx->cache.nusers;
+  if (0 != (ctx->cache.flags & 1)) {
+    if (0 != *cache_hit_a) ++ctx->cache.nhits;
+    else ++ctx->cache.nmisses;
+  }
+  if (0 != (ctx->cache.flags & 2)) {
+    if (0 != *cache_hit_b) ++ctx->cache.nhits;
+    else ++ctx->cache.nmisses;
+  }
   LIBXS_LOCK_RELEASE(LIBXS_LOCK, &ctx->cache.lock);
 }
 
