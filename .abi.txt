@@ -1,3 +1,6 @@
+# foreign: libxs clGetExtensionFunctionAddress clIcdGetPlatformIDsKHR
+# exclude: libxstream_mkl
+# prefix: c_dbcsr_acc_ offload
 c_dbcsr_acc_clear_errors
 c_dbcsr_acc_dev_mem_allocate
 c_dbcsr_acc_dev_mem_deallocate

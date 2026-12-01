@@ -613,13 +613,15 @@ support (it ships `libarcher.so`) is what makes the region boundaries visible.
 ## ABI and Versioning
 
 The version derives from Git tags and `version.txt`; the shared library carries
-an SOVERSION. `scripts/tool_checkabi.sh` compares exported symbols against the
-recorded baseline. Do not remove or rename a published symbol — add a new one
-instead. Run the checker on a build that has symbol information:
+an SOVERSION. `scripts/tool_checkabi.py` compares exported symbols against the
+recorded baseline (`.abi.txt`), whose leading comment lines carry what is
+specific to a project (`# foreign:`, `# exclude:`, `# prefix:`). Do not remove
+or rename a published symbol — add a new one instead. Run the checker on a
+build that has symbol information:
 
 ```bash
 make STATIC=0 SYM=1
-scripts/tool_checkabi.sh
+scripts/tool_checkabi.py
 ```
 
 A symbol name outside the project's namespace is an error, not a warning.
@@ -638,7 +640,7 @@ Before submitting:
 scripts/tool_normalize.sh --install       # once per clone, then automatic
 scripts/tool_normalize.sh                 # whitespace, encoding, lint
 make -j $(nproc) DBG=1 PEDANTIC=2 test    # strict build and tests
-scripts/tool_checkabi.sh                  # only if public symbols changed
+scripts/tool_checkabi.py                  # only if public symbols changed
 ```
 
 ## Workflow with Assistants
