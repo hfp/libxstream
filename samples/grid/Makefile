@@ -14,6 +14,8 @@ CUDA_ARCH ?= sm_70
 # OpenCL backend (grid_opencl.c) as the GPU backend unless CUDA is used (OPENCL=0 disables it)
 LIBXSROOT ?= $(wildcard $(abspath $(DEPDIR)/../libxs))
 OPENCL ?= $(if $(and $(LIBXSROOT),$(filter 0,$(CUDA))),1,0)
+# as in Makefile.inc (not included here): serializes concurrent generations of the library's kernels
+FLOCK ?= $(LIBXSROOT)/.flock.sh
 # arguments of the test target: cycles of each replay
 TESTARG ?= 3
 
