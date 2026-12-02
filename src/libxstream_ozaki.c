@@ -662,9 +662,18 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_rtile_select(cons
        * promoted pair leads by 1.49x (2.05 against 3.07 ms). Three tiles per unit
        * separates them; one tile per unit would promote from n=677 and lose at
        * both measured sizes below the crossover.
+       *
+       * MFMA promotes 2x2 to 4x4, which turns four waves per tile into one: the
+       * device then needs two tiles per unit to stay filled. On CDNA4 (256 units,
+       * fp64 Scheme 2) the promoted pair loses at n=2048 (17.6 against 27.9
+       * TFLOPS/s of the GEMM, one tile per unit) and leads from n=3072 on (32.0
+       * against 21.6, then 43.7 against 24.4 at n=4096 and 50.5 against 15.1 at
+       * n=8192).
        */
       const int gm = LIBXSTREAM_OZAKI_XMX_M(ctx) * big_m, gn = LIBXSTREAM_OZAKI_XMX_N(ctx) * big_n;
-      const int units = (0 == crt && 0 != (ctx->ozflags & LIBXSTREAM_OZAKI_SYMMETRIZE)) ? 3 * ctx->nunits : ctx->nunits;
+      const int units = (0 == crt && 0 != (ctx->ozflags & LIBXSTREAM_OZAKI_SYMMETRIZE))
+                          ? 3 * ctx->nunits
+                          : ((0 != crt && 0 != ctx->amd_mfma) ? 2 * ctx->nunits : ctx->nunits);
       if ((LIBXS_UPDIV(M, gm) * LIBXS_UPDIV(N, gn)) >= units) {
         result.m = big_m;
         result.n = big_n;
@@ -1553,7 +1562,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         const libxstream_ozaki_tile_t rmax = libxstream_ozaki_rtile_grow(rtm, rtn);
         const int wide = (0 != (ozflags & LIBXSTREAM_OZAKI_SYMMETRIZE) && 0 == rtm_req && 0 == rtn_req
           && 1 == ctx->sb && 0 != devinfo->intel && 0 != gpu && 0 == ctx->nv_mma);
-        const int gm = xmx_m * (0 != wide ? rmax.m : rtm), gn = xmx_n * (0 != wide ? rmax.n : rtn);
+        /* MFMA's promoted pair (4x4) takes a tile of 2x2 waves, which share their loads in local memory */
+        const int mfma4 = (0 != ctx->amd_mfma && 0 != gpu && 0 == rtm_req && 0 == rtn_req) ? 4 : 0;
+        const int gm = xmx_m * (0 != wide ? rmax.m : LIBXS_MAX(rtm, mfma4));
+        const int gn = xmx_n * (0 != wide ? rmax.n : LIBXS_MAX(rtn, mfma4));
         /**
          * Halving must not break sub-tile granularity: NTM/NTN are integer
          * divisions, so a tm that is a multiple of xmx_m*rtm before the shift
@@ -1798,7 +1810,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DNV_MMA=1"));
       }
       else if (0 != ctx->amd_mfma) {
-        coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DAMD_MFMA=%d", ctx->amd_mfma));
+        /* AMD_FRAG: A and B in blocks, so that a wave's fragments are contiguous memory (OZAKI_IDX_AS) */
+        coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DAMD_MFMA=%d -DAMD_FRAG=1", ctx->amd_mfma));
       }
       else if (0 != ctx->amd_wmma) {
         coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DAMD_WMMA=%d", ctx->amd_wmma));
@@ -2087,6 +2100,19 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       else if (0 == rtm_req && 0 == rtn_req && 0 != ctx->amd_wmma && 0 != gpu && 4 == crt_rtm && 2 == crt_rtn
         && tm >= LIBXSTREAM_OZAKI_XMX_M(ctx) * 4 && tn >= LIBXSTREAM_OZAKI_XMX_N(ctx) * 4)
       {
+        ctx->crt_rtn_big = 4;
+      }
+      /**
+       * MFMA promotes 2x2 to 4x4 (libxstream_ozaki_rtile_select has the floor): a wave loads
+       * its own fragments, and the GEMM is bound by that traffic. Measured on CDNA4, its rate
+       * times the bytes a wave reads per product is the same for every pair (about 6 TB/s),
+       * hence 4x4 at half the bytes of 2x2 nearly doubles it. The 16 accumulators of 4x4 take
+       * 256 of the 512 VGPRs; 8x4 spills and is ten times slower.
+       */
+      else if (0 == rtm_req && 0 == rtn_req && 0 != ctx->amd_mfma && 0 != gpu && 2 == crt_rtm && 2 == crt_rtn
+        && tm >= LIBXSTREAM_OZAKI_XMX_M(ctx) * 4 && tn >= LIBXSTREAM_OZAKI_XMX_N(ctx) * 4)
+      {
+        ctx->crt_rtm_big = 4;
         ctx->crt_rtn_big = 4;
       }
       if (EXIT_SUCCESS != result) libxstream_ozaki_release_kernel(&ctx->kern_crt_scale_beta);

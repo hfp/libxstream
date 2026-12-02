@@ -1690,6 +1690,102 @@
 # define OZAKI_CRT_KLOOP_RUN(ACC, PIDX) \
     OZAKI_CRT_KLOOP_WRS(as, bs, a_plane, b_plane, K_pad, N_pad, mi_base, nb_base, PIDX, \
       (ACC).s_, wg_sb, wt, sg_lid)
+#elif defined(AMD_LDS) && (AMD_LDS)
+/**
+ * AMD matrix cores with the operands staged in local memory. A wave that loads its own
+ * fragments streams every byte from global memory, whose bandwidth binds the GEMM; here
+ * the waves of a work-group load the tile's fragments once and share them: wave
+ * (tile_m, tile_n) loads every NTN-th fragment of its row band and every NTM-th of its
+ * column band, and reads all of both from local memory. A lane writes and reads its own
+ * slot of a fragment, so no slot has two writers. A round's fragments are loaded before
+ * the round ahead of it is computed and stored afterwards, so the loads overlap the
+ * matrix instructions; two rounds are kept, and the barrier at the end of a round
+ * separates the readers of one half from its next writers. The loop body has no branch:
+ * the compiler waits for every pending load where control flow joins, which would undo
+ * the overlap. G counts the rounds across the moduli.
+ */
+# if !defined(AMD_MFMA) || !(AMD_MFMA) || !defined(OZAKI_UNFUSE) || !(OZAKI_UNFUSE) || (1 != PB)
+#   error AMD_LDS needs AMD_MFMA, OZAKI_UNFUSE, and PB=1.
+# endif
+# if (0 != (RTM % NTN)) || (0 != (RTN % NTM))
+#   error AMD_LDS shares a band evenly: RTM a multiple of NTN, RTN a multiple of NTM.
+# endif
+# define AMD_LDS_NA (NTM * RTM)
+# define AMD_LDS_NB (NTN * RTN)
+# define AMD_LDS_ROUND (AMD_MM_NSTEP * (AMD_LDS_NA + AMD_LDS_NB) * SG)
+# define AMD_LDS_NFA DIVUP(RTM, NTN)
+# define AMD_LDS_NFB DIVUP(RTN, NTM)
+/* This wave's share of the round at KR, from global memory into FA and FB. */
+# define AMD_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TM_, TN_, R, KQ, KR, FA, FB) \
+    do { \
+      int s_g_, i_g_; \
+      UNROLL_FORCE(AMD_MM_NSTEP) for (s_g_ = 0; s_g_ < AMD_MM_NSTEP; ++s_g_) { \
+        const int k_g_ = (KR) + s_g_ * AMD_MM_KSTEP + (KQ); \
+        UNROLL_FORCE(AMD_LDS_NFA) for (i_g_ = 0; i_g_ < AMD_LDS_NFA; ++i_g_) { \
+          const int rm_g_ = (TN_) + i_g_ * NTN; \
+          (FA)[s_g_ * AMD_LDS_NFA + i_g_] = *(CONSTANT const AMD_MM_FRAG_T*)((CONSTANT const OZAKI_BYTE_T*)(AS) \
+            + OZAKI_IDX_AS((MI) + rm_g_ * XMX_M + (R), k_g_, (K_PAD))); \
+        } \
+        UNROLL_FORCE(AMD_LDS_NFB) for (i_g_ = 0; i_g_ < AMD_LDS_NFB; ++i_g_) { \
+          const int rn_g_ = (TM_) + i_g_ * NTM; \
+          AMD_MM_LOAD_B(BS, N_PAD, K_PAD, k_g_, (NJ) + rn_g_ * XMX_N + (R), (FB)[s_g_ * AMD_LDS_NFB + i_g_]); \
+        } \
+      } \
+    } while (0)
+/* The same share from FA and FB into the half LH of local memory. */
+# define AMD_LDS_PUT(LH, TM_, TN_, LANE, FA, FB) \
+    do { \
+      local AMD_MM_FRAG_T* const pa_ = (LH); \
+      local AMD_MM_FRAG_T* const pb_ = pa_ + AMD_MM_NSTEP * AMD_LDS_NA * SG; \
+      int s_p_, i_p_; \
+      UNROLL_FORCE(AMD_MM_NSTEP) for (s_p_ = 0; s_p_ < AMD_MM_NSTEP; ++s_p_) { \
+        UNROLL_FORCE(AMD_LDS_NFA) for (i_p_ = 0; i_p_ < AMD_LDS_NFA; ++i_p_) { \
+          const int rm_p_ = (TN_) + i_p_ * NTN; \
+          pa_[((s_p_ * NTM + (TM_)) * RTM + rm_p_) * SG + (LANE)] = (FA)[s_p_ * AMD_LDS_NFA + i_p_]; \
+        } \
+        UNROLL_FORCE(AMD_LDS_NFB) for (i_p_ = 0; i_p_ < AMD_LDS_NFB; ++i_p_) { \
+          const int rn_p_ = (TM_) + i_p_ * NTM; \
+          pb_[((s_p_ * NTN + (TN_)) * RTN + rn_p_) * SG + (LANE)] = (FB)[s_p_ * AMD_LDS_NFB + i_p_]; \
+        } \
+      } \
+    } while (0)
+# define AMD_LDS_KLOOP(AS, BS, K_PAD, N_PAD, MI, NJ, TM_, TN_, LANE, ACC, LS, G) \
+    do { \
+      const int r_l_ = (LANE) % XMX_M, kq_l_ = AMD_MM_KLANE(LANE); \
+      AMD_MM_FRAG_T fa_l_[AMD_MM_NSTEP * AMD_LDS_NFA], fb_l_[AMD_MM_NSTEP * AMD_LDS_NFB]; \
+      int kr_l_; \
+      AMD_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TM_, TN_, r_l_, kq_l_, 0, fa_l_, fb_l_); \
+      AMD_LDS_PUT((LS) + ((G) & 1) * AMD_LDS_ROUND, TM_, TN_, LANE, fa_l_, fb_l_); \
+      barrier(CLK_LOCAL_MEM_FENCE); \
+      for (kr_l_ = 0; kr_l_ < (K_PAD); kr_l_ += BK) { \
+        local AMD_MM_FRAG_T* const la_ = (LS) + ((G) & 1) * AMD_LDS_ROUND; \
+        local AMD_MM_FRAG_T* const lb_ = la_ + AMD_MM_NSTEP * AMD_LDS_NA * SG; \
+        /* the last round stages its own again: no branch, which the waits for the loads would not survive */ \
+        const int kn_l_ = (kr_l_ + BK < (K_PAD)) ? (kr_l_ + BK) : kr_l_; \
+        int s_l_, rm_l_, rn_l_; \
+        AMD_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TM_, TN_, r_l_, kq_l_, kn_l_, fa_l_, fb_l_); \
+        UNROLL_FORCE(AMD_MM_NSTEP) for (s_l_ = 0; s_l_ < AMD_MM_NSTEP; ++s_l_) { \
+          AMD_MM_FRAG_T a_l_[RTM], b_l_[RTN]; \
+          UNROLL_FORCE(RTM) for (rm_l_ = 0; rm_l_ < RTM; ++rm_l_) { \
+            a_l_[rm_l_] = la_[((s_l_ * NTM + (TM_)) * RTM + rm_l_) * SG + (LANE)]; \
+          } \
+          UNROLL_FORCE(RTN) for (rn_l_ = 0; rn_l_ < RTN; ++rn_l_) { \
+            b_l_[rn_l_] = lb_[((s_l_ * NTN + (TN_)) * RTN + rn_l_) * SG + (LANE)]; \
+          } \
+          UNROLL_FORCE(RTM) for (rm_l_ = 0; rm_l_ < RTM; ++rm_l_) { \
+            UNROLL_FORCE(RTN) for (rn_l_ = 0; rn_l_ < RTN; ++rn_l_) { \
+              AMD_MM_ONE(a_l_[rm_l_], b_l_[rn_l_], (ACC)[rm_l_ * RTN + rn_l_]); \
+            } \
+          } \
+        } \
+        AMD_LDS_PUT((LS) + (((G) + 1) & 1) * AMD_LDS_ROUND, TM_, TN_, LANE, fa_l_, fb_l_); \
+        barrier(CLK_LOCAL_MEM_FENCE); \
+        ++(G); \
+      } \
+    } while (0)
+# define OZAKI_CRT_KLOOP_RUN(ACC, PIDX) \
+    AMD_LDS_KLOOP(as + (long)(PIDX) * a_plane, bs + (long)(PIDX) * b_plane, K_pad, N_pad, mi_base, nj_base, \
+      tile_m, tile_n, sg_lid, ACC, amd_ls, amd_lg)
 #else
 /**
  * The same in-place fold the warp-group path needs, and simpler here: mma.sync is
@@ -2940,6 +3036,11 @@ kernel void gemm_crt_fused(
 #endif
   /* Bytes, so the carrier's width is in the stride rather than in every use of it. */
   const long b_plane = (long)K_pad * N_pad * OZAKI_BS_ESZ;
+#if defined(AMD_LDS) && (AMD_LDS)
+  /* The staged fragments of two rounds, and the rounds so far (which half a round takes). */
+  local AMD_MM_FRAG_T amd_ls[2 * AMD_LDS_ROUND];
+  uint amd_lg = 0;
+#endif
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
   /* Work-group tile base (staging is cooperative, unlike the per-sub-group MI/NJ). */
   const int nb_base = jb_idx * BN;

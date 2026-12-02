@@ -1666,8 +1666,17 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
             (2 < stages) ? spec : "");
         }
         else {
-          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d%s",
-            base, tm, tn, rtm, rtn, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "");
+          /**
+           * MFMA with several waves per tile and the 4x4 pair: the waves share their loads in
+           * local memory (AMD_LDS), 63.1 against 48.9 TFLOPS/s of the GEMM at n=4096 and 70.2
+           * against 54.6 at n=8192 (CDNA4, fp64). Not for the 2x2 pair of small problems, which
+           * loses (33.4 against 38.1 at n=2048).
+           */
+          const int ntm = tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rtm), ntn = tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rtn);
+          const int lds = (0 != ctx->amd_mfma && 0 != ctx->unfuse && 1 == ctx->pb && 16 <= rtm * rtn && 1 < ntm * ntn
+            && 0 == (rtm % ntn) && 0 == (rtn % ntm));
+          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d%s%s",
+            base, tm, tn, rtm, rtn, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "", 0 != lds ? " -DAMD_LDS=1" : "");
         }
         if (EXIT_SUCCESS == libxstream_opencl_program(
               0, libxstream_ozaki_source(2), pname, flags,

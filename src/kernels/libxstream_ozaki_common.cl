@@ -198,6 +198,16 @@
       | ((long)(((((ROW) >> 3) & 1) | ((((COL) >> 4) & 1) << 1))) << 2) \
       | ((COL) & 3))
 # endif
+#elif defined(AMD_FRAG) && (AMD_FRAG)
+/**
+ * AMD matrix cores: blocks of XMX_M (32) rows by AMD_MM_KSTEP of K, row-major within. The
+ * fragments a wave loads for one instruction are then one block, i.e., contiguous
+ * memory and whole cache lines, where row-major A makes every load a gather over
+ * XMX_M rows (measured about four times the time of a contiguous load, cached or not).
+ */
+# define OZAKI_IDX_AS(ROW, COL, K_PAD) \
+    (((((long)((ROW) >> 5) * ((K_PAD) >> AMD_MM_KLOG) + ((COL) >> AMD_MM_KLOG)) << 5 | ((ROW) & 31)) << AMD_MM_KLOG) \
+      | ((COL) & (AMD_MM_KSTEP - 1)))
 #else
 # define OZAKI_IDX_AS(ROW, COL, K_PAD) ((long)(ROW) * (K_PAD) + (COL))
 #endif
@@ -208,7 +218,13 @@
  * plain one. Getting this wrong stores a run to unrelated addresses and only the
  * paths that select the other layout come out wrong.
  */
-#if defined(OZAKI_BBLOCK) && (OZAKI_BBLOCK)
+#if defined(AMD_FRAG) && (AMD_FRAG)
+/* As A (OZAKI_IDX_AS), with the columns in the rows' place: blocks of XMX_N columns by AMD_MM_KSTEP of K. */
+# define OZAKI_IDX_BS(ROW, COL, N_PAD, K_PAD) \
+    (((((long)((COL) >> 5) * ((K_PAD) >> AMD_MM_KLOG) + ((ROW) >> AMD_MM_KLOG)) << 5 | ((COL) & 31)) << AMD_MM_KLOG) \
+      | ((ROW) & (AMD_MM_KSTEP - 1)))
+# define OZAKI_BS_KRUN 1
+#elif defined(OZAKI_BBLOCK) && (OZAKI_BBLOCK)
 /* Element index, not a byte one: the block length follows the carrier (OZAKI_BS_BLK). */
 # define OZAKI_IDX_BS(ROW, COL, N_PAD, K_PAD) \
     ((((long)(ROW) >> OZAKI_BS_BLOG) * (N_PAD) + (COL)) * OZAKI_BS_BLK \
@@ -828,8 +844,9 @@
 #     define AMD_MM_KRUN 16
 #     define AMD_MM_ONE(A, B, ACC) (ACC) = __builtin_amdgcn_mfma_i32_32x32x32_i8((A), (B), (ACC), 0, 0, 0)
 #   endif
-/* K per instruction, and where a lane's run starts in it */
+/* K per instruction (and its logarithm), and where a lane's run starts in it */
 #   define AMD_MM_KSTEP (2 * AMD_MM_KRUN)
+#   define AMD_MM_KLOG ((16 == AMD_MM_KRUN) ? 5 : 4)
 #   define AMD_MM_KLANE(LANE) (((LANE) / 32) * AMD_MM_KRUN)
 # else
 #   if defined(OZAKI_U8) && (OZAKI_U8)
@@ -856,7 +873,7 @@
 # endif
 # define AMD_MM_NSTEP (BK / AMD_MM_KSTEP)
 
-# if defined(OZAKI_BKMAJOR) && (OZAKI_BKMAJOR)
+# if (defined(OZAKI_BKMAJOR) && (OZAKI_BKMAJOR)) || (defined(AMD_FRAG) && (AMD_FRAG))
 #   define AMD_MM_LOAD_B(BS, N_PAD, K_PAD, K, COL, BF) \
       (BF) = *(CONSTANT const AMD_MM_FRAG_T*)((CONSTANT const OZAKI_BYTE_T*)(BS) \
         + OZAKI_IDX_BS((K), (COL), (N_PAD), (K_PAD)))
