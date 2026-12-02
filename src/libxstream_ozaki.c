@@ -111,6 +111,17 @@
 #endif
 
 
+/** Device of LIBXS' Ozaki: a context per precision (F32, F64), created on first use. */
+typedef struct libxstream_ozaki_device_ctx_t {
+  libxs_ozaki_config_t config;
+  libxstream_ozaki_t* ozaki[2]; /* F32, F64 */
+  const char* declined; /* a context could not be created */
+  double min3; /* smaller GEMMs (m*n*k) are declined */
+  int failed[2]; /* never asked again */
+  libxs_lock_t lock; /* zero-initialized */
+} libxstream_ozaki_device_ctx_t;
+
+
 /**
  * The CRT moduli, and the twin of oz2g_moduli in kernels/ozaki2.cl: the host
  * derives the Garner and hierarchical tables from this copy while the device reduces
@@ -2577,70 +2588,123 @@ LIBXSTREAM_API void libxstream_ozaki_info(const libxstream_ozaki_t* ozaki, libxs
 }
 
 
+static libxstream_ozaki_t* libxstream_ozaki_device_context(libxstream_ozaki_device_ctx_t* dev, libxs_data_t datatype)
+{
+  const int i = ((LIBXS_DATATYPE_F64 == datatype || LIBXS_DATATYPE_C64 == datatype) ? 1 : 0);
+  libxstream_ozaki_t* result;
+  LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, &dev->lock);
+  result = dev->ozaki[i];
+  if (NULL == result && 0 == dev->failed[i]) {
+    result = libxstream_ozaki_create(&dev->config, datatype);
+    if (NULL != result) dev->ozaki[i] = result;
+    else {
+      dev->declined = (0 != i ? "no device context for FP64" : "no device context for FP32");
+      dev->failed[i] = 1;
+    }
+  }
+  LIBXS_LOCK_RELEASE(LIBXS_LOCK, &dev->lock);
+  return result;
+}
+
+
 static int libxstream_ozaki_device_gemm(void* ctx, libxs_data_t datatype, char transa, char transb, int m, int n, int k,
   const void* alpha, const void* a, int lda, const void* b, int ldb, const void* beta, void* c, int ldc)
 {
-  libxstream_ozaki_t *const ozaki = (libxstream_ozaki_t*)ctx;
-  const int iscomplex = (LIBXS_DATATYPE_C64 == datatype || LIBXS_DATATYPE_C32 == datatype);
-  const unsigned int mxcsr = LIBXS_MXCSR_GET();
-  int result;
-  LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, &ozaki->lock);
-  result = libxstream_ozaki_gemm(ozaki, NULL /*own stream*/, datatype, transa, transb, m, n, k,
-    alpha, a, lda, b, ldb, beta, c, ldc, 0 /*host operands*/);
-  /* synchronous: the caller of a BLAS GEMM expects C upon return */
-  if (EXIT_SUCCESS == result) result = libxstream_ozaki_sync(ozaki, NULL);
-  if (EXIT_SUCCESS != result) {
-    /**
-     * Falling through to the host is correct but must not be quiet. A device
-     * path that fails every call still returns the right answer, so the only
-     * symptom is a slower one: an arena change once sent every launch back
-     * to the host for a whole campaign, and the rows it produced looked
-     * ordinary. Said once per context, since an interceptor sees every GEMM.
-     */
-    if (NULL == ozaki->declined && 0 != iscomplex) {
-      fprintf(stderr, "WARN OZAKI: complex GEMM falls back to the host (set LIBXSTREAM_VERBOSE to see why)\n");
+  libxstream_ozaki_device_ctx_t *const dev = (libxstream_ozaki_device_ctx_t*)ctx;
+  int result = EXIT_FAILURE;
+  /* small GEMMs are declined by design (the host computes them), which is no failure to report */
+  if (dev->min3 <= (double)m * n * k) {
+    libxstream_ozaki_t *const ozaki = libxstream_ozaki_device_context(dev, datatype);
+    if (NULL != ozaki) {
+      const int iscomplex = (LIBXS_DATATYPE_C64 == datatype || LIBXS_DATATYPE_C32 == datatype);
+      const unsigned int mxcsr = LIBXS_MXCSR_GET();
+      LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, &ozaki->lock);
+      result = libxstream_ozaki_gemm(ozaki, NULL /*own stream*/, datatype, transa, transb, m, n, k,
+        alpha, a, lda, b, ldb, beta, c, ldc, 0 /*host operands*/);
+      /* synchronous: the caller of a BLAS GEMM expects C upon return */
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_sync(ozaki, NULL);
+      if (EXIT_SUCCESS != result) {
+        /**
+         * Falling through to the host is correct but must not be quiet. A device
+         * path that fails every call still returns the right answer, so the only
+         * symptom is a slower one: an arena change once sent every launch back
+         * to the host for a whole campaign, and the rows it produced looked
+         * ordinary. Said once per context, since an interceptor sees every GEMM.
+         */
+        if (NULL == ozaki->declined && 0 != iscomplex) {
+          fprintf(stderr, "WARN OZAKI: complex GEMM falls back to the host (set LIBXSTREAM_VERBOSE to see why)\n");
+        }
+        ozaki->declined = (0 != iscomplex ? "complex GEMM on the device failed or is unavailable"
+          : "real GEMM on the device failed");
+      }
+      LIBXS_LOCK_RELEASE(LIBXS_LOCK, &ozaki->lock);
+      LIBXS_MXCSR_SET(mxcsr);
     }
-    ozaki->declined = (0 != iscomplex ? "complex GEMM on the device failed or is unavailable"
-      : "real GEMM on the device failed");
   }
-  LIBXS_LOCK_RELEASE(LIBXS_LOCK, &ozaki->lock);
-  LIBXS_MXCSR_SET(mxcsr);
   return result;
 }
 
 
 static void libxstream_ozaki_device_invalidate(void* ctx, const void* a, const void* b)
 {
-  libxstream_ozaki_invalidate((libxstream_ozaki_t*)ctx, a, b);
+  libxstream_ozaki_device_ctx_t *const dev = (libxstream_ozaki_device_ctx_t*)ctx;
+  libxstream_ozaki_invalidate(dev->ozaki[0], a, b);
+  libxstream_ozaki_invalidate(dev->ozaki[1], a, b);
 }
 
 
 static void libxstream_ozaki_device_info(void* ctx, libxs_ozaki_info_t* info)
 {
-  libxstream_ozaki_info((const libxstream_ozaki_t*)ctx, info);
+  const libxstream_ozaki_device_ctx_t *const dev = (const libxstream_ozaki_device_ctx_t*)ctx;
+  const char* declined = dev->declined;
+  size_t nhits = 0, nmisses = 0;
+  int i;
+  info->device = "OpenCL";
+  for (i = 0; i < 2; ++i) { /* FP64 resolves the configuration if both exist */
+    if (NULL != dev->ozaki[i]) {
+      libxstream_ozaki_info(dev->ozaki[i], info);
+      if (NULL != info->declined) declined = info->declined;
+      nhits += info->nhits;
+      nmisses += info->nmisses;
+    }
+  }
+  info->declined = declined;
+  info->nhits = nhits;
+  info->nmisses = nmisses;
 }
 
 
 static void libxstream_ozaki_device_release(void* ctx)
 {
-  libxstream_ozaki_release((libxstream_ozaki_t*)ctx);
+  libxstream_ozaki_device_ctx_t *const dev = (libxstream_ozaki_device_ctx_t*)ctx;
+  if (NULL != dev) {
+    libxstream_ozaki_release(dev->ozaki[0]);
+    libxstream_ozaki_release(dev->ozaki[1]);
+    free(dev);
+  }
 }
 
 
-LIBXSTREAM_API int libxstream_ozaki_device(const libxs_ozaki_config_t* config, libxs_data_t datatype,
-  libxs_ozaki_device_t* device)
+LIBXSTREAM_API int libxstream_ozaki_device(const libxs_ozaki_config_t* config, libxs_ozaki_device_t* device)
 {
-  int result = EXIT_FAILURE;
+  int result = EXIT_FAILURE, ndevices = 0;
   if (NULL != device) {
-    libxstream_ozaki_t *const ozaki = libxstream_ozaki_create(config, datatype);
     memset(device, 0, sizeof(*device));
-    if (NULL != ozaki) {
-      device->gemm = libxstream_ozaki_device_gemm;
-      device->invalidate = libxstream_ozaki_device_invalidate;
-      device->info = libxstream_ozaki_device_info;
-      device->release = libxstream_ozaki_device_release;
-      device->ctx = ozaki;
-      result = EXIT_SUCCESS;
+    /* no device: no hook, rather than one which declines every call */
+    if (EXIT_SUCCESS == libxstream_init() && EXIT_SUCCESS == libxstream_device_count(&ndevices) && 0 < ndevices) {
+      libxstream_ozaki_device_ctx_t *const dev = (libxstream_ozaki_device_ctx_t*)calloc(1, sizeof(*dev));
+      if (NULL != dev) {
+        const char *const env_min = getenv("LIBXSTREAM_OZAKI_DEVICE_MIN");
+        const double min = (NULL != env_min ? LIBXS_MAX(atof(env_min), 0) : 0);
+        if (NULL != config) dev->config = *config;
+        dev->min3 = min * min * min;
+        device->gemm = libxstream_ozaki_device_gemm;
+        device->invalidate = libxstream_ozaki_device_invalidate;
+        device->info = libxstream_ozaki_device_info;
+        device->release = libxstream_ozaki_device_release;
+        device->ctx = dev;
+        result = EXIT_SUCCESS;
+      }
     }
   }
   return result;

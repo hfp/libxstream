@@ -37,11 +37,10 @@ Without caller-owned scratch, a context grows its own arena on first use where L
 ## LIBXS
 
 ```C
-int libxstream_ozaki_device(const libxs_ozaki_config_t* config, libxs_data_t datatype,
-  libxs_ozaki_device_t* device);
+int libxstream_ozaki_device(const libxs_ozaki_config_t* config, libxs_ozaki_device_t* device);
 ```
 
-The device of LIBXS' Ozaki (`libxs_ozaki_create`): host operands, synchronous, serialized per context, and declining what it cannot serve (then LIBXS computes on the host). The LIBXS sample's BLAS interceptor uses it with `OZAKI_OCL=1`.
+The device of LIBXS' Ozaki (`libxs_ozaki_create`): host operands, synchronous, a context per precision created on first use and serialized, and declining what it cannot serve (then LIBXS computes on the host). `libxstream_init` registers it with LIBXS (`libxs_ozaki_register`), hence an application which initialized LIBXSTREAM gets the device for every Ozaki handle it creates (C or Fortran), unless `config.device` is negative or `LIBXS_OZAKI_DEVICE=0`. GEMMs smaller than `LIBXSTREAM_OZAKI_DEVICE_MIN` cubed (m\*n\*k) are declined, which is off by default.
 
 ## Device BLAS
 

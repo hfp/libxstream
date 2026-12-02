@@ -8,6 +8,7 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 #include <libxstream/libxstream_opencl.h>
+#include <libxstream/libxstream_ozaki.h>
 #include "libxstream_pinmap.h"
 #include <libxs/libxs_hash.h>
 #include <libxs/libxs_str.h>
@@ -935,6 +936,10 @@ LIBXSTREAM_API int libxstream_init(void)
     }
     LIBXS_MXCSR_SET(mxcsr_saved);
   }
+  /* LIBXS' Ozaki (libxs_ozaki_create) asks for the device, which LIBXS cannot link */
+  if (EXIT_SUCCESS == result && 0 < libxstream_opencl_config.ndevices) {
+    libxs_ozaki_register(libxstream_ozaki_device);
+  }
   CL_RETURN(result, "");
 }
 
@@ -1514,6 +1519,7 @@ LIBXSTREAM_API int libxstream_finalize(void)
 #endif
   static void (*cleanup)(void) = libxstream_opencl_finalize;
   assert(libxstream_opencl_config.ndevices < LIBXSTREAM_MAXNDEVS);
+  libxs_ozaki_register(NULL); /* handles created before keep their device */
   if (0 != libxstream_opencl_config.ndevices && NULL != cleanup) {
     if (EXIT_SUCCESS == result) result = atexit(cleanup);
     cleanup = NULL;

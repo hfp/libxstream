@@ -67,12 +67,13 @@ LIBXSTREAM_API int libxstream_ozaki_crt_select(libxstream_ozaki_t* ozaki, int nm
 LIBXSTREAM_API void libxstream_ozaki_info(const libxstream_ozaki_t* ozaki, libxs_ozaki_info_t* info);
 
 /**
- * Device of LIBXS' Ozaki (libxs_ozaki_device_t, see libxs_ozaki_create) for datatype F64 or F32
- * (and its complex type): a context which computes host operands synchronously and declines
- * what it cannot serve. Returns EXIT_FAILURE if there is no context to be had.
+ * Device of LIBXS' Ozaki (libxs_ozaki_device_t, see libxs_ozaki_create): computes host operands
+ * synchronously with a context per precision, created on first use, and declines what it cannot
+ * serve, as well as GEMMs smaller than LIBXSTREAM_OZAKI_DEVICE_MIN cubed (m*n*k, off by default).
+ * libxstream_init registers it as LIBXS' provider (libxs_ozaki_register), libxstream_finalize
+ * withdraws it. Returns EXIT_FAILURE if there is no device.
  */
-LIBXSTREAM_API int libxstream_ozaki_device(const libxs_ozaki_config_t* config, libxs_data_t datatype,
-  libxs_ozaki_device_t* device);
+LIBXSTREAM_API int libxstream_ozaki_device(const libxs_ozaki_config_t* config, libxs_ozaki_device_t* device);
 
 /**
  * Splice the warp-group MMA (NVIDIA) into PTX of an Ozaki kernel that carries its markers, for a

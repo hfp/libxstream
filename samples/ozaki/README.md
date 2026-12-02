@@ -313,7 +313,9 @@ which owns the GEMM interceptor. There, `OZAKI`, `OZAKI_N`,
 `OZAKI_FLAGS`, `OZAKI_TRIM`, `OZAKI_MAXK`, `OZAKI_GROUPS`, `OZAKI_TM`,
 `OZAKI_TN` and `OZAKI_VERBOSE` are read by LIBXS and passed on, with the
 restrictions its README states; the kernel and memory variables above
-are read by LIBXSTREAM itself in either case.
+are read by LIBXSTREAM itself in either case. Through LIBXS, GEMMs
+smaller than `LIBXSTREAM_OZAKI_DEVICE_MIN` cubed (m\*n\*k) stay on the
+host (0, the default, sends every GEMM to the device).
 
 In `ozaki.x`, the driver reads `OZAKI`, `OZAKI_FP`, `OZAKI_FLAGS`,
 `OZAKI_TRIM`, `OZAKI_GROUPS` and `OZAKI_VERBOSE` and passes them to
