@@ -872,13 +872,26 @@
 #   define AMD_MM_KSTEP 16
 # endif
 # define AMD_MM_NSTEP (BK / AMD_MM_KSTEP)
+/**
+ * Byte offset of the fragment at K + KQ, for K a multiple of AMD_MM_KSTEP and KQ below it.
+ * In blocks (AMD_FRAG) the next block of K is 32 bytes per K further, hence the offset is
+ * written as linear in K: the layout's own index hides that behind its shifts and masks,
+ * and every load of the K loop then pays for the whole expression.
+ */
+# if defined(AMD_FRAG) && (AMD_FRAG)
+#   define AMD_MM_IDX_A(ROW, K, KQ, K_PAD) (OZAKI_IDX_AS(ROW, KQ, K_PAD) + ((long)(K) << 5))
+#   define AMD_MM_IDX_B(K, KQ, COL, N_PAD, K_PAD) (OZAKI_IDX_BS(KQ, COL, N_PAD, K_PAD) + ((long)(K) << 5))
+# else
+#   define AMD_MM_IDX_A(ROW, K, KQ, K_PAD) OZAKI_IDX_AS(ROW, (K) + (KQ), K_PAD)
+#   define AMD_MM_IDX_B(K, KQ, COL, N_PAD, K_PAD) OZAKI_IDX_BS((K) + (KQ), COL, N_PAD, K_PAD)
+# endif
 
 # if (defined(OZAKI_BKMAJOR) && (OZAKI_BKMAJOR)) || (defined(AMD_FRAG) && (AMD_FRAG))
-#   define AMD_MM_LOAD_B(BS, N_PAD, K_PAD, K, COL, BF) \
+#   define AMD_MM_LOAD_B(BS, N_PAD, K_PAD, K, KQ, COL, BF) \
       (BF) = *(CONSTANT const AMD_MM_FRAG_T*)((CONSTANT const OZAKI_BYTE_T*)(BS) \
-        + OZAKI_IDX_BS((K), (COL), (N_PAD), (K_PAD)))
+        + AMD_MM_IDX_B(K, KQ, COL, N_PAD, K_PAD))
 # else
-#   define AMD_MM_LOAD_B(BS, N_PAD, K_PAD, K, COL, BF) \
+#   define AMD_MM_LOAD_B(BS, N_PAD, K_PAD, K, KQ, COL, BF) \
       do { \
         union { \
           AMD_MM_FRAG_T v_; \
@@ -886,7 +899,7 @@
         } bg_; \
         int jg_; \
         UNROLL_FORCE(AMD_MM_KRUN) for (jg_ = 0; jg_ < AMD_MM_KRUN; ++jg_) { \
-          bg_.b_[jg_] = ((CONSTANT const OZAKI_BYTE_T*)(BS))[OZAKI_IDX_BS((K) + jg_, (COL), (N_PAD), (K_PAD))]; \
+          bg_.b_[jg_] = ((CONSTANT const OZAKI_BYTE_T*)(BS))[OZAKI_IDX_BS((K) + (KQ) + jg_, (COL), (N_PAD), (K_PAD))]; \
         } \
         (BF) = bg_.v_; \
       } while (0)
@@ -899,14 +912,14 @@
       const int r_m_ = lane_m_ % XMX_M, kq_m_ = AMD_MM_KLANE(lane_m_); \
       int s_m_, rm_m_, rn_m_; \
       UNROLL_FORCE(AMD_MM_NSTEP) for (s_m_ = 0; s_m_ < AMD_MM_NSTEP; ++s_m_) { \
-        const int k_m_ = (KOFF) + s_m_ * AMD_MM_KSTEP + kq_m_; \
+        const int k_m_ = (KOFF) + s_m_ * AMD_MM_KSTEP; \
         AMD_MM_FRAG_T a_m_[NM], b_m_[NN]; \
         UNROLL_FORCE(NM) for (rm_m_ = 0; rm_m_ < (NM); ++rm_m_) { \
           a_m_[rm_m_] = *(CONSTANT const AMD_MM_FRAG_T*)((CONSTANT const OZAKI_BYTE_T*)(AS) \
-            + OZAKI_IDX_AS((MI) + rm_m_ * XMX_M + r_m_, k_m_, (K_PAD))); \
+            + AMD_MM_IDX_A((MI) + rm_m_ * XMX_M + r_m_, k_m_, kq_m_, (K_PAD))); \
         } \
         UNROLL_FORCE(NN) for (rn_m_ = 0; rn_m_ < (NN); ++rn_m_) { \
-          AMD_MM_LOAD_B(BS, N_PAD, K_PAD, k_m_, (NJ) + rn_m_ * XMX_N + r_m_, b_m_[rn_m_]); \
+          AMD_MM_LOAD_B(BS, N_PAD, K_PAD, k_m_, kq_m_, (NJ) + rn_m_ * XMX_N + r_m_, b_m_[rn_m_]); \
         } \
         UNROLL_FORCE(NM) for (rm_m_ = 0; rm_m_ < (NM); ++rm_m_) { \
           UNROLL_FORCE(NN) for (rn_m_ = 0; rn_m_ < (NN); ++rn_m_) { \
