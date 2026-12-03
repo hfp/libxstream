@@ -1781,7 +1781,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       const int crt_rtn = (0 != wgmma) ? (ctx->tn_req / 8) : ((0 != ctx->nv_mma && 0 != gpu && 0 == rtn_req) ? 8 : rtn);
       char crt_build_options[128];
       size_t coff = 0;
-      int bkmajor, bblock, ablock = 0;
+      int bkmajor, bblock, ablock = 0, bkrun = 0;
       if (0 != fraccrt) {
         /**
          * Fractional CRT relies on error-free transformations (two_sum,
@@ -1969,11 +1969,27 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       }
       else if (0 != bkmajor) {
         coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_BKMAJOR=1"));
+        bkrun = 1;
       }
       else {
         env = getenv("LIBXSTREAM_OZAKI_BVNNI");
         if (0 == devinfo->intel && 2 <= nv && 0 != gpu && (NULL == env || 0 != atoi(env))) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_BVNNI=1"));
+          bkrun = 1;
+        }
+      }
+      { /* Operand preparation: B's lanes along K where its layout runs along K (bkrun), run width, read-ahead */
+        const char *const env_bklane = getenv("LIBXSTREAM_OZAKI_BKLANE"), *const env_run = getenv("LIBXSTREAM_OZAKI_CRT_RUN");
+        const char *const env_ahead = getenv("LIBXSTREAM_OZAKI_CRT_AHEAD");
+        const int crt_run = (NULL != env_run) ? atoi(env_run) : 0;
+        if (0 != bkrun && NULL != env_bklane && 0 != atoi(env_bklane)) {
+          coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_BKLANE=1"));
+        }
+        if (1 == crt_run || 4 == crt_run) {
+          coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_CRT_RUN=%d", crt_run));
+        }
+        if (NULL != env_ahead && 0 != atoi(env_ahead)) {
+          coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_CRT_AHEAD=1"));
         }
       }
       /**

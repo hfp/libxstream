@@ -2,9 +2,10 @@
 
 High-precision GEMM on OpenCL devices via mantissa slicing (Scheme 1)
 or Chinese Remainder Theorem (Scheme 2). Both schemes decompose FP
-matrices into int8/u8 tiles and use the DPAS/XMX matrix engines (Intel)
-or dp4a, `mma.sync` and warp-group MMA (NVIDIA) when available; Scheme 2
-can also carry its residues in bf16 (`OZAKI_BF16`). The schemes are
+matrices into int8/u8 tiles and use the DPAS/XMX matrix engines (Intel),
+dp4a, `mma.sync` and warp-group MMA (NVIDIA), or the matrix cores MFMA
+and WMMA (AMD) when available; Scheme 2 can also carry its residues in
+bf16 (`OZAKI_BF16`). The schemes are
 LIBXSTREAM's Ozaki (`libxstream/libxstream_ozaki.h`, see
 `documentation/libxstream_ozaki.md`), and this sample is its benchmark:
 the `OZAKI_*` variables configure it (`libxs_ozaki_config_t`), the
@@ -105,7 +106,7 @@ the matching `OZAKI_TRIM`; it adds a device-to-host readback per call.
 | LIBXSTREAM_OZAKI_MULHI          | (auto)  | 64-bit `mul_hi` at level 2: 0=built-in, 1=from 32-bit halves. Auto: probed (see below)                         |
 | LIBXSTREAM_OZAKI_UNFUSE         | (auto)  | Reconstruct in a 2nd kernel (`gemm_crt_reduce`). On for GPUs                                                   |
 | OZAKI_GROUPS         | (auto)  | K-grouping factor (1=off). Consecutive K panels share the reconstruction                                       |
-| LIBXSTREAM_OZAKI_SYMRES         | (auto)  | Symmetric residues (magnitude m/2 at most). On with bf16, or `OZAKI_MAXK` past 32768                           |
+| LIBXSTREAM_OZAKI_SYMRES         | (auto)  | Symmetric residues (magnitude m/2 at most). On with bf16, MFMA, or `OZAKI_MAXK` past 32768                     |
 | LIBXSTREAM_OZAKI_PB             | 1       | CRT modulus batching factor                                                                                    |
 | OZAKI_BF16           | 0       | Carry the residues in bf16 rather than int8 (see below)                                                        |
 | OZAKI_COMPLEX_3M     | (auto)  | Complex: 1=3M on residues, 0=4M; auto: 3M from _MIN on. Needs LIBXSTREAM_OZAKI_UNFUSE, not with OZAKI_BF16/LIBXSTREAM_OZAKI_TZDETECT |
@@ -170,6 +171,9 @@ The complex variables take effect through the LIBXS interceptor
 | LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1)                                     |
 | LIBXSTREAM_OZAKI_BVNNI            | 1       | Sch.2: pre-interleave B so each operand is one aligned uint. Not with wgmma or LIBXSTREAM_OZAKI_BKMAJOR             |
 | LIBXSTREAM_OZAKI_BKMAJOR          | 0       | Sch.2 without wgmma: transpose B to [N][K] instead (see below)                                           |
+| LIBXSTREAM_OZAKI_BKLANE           | 0       | Sch.2: lanes of the B preparation along K, where B's layout runs along K (not plain, not blocked)        |
+| LIBXSTREAM_OZAKI_CRT_RUN          | (auto)  | Sch.2 int8: residues per store of the operand preparation, 1 or 4 (auto: 4 on Intel, otherwise 1)        |
+| LIBXSTREAM_OZAKI_CRT_AHEAD        | 0       | Sch.2: the operand preparation reads a run's elements before it decomposes them                          |
 
 Warp-group MMA (`wgmma`) is the default wherever initialization finds it
 usable; otherwise `mma.sync` is used and `OZAKI_VERBOSE=1` says so.
@@ -215,14 +219,32 @@ a warp-group kernel as `<name>.ptx`. `make splice` builds
 patch to PTX the sample did not obtain itself, e.g., from a runtime's
 kernel cache, for a later run with `LIBXSTREAM_OZAKI_WGMMA=2`.
 
+### AMD
+
+The matrix cores are used where the device compiler accepts them: MFMA
+on CDNA3 (32x32x16) and CDNA4 (32x32x32), WMMA on RDNA3 and RDNA4.
+`LIBXSTREAM_AMD` sets the level instead (see LIBXSTREAM's OpenCL
+documentation), and `OZAKI_VERBOSE=3` reports it. The carrier is int8.
+
+MFMA is signed, hence symmetric residues are the default with it, and
+`LIBXSTREAM_OZAKI_SYMRES=0` runs the generic kernels. WMMA takes either.
+
+In Scheme 2, MFMA uses a 2x2 register tiling in tiles of up to 128x128,
+and 4x4 in tiles of up to 256x256 once the problem holds two 128x128
+tiles per compute unit; the sub-groups of such a tile load its operands
+once and share them through local memory. WMMA starts from 4x2 and takes
+4x4 once the tile grid fills the device. With MFMA, A and B are stored
+in blocks that match the instruction's operands: `LIBXSTREAM_OZAKI_ABLOCK`,
+`LIBXSTREAM_OZAKI_BVNNI` and `LIBXSTREAM_OZAKI_BKMAJOR` do not apply.
+
 ### Hardware Control
 
 | Variable         | Default | Description                                                                                                          |
 |------------------|---------|----------------------------------------------------------------------------------------------------------------------|
 | OZAKI_TM         | (auto)  | Output tile M (BM), with OZAKI_TN. Not under wgmma                                                                   |
 | OZAKI_TN         | (auto)  | Output tile N (BN), with OZAKI_TM. Not under wgmma                                                                   |
-| LIBXSTREAM_OZAKI_RTM        | (auto)  | Register tiling M (power of two). Auto: 2 (Intel, NV MMA), 4 (Intel 256-GRF without bit 2 of OZAKI_FLAGS), 1 (other) |
-| LIBXSTREAM_OZAKI_RTN        | (auto)  | Register tiling N. Auto: 8 (NV MMA Sch.2), 2 (Intel, NVIDIA), 1 (other)                                              |
+| LIBXSTREAM_OZAKI_RTM        | (auto)  | Register tiling M (power of two). Auto: 2 (matrix engines), 4 (WMMA; Intel 256-GRF, OZAKI_FLAGS bit 2 unset), else 1 |
+| LIBXSTREAM_OZAKI_RTN        | (auto)  | Register tiling N. Auto: 8 (NV MMA Sch.2), 2 (Intel, NVIDIA, AMD matrix cores), 1 (other)                            |
 | LIBXSTREAM_OZAKI_SB         | 1       | Sch.1: slice-block width for the pair loop; must divide the slice count                                              |
 | LIBXSTREAM_OZAKI_WGS_MAX    | (auto)  | Work-group size ceiling for tile selection (0=hardware bound). Auto: 4 sub-groups on non-Intel GPUs, else 0          |
 | LIBXSTREAM_OZAKI_TILE_SAT   | (auto)  | Tile selection keeps at least compute units / LIBXSTREAM_OZAKI_TILE_SAT work-groups. Auto: 16, 1 on non-Intel GPUs              |
@@ -234,17 +256,18 @@ kernel cache, for a later run with `LIBXSTREAM_OZAKI_WGMMA=2`.
 | LIBXSTREAM_OZAKI_SCALAR_ACC | 0       | Sch.1: force scalar accumulation                                                                                     |
 | LIBXSTREAM_OZAKI_DEFINES    | (unset) | Extra build options (e.g. -DNAME=value) for the Scheme-1 and Scheme-2 kernel programs                                |
 | LIBXSTREAM_OZAKI_WG         | 0       | Read but has no effect                                                                                               |
-| LIBXSTREAM_OZAKI_SG         | (auto)  | Has no effect: the sub-group size is 16, or 32 with NV MMA                                                           |
+| LIBXSTREAM_OZAKI_SG         | (auto)  | Has no effect: the sub-group size is 16, 32 with NV MMA or WMMA, 64 with MFMA                                        |
 
 `OZAKI_TM` and `OZAKI_TN` take effect only together and not under
 warp-group MMA (reported at `OZAKI_VERBOSE=1`); otherwise the output
 tile is chosen per call from M and N, keeping enough work-groups to fill
 the compute units (`LIBXSTREAM_OZAKI_TILE_SAT`).
 
-On Intel GPUs the register tiling is chosen per call as well:
-`OZAKI_VERBOSE=3` prints the range (e.g. `rtm=2..4`) and the `JIT` line
-the value used (`rt=`). Setting `LIBXSTREAM_OZAKI_RTM` or `LIBXSTREAM_OZAKI_RTN` disables this
-for both; the one not set keeps its base value.
+On Intel GPUs and with AMD matrix cores (Scheme 2) the register tiling
+is chosen per call as well: `OZAKI_VERBOSE=3` prints the range (e.g.
+`rtm=2..4`) and the `JIT` line the value used (`rt=`). Setting
+`LIBXSTREAM_OZAKI_RTM` or `LIBXSTREAM_OZAKI_RTN` disables this for both;
+the one not set keeps its base value.
 
 Kernels are compiled on first use per tile, register tiling and
 bounds-checking variant (Scheme 1 also per cutoff, Scheme 2 per modulus
