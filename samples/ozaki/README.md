@@ -174,6 +174,7 @@ The complex variables take effect through the LIBXS interceptor
 | LIBXSTREAM_OZAKI_BKLANE           | 0       | Sch.2: lanes of the B preparation along K, where B's layout runs along K (not plain, not blocked)        |
 | LIBXSTREAM_OZAKI_CRT_RUN          | (auto)  | Sch.2 int8: residues per store of the operand preparation, 1 or 4 (auto: 4 on Intel, otherwise 1)        |
 | LIBXSTREAM_OZAKI_CRT_AHEAD        | 0       | Sch.2: the operand preparation reads a run's elements before it decomposes them                          |
+| LIBXSTREAM_OZAKI_DMA              | 1       | Sch.2 MFMA on CDNA4: operands shared in local memory load straight into it (0=through registers)         |
 
 Warp-group MMA (`wgmma`) is the default wherever initialization finds it
 usable; otherwise `mma.sync` is used and `OZAKI_VERBOSE=1` says so.
@@ -232,7 +233,9 @@ MFMA is signed, hence symmetric residues are the default with it, and
 In Scheme 2, MFMA uses a 2x2 register tiling in tiles of up to 128x128,
 and 4x4 in tiles of up to 256x256 once the problem holds two 128x128
 tiles per compute unit; the sub-groups of such a tile load its operands
-once and share them through local memory. WMMA starts from 4x2 and takes
+once and share them through local memory; on CDNA4 the loads go straight
+into it, three rounds kept (`LIBXSTREAM_OZAKI_DMA=0` loads through
+registers, two rounds kept). WMMA starts from 4x2 and takes
 4x4 once the tile grid fills the device. With MFMA, A and B are stored
 in blocks that match the instruction's operands: `LIBXSTREAM_OZAKI_ABLOCK`,
 `LIBXSTREAM_OZAKI_BVNNI` and `LIBXSTREAM_OZAKI_BKMAJOR` do not apply.

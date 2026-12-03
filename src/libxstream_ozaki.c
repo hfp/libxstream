@@ -1079,6 +1079,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     ctx->nv_mma = nv_mma;
     ctx->amd_mfma = amd_mfma;
     ctx->amd_wmma = amd_wmma;
+    { /* CDNA4 loads 16 bytes from global straight into local memory, which the shared operands use unless LIBXSTREAM_OZAKI_DMA=0 */
+      const char *const env_dma = getenv("LIBXSTREAM_OZAKI_DMA");
+      ctx->amd_dma = (2 == amd_mfma && (NULL == env_dma || 0 != atoi(env_dma))) ? 1 : 0;
+    }
     ctx->nv = (0 != gpu) ? nv : 0;
   }
   ctx->sg = sg;
@@ -2288,6 +2292,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     libxstream_ozaki_print_opt(stderr, "amd", amd);
     libxstream_ozaki_print_opt(stderr, "mfma", ctx->amd_mfma);
     libxstream_ozaki_print_opt(stderr, "wmma", ctx->amd_wmma);
+    libxstream_ozaki_print_opt(stderr, "dma", ctx->amd_dma);
     libxstream_ozaki_print_opt(stderr, "wg", wg);
     libxstream_ozaki_print_opt(stderr, "sg", sg);
     libxstream_ozaki_print_opt(stderr, "tm", ctx->tm);

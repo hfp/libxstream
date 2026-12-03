@@ -289,6 +289,7 @@ struct libxstream_ozaki_t {
   int nv_mma; /* NV MMA path enabled (m16n8k32, SG=32) */
   int amd_mfma; /* AMD matrix cores (32x32 tiles, SG=64): 1=32x32x16 (CDNA3), 2=32x32x32 (CDNA4) int8 */
   int amd_wmma; /* AMD WMMA (16x16x16 tiles, SG=32): 1=RDNA3, 2=RDNA4 int8 */
+  int amd_dma; /* CDNA4: the operands shared in local memory are loaded straight into it (AMD_LDS_DMA) */
   /**
    * NVIDIA GPU (devinfo->nv level, 0 = not NVIDIA). Kept because scheme selection
    * needs it: every Scheme-2 improvement of this port is NVIDIA-side, so the
