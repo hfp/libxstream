@@ -197,17 +197,26 @@
  * The run index is taken modulo the width so that one pair of extraction macros
  * serves both: at width 1 the three extra sources collapse onto the first and the
  * store drops them unevaluated, which reproduces the scalar form exactly.
+ *
+ * OZAKI_CRT_RUN given at build time (1 or 4) overrides the device's width for the int8
+ * carrier: every layout of A and B keeps four consecutive K, or N in the plain layout of
+ * B, in one aligned dword.
  */
-#if defined(INTEL) && (0 != INTEL)
-# define OZAKI_CRT_RUN 4
-#elif defined(OZAKI_BF16) && (OZAKI_BF16)
+#if defined(OZAKI_BF16) && (OZAKI_BF16) && !(defined(INTEL) && (0 != INTEL))
 /**
  * A PAIR is what the bf16 layouts make contiguous, and the whole run there: the fragment
  * order puts two adjacent K next to each other and the following pair eight elements
  * away, so two residues are one aligned dword and four would not be one store at all.
  * The run starts even and steps by an even stride, so the dword is always aligned.
  */
+# undef OZAKI_CRT_RUN
 # define OZAKI_CRT_RUN 2
+#elif defined(OZAKI_CRT_RUN)
+# if (1 != OZAKI_CRT_RUN) && (4 != OZAKI_CRT_RUN)
+#   error OZAKI_CRT_RUN is 1 or 4 (int8 carrier).
+# endif
+#elif defined(INTEL) && (0 != INTEL)
+# define OZAKI_CRT_RUN 4
 #else
 # define OZAKI_CRT_RUN 1
 #endif
@@ -253,6 +262,26 @@
     (*(global uint4*)((DST) + OZAKI_IDX_BS(ROW, COL, N_PAD, K_PAD)) = (BLK).v)
 #endif
 #define OZAKI_CRT_RSRC(A, N) ((A)[(N) % OZAKI_CRT_RUN])
+/**
+ * OZAKI_BKLANE: the lanes of preprocess_b run along K instead of N, by a remapped rank
+ * (same work-group, same launch). A sub-group then covers BK_PRE of K in few columns:
+ * where the layout is contiguous along K (OZAKI_BS_KRUN), its stores are whole cache
+ * lines instead of a few bytes in each of its columns, and so are its reads if B is not
+ * transposed. The blocked layout stores 16 of K per lane and wants its lanes along N.
+ */
+#if !defined(OZAKI_BKLANE)
+# define OZAKI_BKLANE 0
+#endif
+#if (OZAKI_BKLANE) && (!(OZAKI_BS_KRUN) || (defined(OZAKI_BBLOCK) && (OZAKI_BBLOCK)))
+# error OZAKI_BKLANE needs a layout of B that is contiguous along K and not blocked (OZAKI_BBLOCK).
+#endif
+#if OZAKI_BKLANE
+# define OZAKI_BLANE_N(L0, L1) (((L0) + BN_PRE * (L1)) / BK_PRE)
+# define OZAKI_BLANE_K(L0, L1) (((L0) + BN_PRE * (L1)) % BK_PRE)
+#else
+# define OZAKI_BLANE_N(L0, L1) (L0)
+# define OZAKI_BLANE_K(L0, L1) (L1)
+#endif
 #define OZAKI_CRT_RES(G, P, S, N) oz2g_res(G, P, OZAKI_CRT_RSRC(S, N))
 #define OZAKI_CRT_RES64(A, P, S, N) \
   oz2g_res64((ulong)(OZAKI_CRT_RSRC(A, N)), P, OZAKI_CRT_RSRC(S, N))
@@ -2573,8 +2602,8 @@ preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b_index, int 
   CONSTANT const real_t* restrict b = b_base + b_index;
   global char* restrict bs = bs_base + bs_index;
   global int* restrict expb = expb_base + expb_index;
-  const int nj = (int)get_local_id(0);
-  const int kk = (int)get_local_id(1);
+  const int nj = OZAKI_BLANE_N((int)get_local_id(0), (int)get_local_id(1));
+  const int kk = OZAKI_BLANE_K((int)get_local_id(0), (int)get_local_id(1));
   const int col = (int)get_group_id(0) * BN_PRE + nj;
   int row, emax = 0, lmin = OZAKI_TZ_NONE;
 
@@ -2591,6 +2620,18 @@ preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b_index, int 
    * lane reads 128 contiguous bytes instead of one element per 32-byte sector.
    */
 #if !defined(OZAKI_BPROBE) || (0 == ((OZAKI_BPROBE) & 1))
+# if OZAKI_BKLANE
+  /* Lanes along K: a sub-group reads BK_PRE consecutive K of a column per round. */
+  for (row = kk; row < K; row += BK_PRE) {
+    if (col < N) {
+      int s0;
+      short e0;
+      uint_repr_t m0;
+      ieee_decompose(b[OZAKI_IDX_B(row, col, ldb)], &s0, &e0, &m0);
+      if (e0 > emax) emax = (int)e0;
+    }
+  }
+# else
   for (row = kk << 4; row < K; row += BK_PRE << 4) {
     int i;
     UNROLL_FORCE(16) for (i = 0; i < 16; ++i) {
@@ -2605,6 +2646,7 @@ preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b_index, int 
       }
     }
   }
+# endif
   if (col < N && 0 < emax) atomic_max(&col_max_exp[nj], emax);
 #else
   (void)emax;
@@ -2851,14 +2893,27 @@ kernel void preprocess_b_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
   CONSTANT const real_t* restrict z = z_base + z_index;
   global char* restrict bs = bs_base + bs_index;
   global int* restrict expb = expb_base + expb_index;
-  const int nj = (int)get_local_id(0);
-  const int kk = (int)get_local_id(1);
+  const int nj = OZAKI_BLANE_N((int)get_local_id(0), (int)get_local_id(1));
+  const int kk = OZAKI_BLANE_K((int)get_local_id(0), (int)get_local_id(1));
   const int col = (int)get_group_id(0) * BN_PRE + nj;
   int row, part, emax = 0;
 
   local int col_max_exp[BN_PRE];
   if (0 == kk) col_max_exp[nj] = 0;
   barrier(CLK_LOCAL_MEM_FENCE);
+#if OZAKI_BKLANE
+  for (row = kk; row < K; row += BK_PRE) {
+    if (col < N) {
+      for (part = 0; part < 2; ++part) {
+        int s0;
+        short e0;
+        uint_repr_t m0;
+        ieee_decompose(z[2 * (long)OZAKI_IDX_B(row, col, ldb) + part], &s0, &e0, &m0);
+        if (e0 > emax) emax = (int)e0;
+      }
+    }
+  }
+#else
   for (row = kk << 4; row < K; row += BK_PRE << 4) {
     int i;
     UNROLL_FORCE(16) for (i = 0; i < 16; ++i) {
@@ -2874,6 +2929,7 @@ kernel void preprocess_b_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
       }
     }
   }
+#endif
   if (col < N && 0 < emax) atomic_max(&col_max_exp[nj], emax);
   barrier(CLK_LOCAL_MEM_FENCE);
   if (0 == kk && col < N) expb[col] = col_max_exp[nj];
