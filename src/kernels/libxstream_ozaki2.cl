@@ -263,6 +263,24 @@
 #endif
 #define OZAKI_CRT_RSRC(A, N) ((A)[(N) % OZAKI_CRT_RUN])
 /**
+ * OZAKI_CRT_AHEAD: the elements of a run are read before any of them is decomposed, by
+ * an index clamped to the last valid element in place of the bounds check. The loads of
+ * a run are then issued together, where each is otherwise awaited behind its own branch.
+ */
+#if !defined(OZAKI_CRT_AHEAD)
+# define OZAKI_CRT_AHEAD 0
+#endif
+#if OZAKI_CRT_AHEAD
+# define OZAKI_CRT_AHEAD_DECL(X) real_t X[OZAKI_CRT_RUN]
+# define OZAKI_CRT_AHEAD_READ(X, T, EXPR) \
+    UNROLL_FORCE(OZAKI_CRT_RUN) for ((T) = 0; (T) < OZAKI_CRT_RUN; ++(T)) (X)[T] = (EXPR)
+# define OZAKI_CRT_ELEM(X, T, EXPR) ((X)[T])
+#else
+# define OZAKI_CRT_AHEAD_DECL(X)
+# define OZAKI_CRT_AHEAD_READ(X, T, EXPR) (void)0
+# define OZAKI_CRT_ELEM(X, T, EXPR) (EXPR)
+#endif
+/**
  * OZAKI_BKLANE: the lanes of preprocess_b run along K instead of N, by a remapped rank
  * (same work-group, same launch). A sub-group then covers BK_PRE of K in few columns:
  * where the layout is contiguous along K (OZAKI_BS_KRUN), its stores are whole cache
@@ -2548,6 +2566,8 @@ preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a_index, int 
       uint_repr_t aligned[OZAKI_CRT_RUN];
       int s1[OZAKI_CRT_RUN];
       SINT t_;
+      OZAKI_CRT_AHEAD_DECL(ahead);
+      OZAKI_CRT_AHEAD_READ(ahead, t_, a[OZAKI_IDX_A(row, min(col + t_, K - 1), lda)]);
       UNROLL_FORCE(OZAKI_CRT_RUN) for (t_ = 0; t_ < OZAKI_CRT_RUN; ++t_) {
 #if defined(OZAKI_APROBE) && (0 != ((OZAKI_APROBE) & 4))
         aligned[t_] = (uint_repr_t)(col + t_ + row + 1);
@@ -2559,7 +2579,7 @@ preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a_index, int 
         if (col + t_ < K) {
           short e1;
           uint_repr_t m1;
-          ieee_decompose(a[OZAKI_IDX_A(row, col + t_, lda)], &s1[t_], &e1, &m1);
+          ieee_decompose(OZAKI_CRT_ELEM(ahead, t_, a[OZAKI_IDX_A(row, col + t_, lda)]), &s1[t_], &e1, &m1);
           if (m1 != 0) {
             const int shift = (int)(max_exp - e1);
             aligned[t_] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
@@ -2752,13 +2772,15 @@ preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b_index, int 
       uint_repr_t aligned[OZAKI_CRT_RUN];
       int s1[OZAKI_CRT_RUN];
       SINT t;
+      OZAKI_CRT_AHEAD_DECL(ahead);
+      OZAKI_CRT_AHEAD_READ(ahead, t, b[OZAKI_IDX_B(min(row + t, K - 1), col, ldb)]);
       UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) {
         aligned[t] = 0;
         s1[t] = 0;
         if (row + t < K) {
           short e1;
           uint_repr_t m1;
-          ieee_decompose(b[OZAKI_IDX_B(row + t, col, ldb)], &s1[t], &e1, &m1);
+          ieee_decompose(OZAKI_CRT_ELEM(ahead, t, b[OZAKI_IDX_B(row + t, col, ldb)]), &s1[t], &e1, &m1);
           if (m1 != 0) {
             const int shift = (int)(max_exp - e1);
             aligned[t] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
@@ -2787,6 +2809,8 @@ preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b_index, int 
       uint_repr_t aligned[OZAKI_CRT_RUN];
       int s1[OZAKI_CRT_RUN];
       SINT t;
+      OZAKI_CRT_AHEAD_DECL(ahead);
+      OZAKI_CRT_AHEAD_READ(ahead, t, b[OZAKI_IDX_B(min(row, K - 1), min(col0 + t, N - 1), ldb)]);
       UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) {
         aligned[t] = 0;
         s1[t] = 0;
@@ -2794,7 +2818,7 @@ preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b_index, int 
           const short max_exp = (short)col_max_exp[rn + t];
           short e1;
           uint_repr_t m1;
-          ieee_decompose(b[OZAKI_IDX_B(row, col0 + t, ldb)], &s1[t], &e1, &m1);
+          ieee_decompose(OZAKI_CRT_ELEM(ahead, t, b[OZAKI_IDX_B(row, col0 + t, ldb)]), &s1[t], &e1, &m1);
           if (m1 != 0) {
             const int shift = (int)(max_exp - e1);
             aligned[t] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
@@ -2863,13 +2887,15 @@ kernel void preprocess_a_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
         uint_repr_t aligned[OZAKI_CRT_RUN];
         int s1[OZAKI_CRT_RUN];
         SINT t_;
+        OZAKI_CRT_AHEAD_DECL(ahead);
+        OZAKI_CRT_AHEAD_READ(ahead, t_, z[2 * (long)OZAKI_IDX_A(row, min(col + t_, K - 1), lda) + part]);
         UNROLL_FORCE(OZAKI_CRT_RUN) for (t_ = 0; t_ < OZAKI_CRT_RUN; ++t_) {
           aligned[t_] = 0;
           s1[t_] = 0;
           if (col + t_ < K) {
             short e1;
             uint_repr_t m1;
-            ieee_decompose(z[2 * (long)OZAKI_IDX_A(row, col + t_, lda) + part], &s1[t_], &e1, &m1);
+            ieee_decompose(OZAKI_CRT_ELEM(ahead, t_, z[2 * (long)OZAKI_IDX_A(row, col + t_, lda) + part]), &s1[t_], &e1, &m1);
             if (m1 != 0) {
               const int shift = (int)(max_exp - e1);
               aligned[t_] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
@@ -3008,13 +3034,15 @@ kernel void preprocess_b_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
         uint_repr_t aligned[OZAKI_CRT_RUN];
         int s1[OZAKI_CRT_RUN];
         SINT t;
+        OZAKI_CRT_AHEAD_DECL(ahead);
+        OZAKI_CRT_AHEAD_READ(ahead, t, z[2 * (long)OZAKI_IDX_B(min(row + t, K - 1), col, ldb) + part]);
         UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) {
           aligned[t] = 0;
           s1[t] = 0;
           if (row + t < K) {
             short e1;
             uint_repr_t m1;
-            ieee_decompose(z[2 * (long)OZAKI_IDX_B(row + t, col, ldb) + part], &s1[t], &e1, &m1);
+            ieee_decompose(OZAKI_CRT_ELEM(ahead, t, z[2 * (long)OZAKI_IDX_B(row + t, col, ldb) + part]), &s1[t], &e1, &m1);
             if (m1 != 0) {
               const int shift = (int)(max_exp - e1);
               aligned[t] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
@@ -3037,6 +3065,8 @@ kernel void preprocess_b_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
         uint_repr_t aligned[OZAKI_CRT_RUN];
         int s1[OZAKI_CRT_RUN];
         SINT t;
+        OZAKI_CRT_AHEAD_DECL(ahead);
+        OZAKI_CRT_AHEAD_READ(ahead, t, z[2 * (long)OZAKI_IDX_B(min(row, K - 1), min(col0 + t, N - 1), ldb) + part]);
         UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) {
           aligned[t] = 0;
           s1[t] = 0;
@@ -3044,7 +3074,7 @@ kernel void preprocess_b_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
             const short max_exp = (short)col_max_exp[rn + t];
             short e1;
             uint_repr_t m1;
-            ieee_decompose(z[2 * (long)OZAKI_IDX_B(row, col0 + t, ldb) + part], &s1[t], &e1, &m1);
+            ieee_decompose(OZAKI_CRT_ELEM(ahead, t, z[2 * (long)OZAKI_IDX_B(row, col0 + t, ldb) + part]), &s1[t], &e1, &m1);
             if (m1 != 0) {
               const int shift = (int)(max_exp - e1);
               aligned[t] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
