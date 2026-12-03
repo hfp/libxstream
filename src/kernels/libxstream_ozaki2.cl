@@ -1764,8 +1764,8 @@
  * column band, and reads all of both from local memory. A lane writes and reads its own
  * slot of a fragment, so no slot has two writers. A round's fragments are loaded before
  * the round ahead of it is computed and stored afterwards, so the loads overlap the
- * matrix instructions; two rounds are kept, and the barrier at the end of a round
- * separates the readers of one half from its next writers. The loop body has no branch:
+ * matrix instructions; AMD_LDS_STAGES rounds are kept (two by default), and the barrier at
+ * the end of a round separates the readers of one from its next writers. The loop body has no branch:
  * the compiler waits for every pending load where control flow joins, which would undo
  * the overlap. G counts the rounds across the moduli.
  */
@@ -1800,6 +1800,20 @@
 # if (AMD_LDS_DMA) && ((2 > AMD_MFMA) || !defined(AMD_FRAG) || !(AMD_FRAG))
 #   error AMD_LDS_DMA needs fragments of 16 bytes that are contiguous (AMD_MFMA=2, AMD_FRAG).
 # endif
+/* Rounds in local memory: beyond two, the loads run further ahead, which only the direct loads can (the wave awaits them itself) */
+# if !defined(AMD_LDS_STAGES)
+#   define AMD_LDS_STAGES 2
+# endif
+# if (2 > AMD_LDS_STAGES) || ((2 < AMD_LDS_STAGES) && !(AMD_LDS_DMA))
+#   error AMD_LDS_STAGES is 2, or more with AMD_LDS_DMA.
+# endif
+# define AMD_LDS_SLOT(LS, G) ((LS) + ((G) % AMD_LDS_STAGES) * AMD_LDS_ROUND)
+# if (2 < AMD_LDS_STAGES)
+/* The barrier without barrier()'s fence, whose release would await every load, those of the rounds ahead too */
+#   define AMD_LDS_BARRIER() __asm__ volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory")
+# else
+#   define AMD_LDS_BARRIER() barrier(CLK_LOCAL_MEM_FENCE)
+# endif
 /* This wave's share of the round at KR, from global memory into FA and FB. */
 # define AMD_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, FA, FB) \
     do { \
@@ -1817,7 +1831,7 @@
         } \
       } \
     } while (0)
-/* The same share from FA and FB into the half LH of local memory. */
+/* The same share from FA and FB into the slot LH of local memory. */
 # define AMD_LDS_PUT(LH, TMI, TNI, LANE, FA, FB) \
     do { \
       local AMD_MM_FRAG_T* const pa_ = (LH); \
@@ -1836,9 +1850,10 @@
     } while (0)
 # if (AMD_LDS_DMA)
 /**
- * This wave's share of the round at KR, from global memory straight into the half LH. A lane's
+ * This wave's share of the round at KR, from global memory straight into the slot LH. A lane's
  * fragment lands at its own slot behind the destination, which must not be a constant address
- * (the compiler fails on it). AMD_LDS_SYNC awaits the loads: the barrier does not.
+ * (the compiler fails on it). AMD_LDS_SYNC awaits the loads but those of the rounds ahead (loads
+ * return in order): the barrier does not.
  */
 #   define AMD_LDS_MOVE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, LH) \
       do { \
@@ -1861,7 +1876,8 @@
           } \
         } \
       } while (0)
-#   define AMD_LDS_SYNC() __asm__ volatile("s_waitcnt vmcnt(0)" ::: "memory")
+#   define AMD_LDS_PEND ((AMD_LDS_STAGES - 2) * AMD_LDS_NSTEP * (AMD_LDS_NFA + AMD_LDS_NFB))
+#   define AMD_LDS_SYNC() __asm__ volatile("s_waitcnt vmcnt(%0)" :: "i"(AMD_LDS_PEND) : "memory")
 #   define AMD_LDS_FRAGS(FA, FB)
 #   define AMD_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, KR, LH, FA, FB) \
       AMD_LDS_MOVE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, LH)
@@ -1877,19 +1893,22 @@
     do { \
       const int r_l_ = (LANE) % XMX_M, kq_l_ = AMD_MM_KLANE(LANE); \
       AMD_LDS_FRAGS(fa_l_, fb_l_); \
-      int kr_l_; \
-      AMD_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, r_l_, kq_l_, 0, \
-        (LS) + ((G) & 1) * AMD_LDS_ROUND, fa_l_, fb_l_); \
-      AMD_LDS_STORE((LS) + ((G) & 1) * AMD_LDS_ROUND, TMI, TNI, LANE, fa_l_, fb_l_); \
-      barrier(CLK_LOCAL_MEM_FENCE); \
+      int kr_l_, st_l_; \
+      UNROLL_FORCE(AMD_LDS_STAGES - 1) for (st_l_ = 0; st_l_ < AMD_LDS_STAGES - 1; ++st_l_) { \
+        AMD_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, r_l_, kq_l_, \
+          (st_l_ * AMD_LDS_BK < (K_PAD)) ? (st_l_ * AMD_LDS_BK) : 0, AMD_LDS_SLOT(LS, (G) + st_l_), fa_l_, fb_l_); \
+      } \
+      AMD_LDS_STORE(AMD_LDS_SLOT(LS, G), TMI, TNI, LANE, fa_l_, fb_l_); \
+      AMD_LDS_BARRIER(); \
       for (kr_l_ = 0; kr_l_ < (K_PAD); kr_l_ += AMD_LDS_BK) { \
-        local AMD_MM_FRAG_T* const la_ = (LS) + ((G) & 1) * AMD_LDS_ROUND; \
+        local AMD_MM_FRAG_T* const la_ = AMD_LDS_SLOT(LS, G); \
         local AMD_MM_FRAG_T* const lb_ = la_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
-        /* the last round stages its own again: no branch, which the waits for the loads would not survive */ \
-        const int kn_l_ = (kr_l_ + AMD_LDS_BK < (K_PAD)) ? (kr_l_ + AMD_LDS_BK) : kr_l_; \
+        /* the last rounds stage their own again: no branch, which the waits for the loads would not survive */ \
+        const int kn_l_ = (kr_l_ + (AMD_LDS_STAGES - 1) * AMD_LDS_BK < (K_PAD)) \
+          ? (kr_l_ + (AMD_LDS_STAGES - 1) * AMD_LDS_BK) : kr_l_; \
         int s_l_, rm_l_, rn_l_; \
         AMD_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, r_l_, kq_l_, kn_l_, \
-          (LS) + (((G) + 1) & 1) * AMD_LDS_ROUND, fa_l_, fb_l_); \
+          AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), fa_l_, fb_l_); \
         UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
           AMD_MM_FRAG_T a_l_[RTM], b_l_[RTN]; \
           UNROLL_FORCE(RTM) for (rm_l_ = 0; rm_l_ < RTM; ++rm_l_) { \
@@ -1904,8 +1923,8 @@
             } \
           } \
         } \
-        AMD_LDS_STORE((LS) + (((G) + 1) & 1) * AMD_LDS_ROUND, TMI, TNI, LANE, fa_l_, fb_l_); \
-        barrier(CLK_LOCAL_MEM_FENCE); \
+        AMD_LDS_STORE(AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), TMI, TNI, LANE, fa_l_, fb_l_); \
+        AMD_LDS_BARRIER(); \
         ++(G); \
       } \
     } while (0)
@@ -2777,6 +2796,9 @@ __attribute__((always_inline)) inline int oz2g_prep_b(CONSTANT const real_t* res
   /* K is contiguous here and it is also the loop axis, so a run needs no remap. */
   if (col < N) {
     const short max_exp = (short)col_max_exp[nj];
+#if defined(OZAKI_BPROBE) && (0 != ((OZAKI_BPROBE) & 2))
+    uint_repr_t sink = 0;
+#endif
     for (part = 0; part < npart; ++part) {
       global char* const dst = bs + part * set_stride;
       for (row = OZAKI_CRT_RUN * kk; row < K_pad; row += OZAKI_CRT_RUN * BK_PRE) {
@@ -2785,6 +2807,11 @@ __attribute__((always_inline)) inline int oz2g_prep_b(CONSTANT const real_t* res
         SINT t;
         OZAKI_CRT_READ(t, x[npart * (long)OZAKI_IDX_B(min(row + t, K - 1), col, ldb) + part]);
         UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) {
+#if defined(OZAKI_BPROBE) && (0 != ((OZAKI_BPROBE) & 4))
+          aligned[t] = (uint_repr_t)(row + t + col + 1);
+          s1[t] = 0;
+          (void)max_exp;
+#else
           aligned[t] = 0;
           s1[t] = 0;
           if (row + t < K) {
@@ -2798,10 +2825,20 @@ __attribute__((always_inline)) inline int oz2g_prep_b(CONSTANT const real_t* res
               s1[t] ^= (part & conj);
             }
           }
+#endif
         }
+#if defined(OZAKI_BPROBE) && (0 != ((OZAKI_BPROBE) & 2))
+        UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) {
+          sink ^= aligned[t] + (uint_repr_t)s1[t];
+        }
+#else
         OZAKI_EXTRACT_CRT_B(aligned, s1, dst, K_pad * N_pad, N_pad, K_pad, row, col);
+#endif
       }
     }
+#if defined(OZAKI_BPROBE) && (0 != ((OZAKI_BPROBE) & 2))
+    if (0 != sink) bs[(long)col * K_pad] = (char)sink;
+#endif
   }
 #else
   /**
@@ -3010,8 +3047,8 @@ kernel void gemm_crt_fused(
   /* Bytes, so the carrier's width is in the stride rather than in every use of it. */
   const long b_plane = (long)K_pad * N_pad * OZAKI_BS_ESZ;
 #if defined(AMD_LDS) && (AMD_LDS)
-  /* The staged fragments of two rounds, and the rounds so far (which half a round takes). */
-  local AMD_MM_FRAG_T amd_ls[2 * AMD_LDS_ROUND];
+  /* The staged fragments of the rounds kept, and the rounds so far (which slot a round takes). */
+  local AMD_MM_FRAG_T amd_ls[AMD_LDS_STAGES * AMD_LDS_ROUND];
   uint amd_lg = 0;
 #endif
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
@@ -3064,6 +3101,9 @@ kernel void gemm_crt_fused(
       OZAKI_CRT_KLOOP_RUN(acc, pidx_base);
       OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pidx_base, res + (long)pidx_base * rplane);
     }
+#if defined(AMD_LDS) && (AMD_LDS) && (2 < AMD_LDS_STAGES)
+    __asm__ volatile("s_waitcnt vmcnt(0)" ::: "memory"); /* the rounds the last one staged ahead */
+#endif
   }
 #elif OZAKI_HIER
   /* One group of HIER_GS moduli at a time into group_res; level 1 folds each into gval_all. */
