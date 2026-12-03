@@ -1764,7 +1764,7 @@
  * column band, and reads all of both from local memory. A lane writes and reads its own
  * slot of a fragment, so no slot has two writers. A round's fragments are loaded before
  * the round ahead of it is computed and stored afterwards, so the loads overlap the
- * matrix instructions; AMD_LDS_STAGES rounds are kept (two by default), and the barrier at
+ * matrix instructions; AMD_LDS_STAGES rounds are kept (three with direct loads, else two), and the barrier at
  * the end of a round separates the readers of one from its next writers. The loop body has no branch:
  * the compiler waits for every pending load where control flow joins, which would undo
  * the overlap. G counts the rounds across the moduli.
@@ -1800,9 +1800,17 @@
 # if (AMD_LDS_DMA) && ((2 > AMD_MFMA) || !defined(AMD_FRAG) || !(AMD_FRAG))
 #   error AMD_LDS_DMA needs fragments of 16 bytes that are contiguous (AMD_MFMA=2, AMD_FRAG).
 # endif
-/* Rounds in local memory: beyond two, the loads run further ahead, which only the direct loads can (the wave awaits them itself) */
+/**
+ * Rounds in local memory: beyond two, the loads run further ahead, which only the direct loads can (the wave
+ * awaits them itself). Three with direct loads: the GEMM 6.3, 0, and 1.5 percent faster than with two at
+ * n=4096, 8192, and 16384 (CDNA4), never slower.
+ */
 # if !defined(AMD_LDS_STAGES)
-#   define AMD_LDS_STAGES 2
+#   if (AMD_LDS_DMA)
+#     define AMD_LDS_STAGES 3
+#   else
+#     define AMD_LDS_STAGES 2
+#   endif
 # endif
 # if (2 > AMD_LDS_STAGES) || ((2 < AMD_LDS_STAGES) && !(AMD_LDS_DMA))
 #   error AMD_LDS_STAGES is 2, or more with AMD_LDS_DMA.
