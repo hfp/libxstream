@@ -460,6 +460,16 @@
       (R) = select(ar_, oz2g_moduli[(PIDX)] - ar_, (uint)(0 != ar_ && 0 > av_)); \
     }
 #endif
+/* As OZAKI_MOD_REDUCE_ELEM, by the modulus M and its Barrett constant INV (oz2g_mod_mi). */
+#if defined(OZAKI_U8) && (OZAKI_U8)
+# define OZAKI_MOD_REDUCE_MI(VAL, M, INV, R) (R) = oz2g_mod_mi((uint)OZAKI_ACC_INT(VAL), (M), (INV))
+#else
+# define OZAKI_MOD_REDUCE_MI(VAL, M, INV, R) \
+    { const int av_ = OZAKI_ACC_INT(VAL); \
+      const uint ar_ = oz2g_mod_mi(abs(av_), (M), (INV)); \
+      (R) = select(ar_, (M) - ar_, (uint)(0 != ar_ && 0 > av_)); \
+    }
+#endif
 
 /**
  * Mod-reduce the PB batched accumulators into RESIDUES, which holds NRES moduli
@@ -649,6 +659,7 @@
 /* Mod-reduce the whole register tile for one modulus and store it as bytes. */
 #define OZAKI_CRT_STORE_RESIDUES(ACC, PIDX, RES) \
   do { \
+    const uint m_sr_ = oz2g_moduli[(PIDX)], inv_sr_ = oz2g_barrett_inv[(PIDX)]; \
     int rm_sr_, rn_sr_; \
     UNROLL_FORCE(RTM) for (rm_sr_ = 0; rm_sr_ < RTM; ++rm_sr_) \
     { \
@@ -660,7 +671,7 @@
         UNROLL_FORCE(XMX_FRAG) for (ms_sr_ = 0; ms_sr_ < XMX_FRAG; ++ms_sr_) \
         { \
           uint rsr_; \
-          OZAKI_MOD_REDUCE_ELEM(dsr_.a_[ms_sr_], (PIDX), rsr_); \
+          OZAKI_MOD_REDUCE_MI(dsr_.a_[ms_sr_], m_sr_, inv_sr_, rsr_); \
           (RES)[OZAKI_RES_OFF(rm_sr_, rn_sr_, ms_sr_)] = (uchar)rsr_; \
         } \
       } \
@@ -1712,7 +1723,11 @@
 # endif
 /* BK blocks of K per round: a longer round has fewer barriers and gives its loads more time */
 # if !defined(AMD_LDS_KU)
-#   define AMD_LDS_KU 1
+#   if (0 == (KU % 2))
+#     define AMD_LDS_KU 2
+#   else
+#     define AMD_LDS_KU 1
+#   endif
 # endif
 # if (0 != (KU % AMD_LDS_KU))
 #   error AMD_LDS_KU must divide KU: K is padded to KU blocks of BK.
@@ -1724,6 +1739,13 @@
 # define AMD_LDS_ROUND (AMD_LDS_NSTEP * (AMD_LDS_NA + AMD_LDS_NB) * SG)
 # define AMD_LDS_NFA DIVUP(RTM, NTN)
 # define AMD_LDS_NFB DIVUP(RTN, NTM)
+/* Loads that go from global straight into local memory: no store of the wave, the loads are awaited instead */
+# if !defined(AMD_LDS_DMA)
+#   define AMD_LDS_DMA 0
+# endif
+# if (AMD_LDS_DMA) && ((2 > AMD_MFMA) || !defined(AMD_FRAG) || !(AMD_FRAG))
+#   error AMD_LDS_DMA needs fragments of 16 bytes that are contiguous (AMD_MFMA=2, AMD_FRAG).
+# endif
 /* This wave's share of the round at KR, from global memory into FA and FB. */
 # define AMD_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, FA, FB) \
     do { \
@@ -1758,13 +1780,53 @@
         } \
       } \
     } while (0)
+# if (AMD_LDS_DMA)
+/**
+ * This wave's share of the round at KR, from global memory straight into the half LH. A lane's
+ * fragment lands at its own slot behind the destination, which must not be a constant address
+ * (the compiler fails on it). AMD_LDS_SYNC awaits the loads: the barrier does not.
+ */
+#   define AMD_LDS_MOVE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, LH) \
+      do { \
+        local AMD_MM_FRAG_T* const pa_ = (LH); \
+        local AMD_MM_FRAG_T* const pb_ = pa_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
+        int s_d_, i_d_; \
+        UNROLL_FORCE(AMD_LDS_NSTEP) for (s_d_ = 0; s_d_ < AMD_LDS_NSTEP; ++s_d_) { \
+          const int k_d_ = (KR) + s_d_ * AMD_MM_KSTEP; \
+          UNROLL_FORCE(AMD_LDS_NFA) for (i_d_ = 0; i_d_ < AMD_LDS_NFA; ++i_d_) { \
+            const int rm_d_ = (TNI) + i_d_ * NTN; \
+            __builtin_amdgcn_global_load_lds((global void*)((CONSTANT const OZAKI_BYTE_T*)(AS) \
+              + AMD_MM_IDX_A((MI) + rm_d_ * XMX_M + (R), k_d_, KQ, (K_PAD))), \
+              pa_ + ((s_d_ * NTM + (TMI)) * RTM + rm_d_) * SG, 16, 0, 0); \
+          } \
+          UNROLL_FORCE(AMD_LDS_NFB) for (i_d_ = 0; i_d_ < AMD_LDS_NFB; ++i_d_) { \
+            const int rn_d_ = (TMI) + i_d_ * NTM; \
+            __builtin_amdgcn_global_load_lds((global void*)((CONSTANT const OZAKI_BYTE_T*)(BS) \
+              + AMD_MM_IDX_B(k_d_, KQ, (NJ) + rn_d_ * XMX_N + (R), N_PAD, K_PAD)), \
+              pb_ + ((s_d_ * NTN + (TNI)) * RTN + rn_d_) * SG, 16, 0, 0); \
+          } \
+        } \
+      } while (0)
+#   define AMD_LDS_SYNC() __asm__ volatile("s_waitcnt vmcnt(0)" ::: "memory")
+#   define AMD_LDS_FRAGS(FA, FB)
+#   define AMD_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, KR, LH, FA, FB) \
+      AMD_LDS_MOVE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, LH)
+#   define AMD_LDS_STORE(LH, TMI, TNI, LANE, FA, FB) AMD_LDS_SYNC()
+# else
+#   define AMD_LDS_FRAGS(FA, FB) AMD_MM_FRAG_T FA[AMD_LDS_NSTEP * AMD_LDS_NFA], FB[AMD_LDS_NSTEP * AMD_LDS_NFB]
+#   define AMD_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, KR, LH, FA, FB) \
+      AMD_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, FA, FB)
+#   define AMD_LDS_STORE(LH, TMI, TNI, LANE, FA, FB) AMD_LDS_PUT(LH, TMI, TNI, LANE, FA, FB)
+# endif
+/* A round's share is staged (AMD_LDS_STAGE) before the matrix instructions and in local memory after them (AMD_LDS_STORE). */
 # define AMD_LDS_KLOOP(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, ACC, LS, G) \
     do { \
       const int r_l_ = (LANE) % XMX_M, kq_l_ = AMD_MM_KLANE(LANE); \
-      AMD_MM_FRAG_T fa_l_[AMD_LDS_NSTEP * AMD_LDS_NFA], fb_l_[AMD_LDS_NSTEP * AMD_LDS_NFB]; \
+      AMD_LDS_FRAGS(fa_l_, fb_l_); \
       int kr_l_; \
-      AMD_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, r_l_, kq_l_, 0, fa_l_, fb_l_); \
-      AMD_LDS_PUT((LS) + ((G) & 1) * AMD_LDS_ROUND, TMI, TNI, LANE, fa_l_, fb_l_); \
+      AMD_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, r_l_, kq_l_, 0, \
+        (LS) + ((G) & 1) * AMD_LDS_ROUND, fa_l_, fb_l_); \
+      AMD_LDS_STORE((LS) + ((G) & 1) * AMD_LDS_ROUND, TMI, TNI, LANE, fa_l_, fb_l_); \
       barrier(CLK_LOCAL_MEM_FENCE); \
       for (kr_l_ = 0; kr_l_ < (K_PAD); kr_l_ += AMD_LDS_BK) { \
         local AMD_MM_FRAG_T* const la_ = (LS) + ((G) & 1) * AMD_LDS_ROUND; \
@@ -1772,7 +1834,8 @@
         /* the last round stages its own again: no branch, which the waits for the loads would not survive */ \
         const int kn_l_ = (kr_l_ + AMD_LDS_BK < (K_PAD)) ? (kr_l_ + AMD_LDS_BK) : kr_l_; \
         int s_l_, rm_l_, rn_l_; \
-        AMD_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, r_l_, kq_l_, kn_l_, fa_l_, fb_l_); \
+        AMD_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, r_l_, kq_l_, kn_l_, \
+          (LS) + (((G) + 1) & 1) * AMD_LDS_ROUND, fa_l_, fb_l_); \
         UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
           AMD_MM_FRAG_T a_l_[RTM], b_l_[RTN]; \
           UNROLL_FORCE(RTM) for (rm_l_ = 0; rm_l_ < RTM; ++rm_l_) { \
@@ -1787,7 +1850,7 @@
             } \
           } \
         } \
-        AMD_LDS_PUT((LS) + (((G) + 1) & 1) * AMD_LDS_ROUND, TMI, TNI, LANE, fa_l_, fb_l_); \
+        AMD_LDS_STORE((LS) + (((G) + 1) & 1) * AMD_LDS_ROUND, TMI, TNI, LANE, fa_l_, fb_l_); \
         barrier(CLK_LOCAL_MEM_FENCE); \
         ++(G); \
       } \
@@ -2086,6 +2149,20 @@ constant uint oz2g_garner_inv[][20] = {
 
 
 /**
+ * Barrett modular reduction by the modulus m and its constant inv, for a run of values
+ * that share a modulus whose index is only known at runtime: the caller reads the tables
+ * once, and no branch singles out the power-of-two modulus (its constant reduces it
+ * exactly as well). With oz2g_mod, every value of such a run pays the branch and a load.
+ */
+inline uint oz2g_mod_mi(uint x, uint m, uint inv)
+{
+  const uint q = (uint)(((ulong)x * inv) >> OZ2G_BARRETT_SHIFT);
+  const uint r = x - q * m;
+  return (r >= m) ? (r - m) : r;
+}
+
+
+/**
  * Barrett modular reduction: x mod oz2g_moduli[pidx]. POW2_PIDX is the power-of-two
  * modulus, 256 = 2^8, which reduces by a bitmask instead.
  */
@@ -2093,11 +2170,7 @@ inline uint oz2g_mod(uint x, SINT pidx)
 {
   uint result;
   if (POW2_PIDX == pidx) result = x & OZ2G_POW2_MASK;
-  else {
-    const uint q = (uint)(((ulong)x * oz2g_barrett_inv[pidx]) >> OZ2G_BARRETT_SHIFT);
-    const uint r = x - q * oz2g_moduli[pidx];
-    result = (r >= oz2g_moduli[pidx]) ? (r - oz2g_moduli[pidx]) : r;
-  }
+  else result = oz2g_mod_mi(x, oz2g_moduli[pidx], oz2g_barrett_inv[pidx]);
   return result;
 }
 
