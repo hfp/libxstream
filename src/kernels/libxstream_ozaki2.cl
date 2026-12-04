@@ -2418,12 +2418,13 @@ typedef char oz2g_hier_tables_check[(sizeof(oz2g_hier_gprod) == HIER_NGROUPS * s
   && sizeof(oz2g_hier_l2inv) == HIER_NGROUPS * HIER_NGROUPS * sizeof(uint)) ? 1 : -1];
 
 /**
- * Level-2 Barrett reduction: x mod gprod[gidx]. A device compiler gets the 64-bit mul_hi wrong
- * once an operand is a compile-time constant, which the table entry becomes when the group loop
- * is unrolled, and every hierarchical reconstruction then returns garbage. The host probes for
- * it (libxstream_ozaki_mulhi_probe) and sets OZAKI_MULHI, which takes the high half from 32-bit
- * halves instead. Reading the constant through a volatile is not an alternative: it gives the
- * right value in a small kernel and crashes that same compiler in this one.
+ * Level-2 Barrett reduction: x mod gprod[gidx]. The 64-bit mul_hi fails on Intel's compiler
+ * in two ways: it returns wrong values once an operand is a compile-time constant, which the
+ * table entry becomes when the group loop is unrolled, and it crashes the build once the other
+ * operand is a widened 32-bit value, as in the Garner chain. A crash cannot be probed, so the
+ * host sets OZAKI_MULHI on Intel GPUs, and elsewhere only if libxstream_ozaki_mulhi_probe finds
+ * wrong values; it takes the high half from 32-bit halves. Reading the constant through a
+ * volatile is not an alternative: that is a run-time operand, which crashes the build as well.
  */
 inline uint oz2g_mod_l2(ulong x, int gidx)
 {

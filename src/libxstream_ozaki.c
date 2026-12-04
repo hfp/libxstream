@@ -1870,6 +1870,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         int mulhi = 0;
         env = getenv("LIBXSTREAM_OZAKI_MULHI");
         if (NULL != env) mulhi = atoi(env);
+        else if (0 != devinfo->intel && 0 != gpu) mulhi = 1; /* see oz2g_mod_l2 */
         else if (EXIT_SUCCESS != libxstream_ozaki_mulhi_probe(&mulhi)) {
           mulhi = 0;
           if (0 != verbosity) fprintf(stderr, "WARN OZAKI: mul_hi could not be probed - using the built-in\n");
