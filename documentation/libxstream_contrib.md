@@ -319,6 +319,18 @@ Two kinds of macro name are lowercase on purpose, and both are exempt:
 - **A comment adds value on top of the code.** Never document what the code
   obviously does — the code already says that. Document what it cannot say: why
   this way, what breaks otherwise, which assumption is being relied on.
+- **A comment describes the code as it is, not how it got there.** No
+  "previously", "no longer", "was once", or "retained": history belongs in the
+  commit message. Where a past mistake is the reason, state the trap rather than
+  the story: "a cast to float turns large doubles into Inf", not "the previous
+  float cast was wrong".
+- **No timings, measurements, or hardware notes.** Hardware and implementation
+  move faster than comments are revisited, so a figure goes stale unnoticed.
+  State the reason ("small problems are not compute-bound"), not the figure
+  ("1.27x at n=1024"); measurements belong in the commit message or an issue.
+  A number the code depends on (a bound, a width, a constant it sets) is not a
+  measurement. A product, vendor, or tool is named only where the code branches
+  on it or works around it, i.e., where the name saves the next reader a detour.
 - Prefer no comment at all. Then prefer one line.
 - **Never stack comments.** Two comments with no code between them are either
   one comment — make it one line, or a block if it earns the size — or they
@@ -326,6 +338,13 @@ Two kinds of macro name are lowercase on purpose, and both are exempt:
   between them. **A blank line between them does not separate them**: it is
   still two comments and no code. This covers blocks as much as single lines;
   the license header, being the file's leading comment, is exempt.
+- **A comment sits at the code it describes**: on the line above it, or trailing
+  it. One that names a function, a variable, or a mode must be updated with it;
+  one that restates another comment in different words drifts from it, so refer
+  to the original instead.
+- **A trailing comment stays on one line.** The 96-column limit holds for
+  comments as for code: a comment that does not fit moves above the code or gets
+  shorter, never continues below a statement.
 - **Single-line comments by default.** A multi-line comment has to earn its
   size: it is reserved for what is absolutely necessary, i.e., a risk or a trap
   worth spelling out — typically something that has already been gotten wrong
@@ -355,7 +374,7 @@ Two kinds of macro name are lowercase on purpose, and both are exempt:
 - These rules govern the comments a change **writes**. Do not restyle existing
   comments along the way: one that already earned its size keeps it, and
   reflowing a file's comments buries the actual change exactly as a bulk
-  reformat does.
+  reformat does. A cleanup of comments is a commit of its own.
 
 ```c
 /* one line is the default, and most comments need no more */
