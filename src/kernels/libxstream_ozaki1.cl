@@ -11,29 +11,8 @@
 #include "libxstream_ozaki_common.cl"
 
 /**
- * Ozaki Scheme 1 - GEMM-based XMX path.
- *
- * Unlike the panel-batched dotprod path, this approach:
- *   1. Preprocesses the FULL K dimension of A and B into dense int8 slices
- *      (one M x K_pad or K_pad x N matrix per slice)
- *   2. For each slice pair (sa, sb), runs a tiled int8 GEMM with full K-loop,
- *      cooperative matrix accumulation in i32 registers, and 2D block I/O
- *   3. Fuses the i32->fp scaling + exponent accumulation into the same kernel
- *
- * Compile-time parameters (-D):
- *   BM, BN          - output tile dimensions per work-group (256x256 default)
- *   TM, TN          - sub-tile per sub-group via DPAS (8x16 * NTM x NTN)
- *   XMX_M, XMX_N    - DPAS result shape (8, 16)
- *   BK              - K-unroll factor for DPAS (32 for int8)
- *   KU              - K-loop unroll depth (2)
- *   NSLICES         - number of mantissa slices
- *   OZAKI_SB        - slice-block width for the pair loop (1 = unblocked)
- *   OZAKI_TRI       - inner slice starts at sa (triangular pair loop)
- *   OZAKI_SYM       - add the transposed product of off-diagonal pairs
- *   MANT_BITS       - mantissa bit count (52 for fp64, 23 for fp32)
- *   BIAS_PLUS_MANT  - exponent bias + mantissa bits
- *   USE_DOUBLE      - if 1, fp64 accumulation; otherwise fp32
- *   SG              - sub-group size (16)
+ * Ozaki Scheme 1: A and B are sliced once over the full K into int8 planes, then one launch runs a tiled
+ * int8 GEMM over the slice pairs with the i32-to-fp scaling fused; the -D parameters default below.
  */
 
 #if !defined(BM)
@@ -219,10 +198,7 @@
     } while (0)
 #endif /* OZAKI_SCALAR_ACC */
 
-/**
- * No-prefetch K-loop: simple DPAS_TILED loop without prefetch messages.
- * Mirrors the asm K-loop structure but in pure OpenCL C builtins.
- */
+/* K-loop without prefetch messages */
 #if defined(OZAKI_USE_OCL_KLOOP)
 # define OZAKI_KLOOP_OCL(AS, BS, K_PAD, N_PAD, M, MI, NJ, ACC) \
     do { \
@@ -581,19 +557,7 @@ preprocess_b_dense(CONSTANT const real_t* restrict b_base, int b_index, int N, i
 }
 
 
-/**
- * gemm_fused: Single-launch GEMM over ALL slice pairs.
- *
- * C is kept in fp registers across all pairs - only one global C read
- * (or zero) at the start, and one global C write at the end.
- *
- * Triangular iteration (default): sa in [0..nslices), sb in [sa..nslices)
- * subject to sa + sb <= cutoff.  Off-diagonal pairs compute both (sa,sb)
- * and (sb,sa) sequentially, summing i32 accumulators before scaling.
- *
- * Square iteration (sq=1): sa in [0..nslices), sb in [0..nslices)
- * subject to sa + sb <= cutoff.  Each pair computed individually.
- */
+/* every slice pair with sa + sb <= cutoff in one launch; OZAKI_TRI and OZAKI_SYM select the traversal */
 __attribute__((reqd_work_group_size(SG, NTM* NTN, 1))) REQD_SG
 kernel void gemm_fused(
   CONSTANT const char* restrict as_base, /* all slices: [nslices][M_pad][K_pad] */ long as_index,

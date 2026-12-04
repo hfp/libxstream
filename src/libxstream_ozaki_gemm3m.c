@@ -8,20 +8,9 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 /**
- * GPU-native complex GEMM via block embedding.
- * All intermediate buffers remain on device to minimize PCIe transfers.
- *
- * Algorithm:
- *   1. H2D: upload interleaved complex A, B, C
- *   2. GPU: construct A_hat (2*a_rows x 2*a_cols) from interleaved A
- *   3. GPU: construct B_hat from interleaved B
- *   4. GPU: libxstream_ozaki_enqueue(A_hat, B_hat) -> C_hat (2M x N)
- *   5. GPU: finalize(C_hat, alpha, beta) -> C (interleaved)
- *   6. D2H: download result C
- *
- * The block structure guarantees that Re and Im contributions from the
- * same complex row/column share a common Ozaki exponent base, eliminating
- * the catastrophic cancellation that plagued the 3M (Karatsuba) method.
+ * Complex GEMM on the device, by block embedding (4M) or, where libxstream_ozaki_crt3m_kpad allows it, by three
+ * products on the residues (3M); intermediates stay on the device. The embedding gives the Re and Im contributions
+ * of a complex row or column one Ozaki exponent base, which avoids the cancellation of 3M on floating-point values.
  */
 
 #include "libxstream_ozaki.h"
@@ -217,17 +206,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_complex(libxstream_ozaki_t* c
     result = libxstream_mem_copy_d2h(d_cg, c, sz_c_complex, stream);
   }
 
-  /**
-   *  Sync stream before freeing device buffers to ensure finalize kernel
-   * and D2H transfer have completed. Without this, freed buffers can be
-   * recycled by the pool while DMA is still reading them.
-   */
+  /* the workspace outlives the call (libxstream_ozaki_destroy), and the next call must not reuse it while the D2H reads it */
   if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
-
-  /**
-   * no device buffers to clean up: the workspace outlives the call and
-   * libxstream_ozaki_destroy releases it
-   */
 
   return result;
 }

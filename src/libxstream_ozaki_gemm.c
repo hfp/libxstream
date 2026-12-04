@@ -127,18 +127,18 @@ static void libxstream_ozaki_wgmma_program(const libxstream_ozaki_t* ctx, const 
  * splicing a throwaway kernel that carries the same marker, the same descriptor
  * geometry and the same amount of shared memory as the real one.
  *
- * Needed because none of it can be inferred: CL_DEVICE_LOCAL_MEM_SIZE reports
- * 48 KB on an H100 while the driver accepts and correctly runs the 128 KB this
- * path asks for, compute capability 9.0 covers parts where sm_90a assembles and
- * (Blackwell) parts where wgmma no longer exists, and the splice itself depends on
+ * Needed because none of it can be inferred: NVIDIA's OpenCL reports less local
+ * memory (CL_DEVICE_LOCAL_MEM_SIZE) than the driver accepts and correctly runs for
+ * this path, a compute capability of 9.0 or above covers parts where sm_90a
+ * assembles and parts where wgmma no longer exists, and the splice itself depends on
  * the shape of the PTX the front-end happens to emit. A build is the only oracle.
  *
- * It is build-only on purpose - program, splice, program, clCreateKernel, release
- * - so it needs nothing but the context that initialization already compiles in:
+ * It is build-only on purpose (program, splice, program, clCreateKernel, release),
+ * so it needs nothing but the context that initialization already compiles in:
  * no stream, no device memory, no launch. The alternative, letting the first real
  * GEMM find out, would have to undo a geometry decision that the work-group clamp
- * and the tile request have already consumed, and would leave the fallback at
- * RTN=16, where the mma.sync kernel measured 21.5 against 15.4 ms.
+ * and the tile request have already consumed, and would leave the mma.sync
+ * fallback at RTN=16, a tiling it runs slower at.
  */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_wgmma_probe(const libxstream_ozaki_t* ctx, int width, size_t lbytes)
 {

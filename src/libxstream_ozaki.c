@@ -1109,11 +1109,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   ctx->kern_scale_beta = NULL;
   ctx->crt_registry = NULL;
   ctx->kern_crt_scale_beta = NULL;
-  /**
-   * output tile sizes: fit SG * NTM * NTN <= max_wgs.
-   * tm must be multiple of 8*RTM, tn must be multiple of 16*RTN.
-   * Large GRF halves effective max work-group size.
-   */
+  /* output tile: SG * NTM * NTN must fit max_wgs, which 256-GRF halves */
   if (EXIT_SUCCESS == result) {
     const int bm_pre = 16, bn_pre = 16, bk_pre = 32;
     char build_params[2048];
@@ -1210,12 +1206,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       rtn = atoi(env);
       rtn_req = rtn; /* explicit request applies to both schemes */
     }
-    /**
-     * Choose defaults when not explicitly set:
-     *  256-GRF: RTM=4 RTN=2 (8 accumulators, measured sweet spot)
-     *  128-GRF: RTM=2 RTN=2 (4 accumulators)
-     *  Other vendors:  RTM=1 RTN=1 (conservative)
-     */
     env = getenv("LIBXSTREAM_OZAKI_KU");
     ku_req = (NULL != env && 0 < atoi(env)) ? atoi(env) : 0;
     {
@@ -1369,7 +1359,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * turns it on without anybody asking for it.
        */
       if (0 != unfuse_req && 1 < ozgroups && 0 != crt && 0 != verbosity) {
-        fprintf(stderr, "WARN OZAKI: kgroups=%d disables the unfused epilogue - expect ~2x\n", ozgroups);
+        fprintf(stderr, "WARN OZAKI: kgroups=%d disables the unfused epilogue (slower)\n", ozgroups);
       }
     }
     /**

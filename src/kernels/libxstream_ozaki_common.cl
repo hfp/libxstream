@@ -631,13 +631,7 @@
       OZAKI_PREFETCH_A_TILED(AS, K_PAD, M_HT, KOFF, MI); \
       OZAKI_PREFETCH_B_TILED(BS, N_PAD, K_PAD, KOFF, NJ); \
     } while (0)
-/**
- * NVIDIA MMA path (NV_MMA: warp-cooperative m16n8k32, SM>=8.0, SG=32).
- * Tile: 16 rows x 8 cols, K=32. Accumulator: 4 int32 per thread (fragment).
- * A layout in global: row-major [M_pad x K_pad] - same as dp4a/Intel path.
- * B layout in global: K-major  [K_pad x N_pad] - same as dp4a/Intel path.
- * Shared memory staging + ldmatrix for fragment generation.
- */
+/* NV_MMA (m16n8k32, SG=32): fragments load straight from global memory, a thread accumulating four int32 */
 #elif defined(NV_MMA) && (NV_MMA)
 
 # define OZAKI_PREFETCH_A(AS, K_PAD, M_HT, KOFF, MI)
@@ -1004,16 +998,8 @@
     } while (0)
 # endif
 
-/**
- * Load one A row (8 packed uints covering K=32) into ADST.
- * A is K-contiguous and K_PAD is a multiple of BK (32), so the 32 bytes are
- * contiguous and 16B-aligned: fetch them as 2 uint4 instead of 8 scalar
- * loads. Cuts A load messages per row from 8 to 2.
- */
-# if defined(NV) && (2 <= NV)
-/* Force real 128-bit loads: assigning a uint4 into a scalar array lets the
- * compiler scalarize it back into 4 separate loads (verified in PTX).
- * The state space follows CONSTANT via OZAKI_PTX_LD_V4. */
+/* A row's 32 bytes are 16-byte aligned (K-contiguous, K_PAD a multiple of BK): two 128-bit loads in PTX, since a
+ * uint4 assigned into a scalar array is scalarized back into four loads. */
 # define NV_LOAD_AROW(AS, K_PAD, ROW, KOFF, ADST) \
     do { \
       CONSTANT const uint* arp_ = (CONSTANT const uint*)((CONSTANT const OZAKI_BYTE_T*)(AS) \
@@ -1023,16 +1009,6 @@
       __asm__(OZAKI_PTX_LD_V4 " {%0,%1,%2,%3}, [%4];" \
         : "=r"((ADST)[4]), "=r"((ADST)[5]), "=r"((ADST)[6]), "=r"((ADST)[7]) : "l"(arp_ + 4)); \
     } while (0)
-# else
-# define NV_LOAD_AROW(AS, K_PAD, ROW, KOFF, ADST) \
-    do { \
-      CONSTANT const uint* arp_ = (CONSTANT const uint*)((CONSTANT const OZAKI_BYTE_T*)(AS) \
-        + (long)(ROW) * (K_PAD) + (KOFF)); \
-      const uint4 alo_ = vload4(0, arp_), ahi_ = vload4(1, arp_); \
-      (ADST)[0] = alo_.s0; (ADST)[1] = alo_.s1; (ADST)[2] = alo_.s2; (ADST)[3] = alo_.s3; \
-      (ADST)[4] = ahi_.s0; (ADST)[5] = ahi_.s1; (ADST)[6] = ahi_.s2; (ADST)[7] = ahi_.s3; \
-    } while (0)
-# endif
 
 /**
  * Tiled dp4a with register reuse: pre-load all RTM A-strips and RTN B-columns

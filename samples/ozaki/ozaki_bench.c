@@ -8,13 +8,7 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 
-/*
- * Ozaki Scheme 1 OpenCL benchmark driver.
- *
- * Demonstrates high-precision GEMM emulation via mantissa slicing on GPU
- * matrix engines. The preprocessing (decompose FP64/FP32 into int8 slices)
- * and the dot-product accumulation are performed entirely on the device.
- */
+/* Ozaki GEMM driver for both schemes (int8 slices or residues), preprocessing and accumulation on the device */
 #include <libxstream/libxstream_ozaki.h>
 #include <libxstream/libxstream_opencl.h>
 #include <libxs/libxs_timer.h>

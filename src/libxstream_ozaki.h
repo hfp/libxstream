@@ -47,10 +47,6 @@
 # define LIBXSTREAM_OZAKI_NSLOTS 2
 #endif
 
-/**
- * Device memory allocation macros (shared by libxstream_ozaki.c and libxstream_ozaki_gemm.c).
- * Uses libxstream's internal device pool when available.
- */
 #define LIBXSTREAM_OZAKI_DEV_ALLOC(PTR, SIZE) \
     ((NULL != libxstream_opencl_config.pool_dev) \
       ? (NULL != (*(PTR) = libxs_malloc(libxstream_opencl_config.pool_dev, SIZE, LIBXS_MALLOC_NATIVE)) \
@@ -76,19 +72,9 @@
 #define LIBXSTREAM_OZAKI_XMX_N(CTX) ((0 != (CTX)->nv_mma) ? 8 : ((0 != (CTX)->amd_mfma) ? 32 : 16))
 
 
-/* Ozaki flags */
 typedef enum libxstream_ozaki_flags_t { LIBXSTREAM_OZAKI_TRIANGULAR = 1, LIBXSTREAM_OZAKI_SYMMETRIZE = 2 } libxstream_ozaki_flags_t;
 
-/**
- * Host-side preprocessing callback for A or B (GEMM single-shot model).
- * When non-NULL in the context, libxstream_ozaki_enqueue calls these instead of
- * the GPU preprocess kernels and skips the full-matrix H2D.
- *
- * matrix   : host pointer to source matrix (A or B)
- * ld       : leading dimension
- * Per-side preprocessing cache: check fields + cached device buffers.
- * dim is the outer dimension (M for A, N for B).
- */
+/* Per-side preprocessing cache; dim is the outer dimension (M for A, N for B). */
 typedef struct libxstream_ozaki_cache_side_t {
   const void* ptr;
   int dim, K, ld, trans;

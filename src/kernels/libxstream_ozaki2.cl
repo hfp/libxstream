@@ -951,7 +951,7 @@
 /**
  * The MMA group wait, hoisted out of the chunk loop: the issues of one round are
  * committed back to back and awaited once, so the MMA pipeline stays fed instead of
- * draining per instruction. Spliced like the issue marker (see ozaki_wgmma_splice).
+ * draining per instruction. Spliced like the issue marker (see libxstream_ozaki_wgmma_splice).
  *
  * Two levels of stringification, so the count reaches the marker as a number
  * and not as its own name.
@@ -994,7 +994,7 @@
  *
  * The layout the instruction expects is mma.sync's m16n8k32 A fragment repeated
  * per warp - a0=(r,k), a1=(r+8,k), a2=(r,k+16), a3=(r+8,k+16) with r = MI + lane/4
- * and k = 4*(lane%4) - derived empirically, not assumed (wgmma-opencl-rs.c). The
+ * and k = 4*(lane%4) - derived empirically, not assumed. The
  * check that matters is not that it computes a correct product but that it agrees
  * with OZAKI_FRAG_ROW/COL: exchanging a0 with a1 also multiplies correctly and
  * merely relabels the rows, which would silently transpose halves of the tile past
@@ -1280,7 +1280,7 @@
  * writes and reads. The work-group barrier per round stays: it is what orders the refill of
  * a buffer after every warp group's MMAs that read it, exactly as for cp.async. The parity
  * of each buffer's phase is a bit in wg_ph, kept across moduli like the mbarriers.
- * The bulk copy and its byte count need PTX 8.0, hence markers (see ozaki_wgmma_splice).
+ * The bulk copy and its byte count need PTX 8.0, hence markers (see libxstream_ozaki_wgmma_splice).
  */
 #   if defined(OZAKI_WGMMA_BPROBE)
 #     error OZAKI_WGMMA_BULK has no operand-traffic probe.
@@ -1454,7 +1454,7 @@
  *
  * tcgen05 is not expressible in OpenCL C, and the device compiler would refuse it on the
  * plain target: every such instruction is a marker ("// SPLICE ") that the host turns into
- * the instruction (see ozaki_wgmma_splice), its operands already named by the compiler.
+ * the instruction (see libxstream_ozaki_wgmma_splice), its operands already named by the compiler.
  * So is everything beyond the PTX version the plain sm_90 target is emitted at (7.8): the
  * bulk copy and its byte count. The spliced program targets sm_100a, hence PTX 8.6 or later.
  */
@@ -3235,7 +3235,7 @@ kernel void gemm_crt_fused(
  * a large one already has them and pays per work-group (+30% when split fully).
  *
  * Outputs outside, moduli inside, so only HIER_NGROUPS group values are live and
- * the reconstruction stays in registers. Primes past NMODULI in a partial group
+ * the reconstruction stays in registers. Moduli past NMODULI in a partial group
  * contribute zero, as the fused path's cleared group_res does, which keeps the two
  * bit-identical and keeps this from reading past the last plane.
  */
