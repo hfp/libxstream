@@ -155,10 +155,7 @@ typedef struct libxstream_ozaki_kernel_set_t {
   cl_kernel kern_fused;
 } libxstream_ozaki_kernel_set_t;
 
-/**
- * Ozaki-2 kernel specialization key: output tile plus bounds variant.
- * Scheme 2 has no cutoff, so its registry is keyed by tile only.
- */
+/* Ozaki-2 kernel key: output tile and bounds variant (Scheme 2 has no cutoff) */
 typedef struct libxstream_ozaki_crt_kernel_key_t {
   int bounds;
   int tm, tn;
@@ -190,10 +187,7 @@ typedef struct libxstream_ozaki_crt_kernel_set_t {
   cl_kernel kern_reduce;
 } libxstream_ozaki_crt_kernel_set_t;
 
-/**
- * State for an Ozaki OpenCL session.
- * All tuning parameters are set by libxstream_ozaki_init (0 = auto).
- */
+/* Ozaki session state; libxstream_ozaki_init sets every tuning parameter (0 = auto) */
 struct libxstream_ozaki_t {
   /* Ozaki-1: preprocessing + scale kernels (shared across specializations) */
   cl_kernel kern_preprocess_a;
@@ -238,10 +232,7 @@ struct libxstream_ozaki_t {
   /* Device compute units: saturation target for size-aware tile selection. */
   int nunits;
   int tile_sat; /* divisor for nwg_min: nunits / tile_sat work-groups */
-  /**
-   * Preferred work-group size ceiling for tile selection (0 = use max_wgs).
-   * Occupancy-driven and below the hardware bound; see libxstream_ozaki_tile_select.
-   */
+  /* work-group size ceiling of tile selection below the hardware bound (0 = max_wgs) */
   int wgs_max;
   int crt_wgs_big; /* the same ceiling for Scheme 2's promoted pair (0 = wgs_max) */
   size_t max_wgs; /* work-group size bound (halved under 256-GRF) */
@@ -283,17 +274,11 @@ struct libxstream_ozaki_t {
    * used - libxstream_ozaki_get_crt_kernel refuses the kernel instead.
    */
   int wgmma;
-  /**
-   * Tensor-core MMA of the fifth generation (Blackwell, LIBXSTREAM_OZAKI_TCGEN05): the warp-group
-   * geometry with accumulators in tensor memory, its instructions spliced likewise.
-   */
+  /* tcgen05 (Blackwell): warp-group geometry with accumulators in tensor memory, spliced too */
   int tcgen05;
   /* Warp-group MMA with B staged by bulk copies (LIBXSTREAM_OZAKI_WGMMA_BULK: 1, 2 also without the barrier per round). */
   int wgmma_bulk;
-  /**
-   * Deferred MMA wait in the K-loop: -1 selects it for the full tile only, where it pays; 0 and
-   * 1 force it off or on for every specialization.
-   */
+  /* deferred MMA wait: -1 for the full tile only, where it pays; 0 and 1 force it off or on */
   int wgmma_defer;
   /* B staging depth of the deferred-wait loop, 2 or 3 (LIBXSTREAM_OZAKI_WGMMA_STAGES). */
   int wgmma_stages;
@@ -584,11 +569,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_amd_probe(void);
 LIBXSTREAM_API_INTERN int libxstream_ozaki_npanel(const libxstream_ozaki_t* ctx, int M, int N, int tm, int tn);
 /**
  * libxstream_ozaki_enqueue enqueues the entire GEMM pipeline on stream and returns without
- * synchronizing - the caller must sync the stream before consuming the result.
- * Helper streams (ctx->stream_a/b) and events are kept persistent in the
- * context to avoid per-call creation overhead.  On the rare pool grow path
- * (larger problem size), the wrapped deallocator syncs all streams before
- * reallocating.
+ * synchronizing: the caller must sync the stream before consuming the result. Helper streams
+ * (ctx->stream_a/b) and events persist in the context, so no call creates them. On the pool's
+ * grow path, the wrapped deallocator syncs all streams before reallocating.
  */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K, double alpha,
   const void* a, int lda, const void* b, int ldb, double beta, void* c, int ldc, int dev);

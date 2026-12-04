@@ -646,10 +646,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_npanel(const libxstream_ozaki_t* ctx,
       width = LIBXS_UP(ctx->npanel, tn);
     }
     else {
-      /**
-       * Aim for LIBXSTREAM_OZAKI_NSLOTS panels so every slot is used once and the
-       * pipeline reaches steady state, but never below the saturation floor.
-       */
+      /* NSLOTS panels so every slot is used once, but never below the saturation floor */
       const int ntile_n = LIBXS_UPDIV(LIBXS_UPDIV(N, tn), LIBXSTREAM_OZAKI_NSLOTS);
       width = (ntile_n < ntile_min ? ntile_min : ntile_n) * tn;
     }
@@ -898,10 +895,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     use_sym = (NULL != env_sym) ? (0 != atoi(env_sym))
       : (use_bf16 || (2 <= amd && 3 >= amd && 0 != gpu) || maxk > libxstream_ozaki_crt_window(use_bf16, 0 /*unsigned*/));
   }
-  /**
-   * Compute nslices (Scheme 1) and nmoduli (Scheme 2) independently.
-   * Both are needed for adaptive scheme selection.
-   */
+  /* nslices (Scheme 1) and nmoduli (Scheme 2) both, since adaptive selection weighs the two */
   {
     /* Significand width, the implicit bit included. */
     const int sig = use_double ? 53 : 24;
@@ -1187,8 +1181,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         rtm = (0 != biggrf && 1 == ctx->sb && 0 == (ozflags & LIBXSTREAM_OZAKI_SYMMETRIZE)) ? 4 : 2;
       }
       /**
-       * WMMA: 4x2 issues fewer instructions and reads fewer bytes than 2x2 in the same VGPRs;
-       * 4x4 spills, hence not promoted. Scheme 2 sets its own pair (crt_rtm below).
+       * WMMA: 4x2 reads less than 2x2 in the same VGPRs, 4x4 spills (Scheme 2: crt_rtm below)
        */
       else if (0 != ctx->amd_wmma && 0 != gpu) {
         rtm = 4;
@@ -1196,10 +1189,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       else if ((0 != ctx->nv_mma || 0 != ctx->amd_mfma) && 0 != gpu) {
         rtm = 2;
       }
-      else rtm = 1; /**
-                     * NV dp4a: RTM>1 replicates the A-load, which costs more than the reuse
-                     * gains
-                     */
+      else rtm = 1; /* NV dp4a: RTM>1 replicates the A-load, costing more than it reuses */
     }
     if (0 == rtn) {
       if (0 != devinfo->intel && 0 != gpu) {
@@ -1295,14 +1285,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     ctx->u8 = (0 == ctx->use_sym) ? 1 : 0;
     /**
      * Warp-group MMA: the default on Hopper (NV>=4), off elsewhere, and
-     * LIBXSTREAM_OZAKI_WGMMA=0 opts out. A warp group computes m64 x LIBXSTREAM_OZAKI_WGMMA_N, which
-     * fixes the geometry rather than preferring it: SG=32, RTM=1, RTN=N/8, and
-     * KU>=2 so a staging round covers at least 64 bytes of K. LIBXSTREAM_OZAKI_WGMMA_M picks
-     * how many warp groups a work-group runs. Decided here because the
-     * work-group-size clamp below, the K-padding and the tile request all have to
-     * see it, and it overrides an explicit OZAKI_TM/OZAKI_TN for the same reason --
-     * which is also why the reachability probe has to run here and not on first
-     * use: by the time a kernel is built, the geometry is no longer negotiable.
+     * LIBXSTREAM_OZAKI_WGMMA=0 opts out. A warp group computes m64 x LIBXSTREAM_OZAKI_WGMMA_N,
+     * which fixes the geometry rather than preferring it: SG=32, RTM=1, RTN=N/8, and KU>=2 so a
+     * staging round covers at least 64 bytes of K. LIBXSTREAM_OZAKI_WGMMA_M picks how many warp
+     * groups a work-group runs. Decided here because the work-group-size clamp below, the
+     * K-padding and the tile request all have to see it, and it overrides an explicit
+     * OZAKI_TM/OZAKI_TN for the same reason; that is also why the reachability probe has to run
+     * here and not on first use: by the time a kernel is built, the geometry is no longer
+     * negotiable.
      */
     { const char *const env_wgmma = getenv("LIBXSTREAM_OZAKI_WGMMA");
       /**
@@ -1392,10 +1382,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     ctx->tn_req = (0 < tn) ? tn : 0;
     if (0 >= tm) tm = 256;
     if (0 >= tn) tn = 256;
-    /**
-     * Clamp tiling factors so at least one sub-tile remains per dimension.
-     * XMX_M=8, XMX_N=16 for dp4a/DPAS/scalar; XMX_M=16, XMX_N=8 for NV_MMA.
-     */
+    /* at least one sub-tile per dimension, in units of LIBXSTREAM_OZAKI_XMX_M/N */
     { const int xmx_m = LIBXSTREAM_OZAKI_XMX_M(ctx);
       const int xmx_n = LIBXSTREAM_OZAKI_XMX_N(ctx);
       while (rtm > 1 && tm / (xmx_m * rtm) < 1) rtm >>= 1;
@@ -1420,8 +1407,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         /* Rows go first: BN is what the accumulators pay for and what B's reuse buys. */
         while (LIBXSTREAM_OZAKI_WGMMA_ACCMAX < tm * tn && tm > xmx_m) tm >>= 1;
         /**
-         * The depth rule reads tm against this: a ceiling refusal must not look like a narrowed
-         * call, which halves the staging depth (KU/2).
+         * the depth rule reads tm: a ceiling refusal must not look narrowed, halving the depth
          */
         ctx->tm_req = tm;
       }
@@ -1473,10 +1459,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         else rtm >>= 1;
         nreg = 64 * rtm + 8 * rtn + 8 * ctx->pb * rtm * rtn;
       }
-      /**
-       * The deeper K-unroll only pays when RTN>1 amortizes it over two B columns. RTN may have
-       * just been reduced above, so re-derive KU here unless it was requested.
-       */
+      /* a deeper K-unroll pays only at RTN>1, which may be reduced above: re-derive KU */
       if (0 == ku_req && 2 > rtn && 2 < ctx->ku) ctx->ku = 2;
       if (0 > verbosity || 2 < verbosity) {
         fprintf(stderr, "INFO OZAKI: dp4a register estimate %d (RTM=%d RTN=%d PB=%d KU=%d)\n",
@@ -1919,8 +1902,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         fprintf(stderr, "INFO OZAKI: %s\n", build_params);
       }
       /**
-       * Base flags for the tile-specialized CRT registry: BM/BN, RTM/RTN and
-       * OZAKI_BOUNDS are appended per specialization by libxstream_ozaki_get_crt_kernel.
+       * base flags: BM/BN, RTM/RTN and OZAKI_BOUNDS follow per libxstream_ozaki_get_crt_kernel
        */
       memcpy(ctx->crt_flags, build_params, sizeof(ctx->crt_flags));
       LIBXS_SNPRINTF(ctx->crt_options, sizeof(ctx->crt_options), "%s", crt_build_options);
@@ -2080,7 +2062,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     else if (0 != verbosity) {
       fprintf(stderr, "ERROR OZAKI: kernel build failed\n");
     }
-  } /* end if (EXIT_SUCCESS == result) for kernel initialization */
+  }
 
   /**
    * LIBXSTREAM_OZAKI_CACHE: preprocessing cache bitmask (1=A, 2=B, -1 or 3=both).
@@ -2184,10 +2166,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     fprintf(stderr, "\n");
   }
 
-  /**
-   * Persistent helper streams and events; no profiling flag, since LIBXSTREAM_PROFILE enables
-   * queue timestamps by itself
-   */
+  /* helper streams and events, untimed: LIBXSTREAM_PROFILE enables queue timestamps itself */
   {
     if (EXIT_SUCCESS == result) {
       result = libxstream_stream_create(&ctx->stream_a, "ozaki_a", LIBXSTREAM_STREAM_DEFAULT);
@@ -2274,8 +2253,7 @@ LIBXSTREAM_API_INTERN void libxstream_ozaki_destroy(libxstream_ozaki_t* ctx)
     libxstream_ozaki_release_kernel(&ctx->kern_zgemm_block_finalize);
 
     /**
-     * Quiesce cache: NULL pointers under lock (prevents new hits),
-     * then wait for in-flight gemm threads to finish using cached buffers.
+     * quiesce the cache: NULL pointers under lock stop new hits, then wait for in-flight users
      */
     {
       void *sa_sl, *sa_ex, *sb_sl, *sb_ex;

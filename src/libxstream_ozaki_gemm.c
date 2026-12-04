@@ -460,8 +460,7 @@ static int libxstream_ozaki_wgmma_depth(const libxstream_ozaki_t* ctx, int tm, i
       wku_r >>= 1;
     }
   }
-  else { /* The ring is static local memory; the kernel refuses more than the probe validates. */
-    /* Two resident work-groups share what the probe validated for one. */
+  else { /* static local memory up to what the probe validated, shared by resident work-groups */
     const size_t ring_max = (0 != libxstream_ozaki_wgmma_resident(ctx, tm, tn)) ? (LIBXSTREAM_OZAKI_WGMMA_RING_MAX / 2) : LIBXSTREAM_OZAKI_WGMMA_RING_MAX;
     wku_r = (0 != ku_pin) ? ku_pin : result;
     while (2 < wku_r && ring_max < (size_t)stg * tn * wku_r * ctx->bk_pre) wku_r >>= 1;
@@ -704,10 +703,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     const int nblk_gn = LIBXS_UPDIV(N, tn);
     const int ntm = tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rt.m), ntn = tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rt.n);
     const int cutoff = ctx->cutoff_base - ctx->oztrim;
-    /**
-     * K-group: size buffers for min(K, maxk), not full K.
-     * maxk=0 means no grouping (full K in one pass).
-     */
+    /* K-groups size the buffers for min(K, maxk); maxk=0 means one pass over all of K */
     const int k_grp_size = (0 < ctx->maxk ? ctx->maxk : K);
     const int k_grp_max = K < k_grp_size ? K : k_grp_size;
     int k_grp_pad = LIBXS_UP(k_grp_max, bk_pre);
@@ -761,9 +757,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     }
 
     /**
-     * Allocate device memory (skip cached sides and host-preprocessed sides).
-     * When dev != 0, a/b/c are already device pointers (e.g. from libxstream_ozaki_enqueue_complex).
-     * A cacheable side bypasses the arena (claimed=0): see the CRT path below.
+     * cached sides need no allocation, and dev != 0 means device operands already; a cacheable
+     * side bypasses the arena (claimed=0), see the CRT path below
      */
     if (0 != dev) {
       LIBXS_UNION_ASSIGN(void*, d_ag, const void*, a);
@@ -903,14 +898,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
             else result = EXIT_FAILURE;
           }
         }
-      } /* end adaptive cutoff scope */
+      }
       first_pair = 0; /* subsequent groups accumulate */
-    } /* end K-group loop */
+    }
 
-    /**
-     * Save preprocessed buffers to cache (only for single-group case).
-     * Skip when dev != 0: device pointers are not valid cache keys.
-     */
+    /* cache a single K-group only, and never device operands (no valid cache key) */
     if (0 == dev && n_kgroups <= 1) {
       const int prev_owned = (0 != cache_hit_a || 0 != cache_hit_b);
       libxstream_ozaki_cache_update(ctx, result, a, b, M, N, K, lda, ldb, ta, tb, as_size, bs_size, expa_size, expb_size, d_as, d_bs, d_expa_g,
@@ -978,18 +970,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     const libxstream_ozaki_tile_t tile = libxstream_ozaki_tile_select(ctx, M, n_panel, LIBXS_MIN(K, k_grp_size), rt0.m, rt0.n, 1 /*Scheme 2*/);
     const int tm = tile.m, tn = tile.n;
     /**
-     * wgmma covers the whole tile width in one instruction, so RTN is the width in
-     * sub-tiles: a tile the saturation floor narrowed narrows the tiling with it.
+     * wgmma's RTN is the tile width in sub-tiles: a tile the floor narrowed narrows the tiling
      */
     const int rtn_g = (0 != ctx->wgmma) ? (tn / LIBXSTREAM_OZAKI_XMX_N(ctx)) : rt0.n;
     int m_pad = LIBXS_UP(M, bm_pre);
     int n_pad;
     const int nblk_gm = LIBXS_UPDIV(M, tm);
     const int ntm = tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rt0.m), ntn = tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rtn_g);
-    /**
-     * K-group: size buffers for min(K, maxk), not full K.
-     * maxk=0 means no grouping (full K in one pass).
-     */
+    /* K-groups size the buffers for min(K, maxk); maxk=0 means one pass over all of K */
     const int k_grp_max = K < k_grp_size ? K : k_grp_size;
     /* K padded to the depth the specialization stages, since its K-loop has no tail. */
     const int ku_bk = ((0 != ctx->wgmma) ? libxstream_ozaki_wgmma_depth(ctx, tm, tn, NULL, NULL) : ctx->ku) * bk_pre;
@@ -1091,10 +1079,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       if (0 != need) claimed = libxstream_ozaki_scratch_claim(ctx, need);
     }
 
-    /**
-     * Allocate device memory (skip cached sides and host-preprocessed sides).
-     * When dev != 0, a/b/c are already device pointers (e.g. from libxstream_ozaki_enqueue_complex).
-     */
+    /* cached sides need no allocation, and dev != 0 means device operands already */
     if (0 != dev) {
       LIBXS_UNION_ASSIGN(void*, d_ag, const void*, a);
       LIBXS_UNION_ASSIGN(void*, d_bg, const void*, b);
@@ -1301,14 +1286,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
             result = libxstream_mem_copy_d2h((char*)d_cg + cp_off, (char*)c + cp_off, (size_t)ldc * N_len * elem_size, stream_a);
           }
         }
-      } /* end panel loop */
+      }
       first_tile = 0; /* subsequent groups accumulate */
-    } /* end K-group loop */
+    }
 
-    /**
-     * Save preprocessed buffers to cache (only for single-group case).
-     * Skip when dev != 0: device pointers are not valid cache keys.
-     */
+    /* cache a single K-group only, and never device operands (no valid cache key) */
     if (0 == dev && n_kgroups <= 1) {
       const int prev_owned = (0 != cache_hit_a || 0 != cache_hit_b);
       libxstream_ozaki_cache_update(ctx, result, a, b, M, N, K, lda, ldb, ta, tb, as_size, bs_size, expa_size, expb_size, d_as, d_bs, d_expa_g,
@@ -1381,10 +1363,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     }
   }
 
-  /**
-   * C was just written: if its address is later passed as A or B, the cache would return the
-   * operand from before the write.
-   */
+  /* C was written: passed later as A or B, the cache would return its old operand */
   if (0 != ctx->cache.flags) {
     libxstream_ozaki_invalidate(ctx, c, c);
   }
@@ -1707,11 +1686,10 @@ static int libxstream_ozaki_launch_fused(libxstream_ozaki_t* ctx, libxstream_str
     }
   }
   /**
-   * Report the GEMM this launch realizes in the caller's precision, i.e. without
-   * the npairs (or nmoduli) INT8 products the decomposition needs to reach it.
-   * Multiplying by that factor would state INT8 operation throughput instead --
-   * a hardware-utilization figure that reads as impossible next to an FP peak,
-   * and not the rate a caller of DGEMM is asking about.
+   * Report the GEMM this launch realizes in the caller's precision, i.e. without the npairs (or
+   * nmoduli) INT8 products the decomposition needs to reach it. Multiplying by that factor
+   * would state INT8 operation throughput instead: a hardware-utilization figure that reads as
+   * impossible next to an FP peak, and not the rate a caller of DGEMM is asking about.
    */
   CL_CHECK(result, libxstream_opencl_launch_work(stream, kern_g, 2, NULL, global_g, local_g, 0, NULL, NULL,
                      2 * (size_t)M * (size_t)N * (size_t)k_pad, 0 /*nbytes*/));

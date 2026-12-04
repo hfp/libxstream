@@ -356,10 +356,7 @@ int main(int argc, char* argv[])
 
   if (EXIT_SUCCESS == result) {
     int i;
-    /**
-     * save original C (still in c_ref) into c_oz; the Ozaki result will
-     * be recomputed below for comparison after BLAS timing is done
-     */
+    /* c_ref still holds the original C, which the recomputation after BLAS starts from */
     memcpy(c_oz, c_ref, (size_t)ldc * N * elem_size);
     t0 = libxs_timer_tick();
     for (i = 0; i < nrepeat; ++i) {
@@ -610,12 +607,11 @@ static void gemm_bound(int use_double, char transa, char transb, int M, int N, i
 
 
 /**
- * Time of one call out of nrepeat: the median of the per-call durations rather
- * than the mean of their sum, so that one interrupted call cannot move a figure
- * that is read as a rate, and so that the wall-clock line is the same kind of
- * statistic as the per-kernel medians of LIBXSTREAM_PROFILE.  Sorts times in
- * place - times[0] and times[nrepeat-1] are the extremes afterwards.  A NULL
- * times (allocation failed) leaves the mean of total as the only figure.
+ * Time of one call out of nrepeat: the median of the per-call durations rather than the mean of
+ * their sum, so that one interrupted call cannot move a figure that is read as a rate, and so
+ * that the wall-clock line is the same kind of statistic as the per-kernel medians of
+ * LIBXSTREAM_PROFILE. Sorts times in place, so times[0] and times[nrepeat-1] are the extremes
+ * afterwards. A NULL times (allocation failed) leaves the mean of total as the only figure.
  */
 static double ozaki_duration(double* times, int nrepeat, double total)
 {
@@ -674,10 +670,7 @@ static void cublas_putenv(int use_double, int nslices)
 }
 
 
-/**
- * Reports the emulation that was requested, not the one that was taken:
- * cuBLAS offers no way to query whether a particular call was emulated.
- */
+/* the requested emulation: cuBLAS cannot tell whether a particular call was emulated */
 static const char* cublas_mode(int use_double)
 {
   const char* const env = getenv(0 != use_double ? "CUBLAS_EMULATE_DOUBLE_PRECISION" : "CUBLAS_EMULATE_SINGLE_PRECISION");
