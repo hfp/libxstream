@@ -8,7 +8,7 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 
-/* Ozaki GEMM driver for both schemes (int8 slices or residues), preprocessing and accumulation on the device */
+/* Ozaki GEMM driver for both schemes; preprocessing and accumulation run on the device */
 #include <libxstream/libxstream_ozaki.h>
 #include <libxstream/libxstream_opencl.h>
 #include <libxs/libxs_timer.h>
@@ -40,7 +40,6 @@ LIBXS_EXTERN void DGEMM(const char* transa, const char* transb, const int* m, co
 LIBXS_EXTERN void SGEMM(const char* transa, const char* transb, const int* m, const int* n, const int* k, const float* alpha, const float* a,
   const int* lda, const float* b, const int* ldb, const float* beta, float* c, const int* ldc);
 
-/* Function prototypes */
 static void print_diff(FILE* ostream, const char* label, const libxs_matdiff_t* diff);
 static void gemm_bound(int use_double, char transa, char transb, int M, int N, int K, double alpha,
   void* a, int lda, void* b, int ldb, double beta, void* c_bnd, int ldc);
@@ -124,7 +123,6 @@ int main(int argc, char* argv[])
     result = EXIT_FAILURE;
   }
 
-  /* Initialize ACC (encompasses libxs initialization) */
   if (EXIT_SUCCESS == result) {
     result = libxstream_init();
     if (EXIT_SUCCESS == result) {
@@ -204,7 +202,6 @@ int main(int argc, char* argv[])
     elem_size = use_double ? sizeof(double) : sizeof(float);
   }
 
-  /* Allocate and fill matrices (column-major) */
   if (EXIT_SUCCESS == result) {
     const int a_rows = (0 == ta ? M : K), a_cols = (0 == ta ? K : M);
     const int b_rows = (0 == tb ? K : N), b_cols = (0 == tb ? N : K);
@@ -312,10 +309,9 @@ int main(int argc, char* argv[])
     }
   }
 
-  /* Run Ozaki OpenCL GEMM */
   if (EXIT_SUCCESS == result) {
     int i;
-    /* warmup (not timed) */
+    /* warmup, untimed: kernel builds and allocations would land in the first sample */
     result = libxstream_ozaki_gemm(ozaki, stream, use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32, transa, transb,
         M, N, K, palpha, a, lda, b, ldb, pbeta, c_oz, ldc, 0 /*host operands*/);
     libxstream_ozaki_sync(ozaki, stream);
@@ -358,7 +354,6 @@ int main(int argc, char* argv[])
     else fprintf(stderr, "Ozaki GEMM failed (%s)\n", libxstream_opencl_strerror(result));
   }
 
-  /* Reference BLAS GEMM */
   if (EXIT_SUCCESS == result) {
     int i;
     /**
@@ -452,7 +447,6 @@ int main(int argc, char* argv[])
     gemm_bound(use_double, transa, transb, M, N, K, alpha, a, lda, b, ldb, beta, c_bnd, ldc);
   }
 
-  /* Compare */
   if (EXIT_SUCCESS == result) {
     const libxs_data_t dtype = use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32;
     if (NULL != c_bnd) {
@@ -715,7 +709,7 @@ static int cublas_gemm(libxstream_stream_t* stream, int use_double, char transa,
   cublasHandle_t handle = NULL;
   libxs_timer_tick_t t0 = 0, t1 = 0;
   double* const times = (double*)malloc((size_t)nrepeat * sizeof(double));
-  /* per-call device phases, reported as medians like the call itself: means next to a median total broke their sum */
+  /* per-call device phases as medians, like the call: means would not sum to a median total */
   double* const phases = (double*)malloc((size_t)3 * nrepeat * sizeof(double));
   int nevents = 0, nphases = 0;
 # if (0 != OZAKI_CUBLAS_WORKSPACE)

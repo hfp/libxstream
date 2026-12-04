@@ -38,10 +38,6 @@
 #define LIBXSTREAM_OZAKI_CARRIER_PROBE_SECONDS 2E-3
 
 
-/**
- * Local helper functions (static) to manage kernel argument setup and launches.
- * These were kept local to avoid adding new translation units for the sample.
- */
 static void libxstream_ozaki_cache_check(libxstream_ozaki_t* ctx, const void* a, const void* b, int M, int N, int K, int lda, int ldb, int ta,
   int tb, size_t as_size, size_t bs_size, size_t expa_size, size_t expb_size, void** d_as, void** d_bs, void** d_expa_g,
   void** d_expb_g, int* cache_hit_a, int* cache_hit_b);
@@ -217,7 +213,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_wgmma_probe(const libxstream_ozaki_t*
 
 /**
  * Whether the 64-bit mul_hi of the level-2 reduction can be relied on (see
- * oz2g_mod_l2): a device compiler was found to fold a constant operand into a
+ * oz2g_mod_l2): a device compiler can fold a constant operand into a
  * wrong result, and nothing short of running it tells, since the build succeeds
  * and only the values are off.
  *
@@ -604,7 +600,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
 {
   const size_t elem_size = ctx->use_double ? sizeof(double) : sizeof(float);
 
-  /* Persistent helper streams and events from context */
   libxstream_stream_t* const stream_a = ctx->stream_a;
   libxstream_stream_t* const stream_b = ctx->stream_b;
   libxstream_event_t* const evt_prep_a = ctx->evt_prep_a;
@@ -800,11 +795,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0);
     }
 
-    /**
-     * H2D transfers: full source matrices (once).
-     * Skip when dev != 0: a/b/c are already on device.
-     * Skip C when beta == 0: kernel does not read C_old (BLAS spec).
-     */
+    /* C is uploaded only when beta != 0: the kernel does not read it otherwise */
     if (0 == dev) {
       if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
         result = libxstream_mem_copy_h2d(a, d_ag, (size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, stream_a);
@@ -832,7 +823,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     }
     first_pair = (0.0 == beta) ? 1 : 0;
 
-    /* K-group loop: preprocess + GEMM per group */
     for (kg = 0; kg < n_kgroups && EXIT_SUCCESS == result; ++kg) {
       const int kb_grp = kg * k_grp_size;
       const int K_len = ((K - kb_grp) < k_grp_size) ? (K - kb_grp) : k_grp_size;
@@ -854,7 +844,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
         if (EXIT_SUCCESS == result) result = libxstream_stream_wait_event(stream_b, evt_prep_a);
       }
 
-      /* Zero slice/exp/occupancy buffers */
       if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
         result = libxstream_mem_zero(d_expa_g, 0, expa_size, stream_a);
         if (EXIT_SUCCESS == result) result = libxstream_mem_zero(d_as, 0, as_size, stream_a);
@@ -869,18 +858,15 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       if (EXIT_SUCCESS == result) result = libxstream_event_record(evt_prep_a, stream_a);
       if (EXIT_SUCCESS == result) result = libxstream_event_record(evt_prep_b, stream_b);
 
-      /* Preprocess A for this K-group */
       if (0 == cache_hit_a && EXIT_SUCCESS == result) {
         result = libxstream_ozaki_enqueue_preprocess(ctx, stream_a, ctx->kern_preprocess_a, (char*)d_ag + a_off, d_as, d_expa_g, elem_size, M,
           K_len, lda, ta, k_pad, m_pad, bm_pre, bk_pre, d_occ_a, 0 /*kmajor*/);
       }
-      /* Preprocess B for this K-group */
       if (0 == cache_hit_b && EXIT_SUCCESS == result) {
         result = libxstream_ozaki_enqueue_preprocess(ctx, stream_b, ctx->kern_preprocess_b, (char*)d_bg + b_off, d_bs, d_expb_g, elem_size, N,
           K_len, ldb, tb, k_pad, n_pad, bn_pre, bk_pre, d_occ_b, 0 /*kmajor*/);
       }
 
-      /* Wait for preprocessing to complete */
       if (EXIT_SUCCESS == result) result = libxstream_event_record(evt_prep_a, stream_a);
       if (EXIT_SUCCESS == result) result = libxstream_event_record(evt_prep_b, stream_b);
       if (EXIT_SUCCESS == result) result = libxstream_stream_wait_event(stream, evt_prep_a);
@@ -907,7 +893,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
           else eff_cutoff = -1;
           ctx->cache.last_cutoff = eff_cutoff;
         }
-        /* Launch GEMM for this K-group */
         { const int bounds = (0 != M % tm || 0 != N % tn);
           { cl_kernel kern_g = libxstream_ozaki_get_fused_kernel(ctx, eff_cutoff, bounds, tm, tn, rt.m, rt.n);
             if (NULL != kern_g) {
@@ -932,21 +917,15 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
         d_expb_g, prev_owned, &cache_hit_a, &cache_hit_b);
     }
 
-    /**
-     * D2H result and cleanup.
-     * Skip when dev != 0: result is already in caller's device buffer.
-     */
     if (0 == dev) {
       if (EXIT_SUCCESS == result) result = libxstream_mem_copy_d2h(d_cg, c, c_nbytes, stream);
     }
 
     /**
-     * Sync ALL streams before freeing device buffers to ensure transfers completed.
-     * Device pool deallocator only syncs on grow path, not regular frees.
-     * - Main stream uses d_cg (for D2H)
-     * - stream_a uses d_ag (for preprocessing)
-     * - stream_b uses d_bg (for preprocessing)
-     * Without sync, freed buffers can be reallocated while DMA is still reading.
+     * Synchronize every stream that reads a buffer before it is released: the device pool's
+     * deallocator synchronizes only when it grows, so a released buffer could be handed out
+     * again while a transfer still reads it. The main stream reads d_cg (D2H), stream_a d_ag
+     * (preprocessing), stream_b d_bg (preprocessing).
      */
     if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
     if (EXIT_SUCCESS == result && NULL != stream_a && 0 == cache_hit_a) {
@@ -977,10 +956,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     }
   }
   /**
-   * CRT GEMM path (Scheme 2): full-split-then-single-fused-GEMM.
-   * Preprocesses entire K into dense per-modulus CRT residue matrices,
-   * then runs a single kernel per tile that loops over all moduli
-   * internally (full-K DPAS + Garner + Horner in one launch).
+   * CRT GEMM path (Scheme 2): preprocesses the entire K into dense per-modulus residue
+   * matrices, then runs one kernel per tile that loops over all moduli internally (full-K
+   * matrix-engine GEMM, Garner and Horner; the reconstruction in a second kernel under
+   * LIBXSTREAM_OZAKI_UNFUSE).
    */
   else if (NULL != ctx->crt_registry && 0 < K) {
     const libxstream_ozaki_crt_variant_t* const crt_var = libxstream_ozaki_crt_variant(ctx, ctx->nmoduli);
@@ -1021,7 +1000,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
      * K-split would instead re-read and re-write all of C per group), and panel
      * GEMMs are independent rather than chained through C accumulation.
      * Panelling is bypassed when it would not pay: n_panel == N gives one
-     * panel and the code below degenerates to the original single-shot flow.
+     * panel and the code below degenerates to the single-shot flow.
      * A is preprocessed once as a prologue; only B and C are panelled.
      *
      * Caching B is the one thing panelling cannot coexist with: a cached slice
@@ -1165,15 +1144,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     }
 
     /**
-     * H2D transfers: full source matrices (once).
-     * Skip when dev != 0: a/b/c are already on device.
-     * Skip C when beta == 0: kernel does not read C_old (BLAS spec).
-     *
-     * B is uploaded per panel inside the loop when its columns are contiguous
-     * (b_panel_h2d), so each upload overlaps the previous panel's GEMM instead
-     * of stalling panel 0 behind all of B. With transb a panel is a row block
-     * of a K-column matrix, i.e. strided, which one linear copy cannot express,
-     * so it is uploaded whole up front in that case.
+     * C is uploaded only when beta != 0, since the kernel does not read it otherwise. B is
+     * uploaded per panel inside the loop when its columns are contiguous (b_panel_h2d), so each
+     * upload overlaps the previous panel's GEMM instead of stalling panel 0 behind all of B.
+     * With transb a panel is a row block of a K-column matrix, i.e. strided, which one linear
+     * copy cannot express, so it is uploaded whole up front in that case.
      */
     if (0 == dev) {
       if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
@@ -1187,13 +1162,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       }
     }
 
-    /* Scale C when beta != 0 and beta != 1 (once, before K-group loop) */
     if (EXIT_SUCCESS == result && 1.0 != beta && 0.0 != beta) {
       result = libxstream_ozaki_enqueue_scale_beta(ctx, stream, ctx->kern_crt_scale_beta, d_cg, M, N, ldc, beta);
     }
     first_tile = (0.0 == beta) ? 1 : 0;
 
-    /* K-group loop: preprocess + CRT GEMM per group */
     for (kg = 0; kg < n_kgroups && EXIT_SUCCESS == result; ++kg) {
       const int kb_grp = kg * k_grp_size;
       const int K_len = ((K - kb_grp) < k_grp_size) ? (K - kb_grp) : k_grp_size;
@@ -1352,12 +1325,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     }
 
     /**
-     * Sync ALL streams before freeing device buffers to ensure transfers completed.
-     * Device pool deallocator only syncs on grow path, not regular frees.
-     * - Main stream uses d_cg (for D2H)
-     * - stream_a uses d_ag (for preprocessing) and the panelled C download
-     * - stream_b uses d_bg (for preprocessing)
-     * Without sync, freed buffers can be reallocated while DMA is still reading.
+     * Synchronize every stream that reads a buffer before it is released: the device pool's
+     * deallocator synchronizes only when it grows, so a released buffer could be handed out
+     * again while a transfer still reads it. The main stream reads d_cg (D2H), stream_a d_ag
+     * (preprocessing) and the panelled C download, stream_b d_bg (preprocessing).
      */
     if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
     if (EXIT_SUCCESS == result && NULL != stream_a && (0 == cache_hit_a || 1 < npanels)) {
@@ -1411,9 +1382,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
   }
 
   /**
-   * Invalidate cache entries whose pointer matches the output matrix C.
-   * C was just written; if C's address is later passed as A or B,
-   * stale preprocessed data from before the write would be used.
+   * C was just written: if its address is later passed as A or B, the cache would return the
+   * operand from before the write.
    */
   if (0 != ctx->cache.flags) {
     libxstream_ozaki_invalidate(ctx, c, c);
@@ -1453,7 +1423,7 @@ static int libxstream_ozaki_set_ptr_base(cl_kernel kern, cl_int* i, const void* 
   CL_CHECK(result, libxstream_opencl_set_kernel_ptr(kern, (*i)++, nc));
   if (0 == wide) {
     const cl_int base = (cl_int)offset;
-    /* Refused rather than truncated: a buffer carved deep into the arena read another's data. */
+    /* Refused rather than truncated: a truncated offset reads another buffer's data */
     if (EXIT_SUCCESS == result && (size_t)base != offset) {
       fprintf(stderr, "ERROR OZAKI: buffer offset %llu exceeds an int kernel index\n", (unsigned long long)offset);
       result = EXIT_FAILURE;
@@ -1469,11 +1439,10 @@ static int libxstream_ozaki_set_ptr_base(cl_kernel kern, cl_int* i, const void* 
 
 
 /**
- * kmajor selects the work-group shape: 0 maps the M/N extent to dim 0 (the
- * layout-following mapping every preprocessor started with), 1 puts K there so
- * a sub-group's lanes walk the contiguous axis of the slice buffer. Only
- * preprocess_a_crt_dense wants the latter, and the shape is declared per kernel
- * via reqd_work_group_size, so the two must agree.
+ * kmajor selects the work-group shape: 0 maps the M/N extent to dim 0 (the layout-following
+ * mapping), 1 puts K there so a sub-group's lanes walk the contiguous axis of the slice buffer.
+ * Only preprocess_a_crt_dense wants the latter, and the shape is declared per kernel via
+ * reqd_work_group_size, so the two must agree.
  */
 static int libxstream_ozaki_enqueue_preprocess(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern, void* d_src, void* d_slices,
   void* d_exp, size_t expsize, int M, int K, int ld, int trans, int k_pad, int pad, int bm_pre, int bk_pre, void* d_occ,

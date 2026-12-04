@@ -8,9 +8,10 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 /**
- * Complex GEMM on the device, by block embedding (4M) or, where libxstream_ozaki_crt3m_kpad allows it, by three
- * products on the residues (3M); intermediates stay on the device. The embedding gives the Re and Im contributions
- * of a complex row or column one Ozaki exponent base, which avoids the cancellation of 3M on floating-point values.
+ * Complex GEMM on the device, by block embedding (4M) or, where libxstream_ozaki_crt3m_kpad
+ * allows it, by three products on the residues (3M); intermediates stay on the device. The
+ * embedding gives the Re and Im contributions of a complex row or column one Ozaki exponent
+ * base, which avoids the cancellation of 3M on floating-point values.
  */
 
 #include "libxstream_ozaki.h"
@@ -72,7 +73,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_complex(libxstream_ozaki_t* c
     libxs_malloc_arg(libxstream_opencl_config.pool_dev, (libxstream_stream_t*)stream);
   }
 
-  /* Check if block-embedding kernels are available */
   if (NULL == ctx->kern_zgemm_block_construct_a || NULL == ctx->kern_zgemm_block_finalize ||
       NULL == ctx->kern_zgemm_block_construct_b_n || NULL == ctx->kern_zgemm_block_construct_b_t)
   {
@@ -84,12 +84,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_complex(libxstream_ozaki_t* c
     kh = libxstream_ozaki_crt3m_kpad(ctx, M, N, K);
   }
 
-  /* Buffer sizes */
   sz_a_complex = (size_t)lda * (size_t)a_cols * 2 * elem_size;
   sz_b_complex = (size_t)ldb * (size_t)b_cols * 2 * elem_size;
   sz_c_complex = (size_t)ldc * (size_t)N * 2 * elem_size;
 
-  /* Augmented real matrix sizes */
   m_hat = 2 * M;
   k_hat = 2 * K;
   lda_hat = 2 * a_rows;
@@ -113,10 +111,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_complex(libxstream_ozaki_t* c
   if (EXIT_SUCCESS == result && 0 == kh) result = libxstream_ozaki_zwork_get(ctx, 4, &d_b_hat, sz_b_hat, 0);
   if (EXIT_SUCCESS == result) result = libxstream_ozaki_zwork_get(ctx, 5, (void**)&d_c_hat, sz_c_hat, 1);
 
-  /**
-   * H2D: upload interleaved complex A, B.
-   * Skip C when beta == 0: finalize kernel will not read C_old.
-   */
+  /* C is uploaded only when beta != 0: finalize does not read it otherwise */
   if (EXIT_SUCCESS == result) {
     result = libxstream_mem_copy_h2d(a, d_ag, sz_a_complex, stream);
   }
@@ -132,7 +127,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_complex(libxstream_ozaki_t* c
     result = libxstream_ozaki_enqueue_crt3m(ctx, stream, transa, transb, M, N, K, kh, d_ag, lda, d_bg, ldb, d_c_hat);
   }
 
-  /* Phase 1: Construct A_hat from interleaved A */
   if (EXIT_SUCCESS == result && 0 == kh) {
     size_t global[2];
     cl_kernel kern = ctx->kern_zgemm_block_construct_a;
@@ -148,7 +142,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_complex(libxstream_ozaki_t* c
     CL_CHECK(result, libxstream_opencl_launch(stream, kern, 2, NULL, global, NULL, 0, NULL, NULL));
   }
 
-  /* Phase 1: Construct B_hat from interleaved B */
   if (EXIT_SUCCESS == result && 0 == kh) {
     size_t global[2];
     cl_kernel kern = tb ? ctx->kern_zgemm_block_construct_b_t : ctx->kern_zgemm_block_construct_b_n;
@@ -164,14 +157,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_complex(libxstream_ozaki_t* c
     CL_CHECK(result, libxstream_opencl_launch(stream, kern, 2, NULL, global, NULL, 0, NULL, NULL));
   }
 
-  /* Phase 2: Single real GEMM via Ozaki: C_hat = op(A_hat) * op(B_hat) */
   if (EXIT_SUCCESS == result && 0 == kh) {
     const double one = 1.0, zero = 0.0;
     result = libxstream_ozaki_enqueue(ctx, stream, transa, transb, m_hat, N, k_hat, one,
       d_a_hat, lda_hat, d_b_hat, ldb_hat, zero, d_c_hat, ldc_hat, 1);
   }
 
-  /* Phase 3: Finalize - extract Re/Im from C_hat, apply alpha/beta */
   if (EXIT_SUCCESS == result) {
     size_t global[2];
     cl_kernel kern = ctx->kern_zgemm_block_finalize;
@@ -201,7 +192,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_complex(libxstream_ozaki_t* c
     CL_CHECK(result, libxstream_opencl_launch(stream, kern, 2, NULL, global, NULL, 0, NULL, NULL));
   }
 
-  /* D2H: download result C */
   if (EXIT_SUCCESS == result) {
     result = libxstream_mem_copy_d2h(d_cg, c, sz_c_complex, stream);
   }

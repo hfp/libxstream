@@ -128,17 +128,13 @@ static void libxstream_ozaki_release_kernel(cl_kernel* kernel)
 
 
 /**
- * Bit budget of the CRT. A product of two aligned significands of b bits, summed
- * over K terms, occupies 2*b + ceil(log2(K)) + 1 bits, and the moduli must carry
- * all of them or the residues wrap. libxstream_ozaki_crt_bits inverts that for a given modulus
- * count and libxstream_ozaki_crt_moduli solves it for a given significand width; the two
- * together replace an independent truncation request, which could only ask for
- * fewer bits than the moduli already carry.
+ * Bit budget of the CRT. A product of two aligned significands of b bits, summed over K terms,
+ * occupies 2*b + ceil(log2(K)) + 1 bits, and the moduli must carry all of them or the residues
+ * wrap. libxstream_ozaki_crt_bits inverts that for a given modulus count and
+ * libxstream_ozaki_crt_moduli solves it for a given significand width.
  *
- * The accumulation headroom is OZAKI_CRT_LGK unless the caller declares a bound
- * (OZAKI_MAXK). The default covers K up to 32768 and is not a new assumption: it
- * is the one the untrimmed defaults already embodied, and reproduces both of them
- * exactly (fp64 -> 16 moduli, fp32 -> 9).
+ * The accumulation headroom is OZAKI_CRT_LGK unless the caller declares a bound (OZAKI_MAXK).
+ * The default covers K up to 32768, which gives 16 moduli for fp64 and 9 for fp32.
  */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_bits(int nmoduli, int lgk)
 {
@@ -169,19 +165,17 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_lgk(int maxk)
 
 
 /**
- * Largest K one pass accumulates exactly, which is the accumulator width divided by
- * the square of the widest residue. It is not the bit budget above and no modulus
- * count widens it: the budget says the reconstructed value does not wrap, this says
- * no single accumulator overflows on the way there. The two agreed numerically at
- * the unsigned default (both 32768), which is why one constant used to stand for
- * both and raising OZAKI_MAXK grew the modulus count while leaving the accumulator
- * to wrap.
+ * Largest K one pass accumulates exactly, which is the accumulator width divided by the square
+ * of the widest residue. It is not the bit budget above and no modulus count widens it: the
+ * budget says the reconstructed value does not wrap, this says no single accumulator overflows
+ * on the way there. The two agree numerically at the unsigned default (both 32768), which makes
+ * them easy to conflate, but raising OZAKI_MAXK grows the modulus count and leaves this window
+ * as it is.
  *
- * Symmetric residues quadruple every entry, |r| <= m/2 against r < m, and that is
- * the whole of their advantage here. The unsigned bounds round down to a power of
- * two (2^31/255^2 = 33025 and 2^24/255^2 = 258); the symmetric ones are exact
- * because the only modulus whose fold reaches 128 is 256, and a residue mod 2^8
- * survives wraparound of an integer accumulator.
+ * Symmetric residues quadruple every entry, |r| <= m/2 against r < m, and that is the whole of
+ * their advantage here. The unsigned bounds round down to a power of two (2^31/255^2 = 33025
+ * and 2^24/255^2 = 258); the symmetric ones are exact because the only modulus whose fold
+ * reaches 128 is 256, and a residue mod 2^8 survives wraparound of an integer accumulator.
  */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym)
 {
@@ -371,11 +365,9 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
   off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off,
     " -DNMODULI=%d -DBIAS_PLUS_MANT=%d -DMANT_TRUNC=%d", nmoduli, bias_plus_mant - trunc, trunc));
   /**
-   * Residue representation, and the only choice left here now that one moduli table
-   * serves both: unsigned residues, or symmetric ones keeping |r| <= m/2, which
-   * quarters the product magnitude and so quadruples the exact accumulation window.
-   * The symmetric form needs the signed datapath, so it leaves OZAKI_U8 off and reuses
-   * the signed accumulator reduction already there.
+   * Residue representation: unsigned, or symmetric (|r| <= m/2), which quarters the product
+   * magnitude and so quadruples the exact accumulation window. The symmetric form needs the
+   * signed datapath, so it leaves OZAKI_U8 off and reuses the signed accumulator reduction.
    */
   if (0 != use_sym) {
     off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, " -DOZAKI_SYMRES=1"));
@@ -395,7 +387,7 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
     while (20 > pi && pow2 != modtab[pi]) ++pi;
     off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, " -DPOW2_PIDX=%d", pi));
   }
-  if (0 != fraccrt) { /* mode 1 spans all moduli with 14 limbs, mode 2 one group with 11 */
+  if (0 != fraccrt) { /* mode 1 spans all moduli, mode 2 one group at a time */
     off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, " -DOZAKI_FRACCRT=%d", fraccrt));
     { const int hier_gs = (1 == fraccrt) ? 0 : libxstream_ozaki_hier_gs(nmoduli);
       /* Mode 1 keeps its documented count: the bound is out of its reach either way. */
@@ -511,12 +503,11 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const
     if (tile.m < gm) tile.m = gm;
     if (tile.n < gn) tile.n = gn;
     /**
-     * A request still has to be launchable, and the bound is per scheme: the same
-     * tile is divided by whatever register tiling the caller dispatches, so 128x256
-     * is 256 work-items under wgmma (RTM=1, RTN=BN/8) and 8192 under Scheme 1's
-     * 2x2. Only the auto branch below used to check this, which made a tile sized
-     * for one scheme reach the other as CL_INVALID_WORK_GROUP_SIZE at launch, and
-     * the failed launch leaves C untouched rather than reporting a wrong tile.
+     * A request still has to be launchable, and the bound is per scheme: the same tile is
+     * divided by whatever register tiling the caller dispatches, so 128x256 is 256 work-items
+     * under wgmma (RTM=1, RTN=BN/8) and 8192 under Scheme 1's 2x2. A tile sized for one scheme
+     * would otherwise reach the other as CL_INVALID_WORK_GROUP_SIZE at launch, and the failed
+     * launch leaves C untouched rather than reporting a wrong tile.
      */
     while (((size_t)ctx->sg * ((size_t)(tile.m / gm) * (tile.n / gn))) > ctx->max_wgs
       && (tile.m > gm || tile.n > gn))
@@ -808,15 +799,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   memset(ctx, 0, sizeof(*ctx));
 
   /**
-   * Scheme request: 1 or 2 force that scheme, anything else asks for adaptive.
-   * The default for a caller that expresses no preference lives HERE and nowhere
-   * else, because a driver-side default is not a default but silent policy: two
-   * drivers over the same library disagreed on it (one passed 1, the other 2)
-   * while a third opinion sat in this function, so the same shape on the same
-   * device ran a different scheme depending on which binary asked. A driver may
-   * still force a scheme; what it may not do is decide what "unspecified" means.
-   * The per-call choice under adaptive is libxstream_ozaki_enqueue's, which is where the
-   * device-side knowledge is; the CPU-side equivalent belongs to the caller.
+   * Scheme request: 1 or 2 force that scheme, anything else asks for adaptive. The default for
+   * an unspecified request is resolved here only: a driver-side default is silent policy, and
+   * the same shape on the same device would run a different scheme depending on which binary
+   * asked. A driver may still force a scheme, but not decide what "unspecified" means. The
+   * per-call choice under adaptive is libxstream_ozaki_enqueue's, where the device-side
+   * knowledge is; the CPU-side equivalent belongs to the caller.
    */
   if (0 >= kind || 3 < kind) kind = 3;
   crt = (1 != kind); /* CRT participates: forced (2) or possible (3) */
@@ -854,13 +842,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     if (0 == has_fp64) {
       if (0 != use_double) {
         /**
-         * Refused rather than downgraded: the host would pass double arrays to
-         * kernels compiled for float. Recorded in the context as well, so its
-         * state says what the device can do and not what was asked for - the
-         * caller reads it and refuses the handle for exactly this, which is a
-         * more accurate report than the generic setup failure this used to
-         * raise - and it raised it while continuing to run the rest of this
-         * function, which is not what a failed result is supposed to mean.
+         * Refused rather than downgraded: the host would pass double arrays to kernels compiled
+         * for float. Recorded in the context as well, so its state says what the device can do
+         * and not what was asked for; the caller reads it and refuses the handle for exactly
+         * this.
          */
         fprintf(stderr, "ERROR OZAKI: FP64 requested but device does not support cl_khr_fp64\n");
         use_double = 0;
@@ -980,7 +965,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   ctx->ndecomp = ndecomp;
   ctx->verbosity = verbosity;
 
-  /* Environment-driven tuning */
   env = getenv("LIBXSTREAM_OZAKI_WG");
   wg = (NULL != env ? atoi(env) : 0);
   env = getenv("LIBXSTREAM_OZAKI_SG");
@@ -1030,7 +1014,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   }
   ctx->sg = sg;
 
-  /* GEMM-mode kernels (tiled K-loop path) */
   ctx->kern_preprocess_a = NULL;
   ctx->kern_preprocess_b = NULL;
   ctx->kernel_registry = NULL;
@@ -1116,7 +1099,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     LIBXS_SNPRINTF(build_options, sizeof(build_options), "-cl-fast-relaxed-math -cl-denorms-are-zero%s",
       (0 != biggrf && 0 != devinfo->intel && 0 == devinfo->biggrf) ? " -cl-intel-256-GRF-per-thread" : "");
     max_wgs = (0 != biggrf) ? devinfo->wgsize[0] / 2 : devinfo->wgsize[0];
-    /* Read optional user overrides for register tiling factors. */
     env = getenv("LIBXSTREAM_OZAKI_RTM");
     if (NULL != env && 0 < atoi(env)) {
       rtm = atoi(env);
@@ -1427,20 +1409,20 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        */
       if (0 != wgmma) {
         /**
-         * The warp-group path has its own geometry and must be sized on it: it
-         * dispatches RTM=1 and RTN=BN/8, so NTN is 1 by construction and the
-         * work-group is SG * BM/XMX_M sub-groups, never a function of BN. Sized from
-         * the base pair instead, a 256x256 request estimates SG*8*16 = 4096 against a
-         * 1024 bound and BM is clamped back to 128 - so the 256-row tile was never
-         * compiled for any BN >= 128, and the request then cost twice over, because
-         * libxstream_ozaki_wgmma_depth reads tm < tm_req and halves the staging depth. The
-         * default (BM=128) is unaffected either way; only the wider request was lost.
+         * The warp-group path has its own geometry and must be sized on it: it dispatches RTM=1
+         * and RTN=BN/8, so NTN is 1 by construction and the work-group is SG * BM/XMX_M
+         * sub-groups, never a function of BN. Sized from the base pair instead, a 256x256
+         * request would estimate SG*8*16 = 4096 against a 1024 bound and clamp BM back to 128,
+         * and libxstream_ozaki_wgmma_depth, reading tm < tm_req, would halve the staging depth
+         * as well.
          */
         while ((size_t)sg * (size_t)(tm / xmx_m) > max_wgs && tm > xmx_m) tm >>= 1;
         /* Rows go first: BN is what the accumulators pay for and what B's reuse buys. */
         while (LIBXSTREAM_OZAKI_WGMMA_ACCMAX < tm * tn && tm > xmx_m) tm >>= 1;
-        /* The depth rule reads tm against this, so a ceiling refusal must not look
-         * like a narrowed call - that halved the staging depth as well (KU/2). */
+        /**
+         * The depth rule reads tm against this: a ceiling refusal must not look like a narrowed
+         * call, which halves the staging depth (KU/2).
+         */
         ctx->tm_req = tm;
       }
       else {
@@ -1450,7 +1432,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
          * derived from the base caps the promoted call at a tile shaped for the finer pair.
          * Widening it is safe because libxstream_ozaki_tile_select re-checks the work-group
          * bound per call with the tiling actually in use. Only the symmetrized loop, whose base
-         * moved, is sized this way; the square loop keeps its ceiling until the same sweep has
+         * is 2x2, is sized this way; the square loop keeps its ceiling until the same sweep has
          * been run for it.
          */
         const libxstream_ozaki_tile_t rmax = libxstream_ozaki_rtile_grow(rtm, rtn);
@@ -1541,15 +1523,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     { const char *const env_wgs = getenv("LIBXSTREAM_OZAKI_WGS_MAX");
       if (NULL != env_wgs && 0 <= atoi(env_wgs)) ctx->wgs_max = atoi(env_wgs);
     }
-    { /* Scheme 1: always compile preprocessing + create registry (for adaptive) */
+    {
       /**
-       * The two flag bits reach the kernel separately, because they name two
-       * independent properties of the pair loop and the host implements them that
-       * way (ozaki1.cl: sb_start, do_mirror). A single combined value, used as
-       * a boolean, made the device read every non-zero OZAKI_FLAGS as the full S^2
-       * loop and OZAKI_FLAGS=0 as triangular+symmetrize - the documented meaning
-       * inverted, so a host-versus-device comparison of the pair loop compared
-       * opposite configurations and the default ran the loop the flag disclaims.
+       * Scheme 1 is always compiled, since adaptive dispatch reaches it. The two flag bits
+       * reach the kernel separately because they name two independent properties of the pair
+       * loop, as the host implements them (ozaki1.cl: sb_start, do_mirror); one combined value
+       * read as a boolean inverts OZAKI_FLAGS and runs the loop the flag disclaims.
        */
       const int tri_jit = (0 != (ozflags & LIBXSTREAM_OZAKI_TRIANGULAR)) ? 1 : 0;
       const int sym_jit = (0 != (ozflags & LIBXSTREAM_OZAKI_SYMMETRIZE)) ? 1 : 0;
@@ -2022,7 +2001,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       if (EXIT_SUCCESS != result) libxstream_ozaki_release_kernel(&ctx->kern_crt_scale_beta);
     }
 
-    /* Initialize complex GEMM block-embedding kernels (precision-agnostic, always compiled) */
+    /* complex GEMM by block embedding: precision-agnostic, always compiled */
     if (EXIT_SUCCESS == result) {
       cl_program program_3m = NULL;
       char build_params_3m[512];
@@ -2046,7 +2025,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       }
       if (NULL != program_3m) clReleaseProgram(program_3m);
 
-      /* Block-embedding kernel failure is non-fatal - just disables complex GEMM */
+      /* a failing build is not fatal: it only disables complex GEMM on the device */
       if (EXIT_SUCCESS != result) {
         if (2 < verbosity) {
           if (NULL == program_3m) {
@@ -2147,7 +2126,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     ctx->scratch.owned = 1;
   }
 
-  /* Report compiled kernel info */
   if (EXIT_SUCCESS == result && (0 > verbosity || 2 < verbosity)) {
     fprintf(stderr, "INFO OZAKI: gpu=%d", gpu);
     libxstream_ozaki_print_opt(stderr, "kind", kind);
@@ -2207,9 +2185,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   }
 
   /**
-   * Create persistent helper streams and synchronization events. No profiling
-   * flag: LIBXSTREAM_PROFILE enables queue timestamps by itself, so asking for
-   * them here as well only offered a second, weaker switch for the same thing.
+   * Persistent helper streams and events; no profiling flag, since LIBXSTREAM_PROFILE enables
+   * queue timestamps by itself
    */
   {
     if (EXIT_SUCCESS == result) {
@@ -2331,7 +2308,6 @@ LIBXSTREAM_API_INTERN void libxstream_ozaki_destroy(libxstream_ozaki_t* ctx)
         }
       }
     }
-    /* Destroy persistent synchronization events */
     if (NULL != ctx->evt_prep_a) libxstream_event_destroy(ctx->evt_prep_a);
     if (NULL != ctx->evt_prep_b) libxstream_event_destroy(ctx->evt_prep_b);
     { int si;
@@ -2340,7 +2316,6 @@ LIBXSTREAM_API_INTERN void libxstream_ozaki_destroy(libxstream_ozaki_t* ctx)
       }
     }
     if (NULL != ctx->evt_panel) libxstream_event_destroy(ctx->evt_panel);
-    /* Destroy persistent helper streams */
     if (NULL != ctx->stream_a) libxstream_stream_destroy(ctx->stream_a);
     if (NULL != ctx->stream_b) libxstream_stream_destroy(ctx->stream_b);
     memset(ctx, 0, sizeof(*ctx)); /* exceeds LIBXS_MEMZERO scope */
@@ -2352,7 +2327,6 @@ LIBXSTREAM_API void libxstream_ozaki_invalidate(libxstream_ozaki_t* ctx, const v
 {
   if (NULL != ctx) {
     LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, &ctx->cache.lock);
-    /* Invalidate A cache entry if it matches the given pointer */
     if (NULL != a && a == ctx->cache.a.ptr) {
       ctx->cache.a.ptr = NULL;
       ctx->cache.a.dim = 0;
@@ -2360,7 +2334,6 @@ LIBXSTREAM_API void libxstream_ozaki_invalidate(libxstream_ozaki_t* ctx, const v
       ctx->cache.a.ld = 0;
       ctx->cache.a.trans = 0;
     }
-    /* Invalidate B cache entry if it matches the given pointer */
     if (NULL != b && b == ctx->cache.b.ptr) {
       ctx->cache.b.ptr = NULL;
       ctx->cache.b.dim = 0;
@@ -2537,11 +2510,9 @@ static int libxstream_ozaki_device_gemm(void* ctx, libxs_data_t datatype, char t
       if (EXIT_SUCCESS == result) result = libxstream_ozaki_sync(ozaki, NULL);
       if (EXIT_SUCCESS != result) {
         /**
-         * Falling through to the host is correct but must not be quiet. A device
-         * path that fails every call still returns the right answer, so the only
-         * symptom is a slower one: an arena change once sent every launch back
-         * to the host for a whole campaign, and the rows it produced looked
-         * ordinary. Said once per context, since an interceptor sees every GEMM.
+         * Falling through to the host is correct but must not be quiet: a device path failing
+         * every call still returns the right answer, so the only symptom is a slower one that
+         * looks ordinary. Said once per context, since an interceptor sees every GEMM.
          */
         if (NULL == ozaki->declined && 0 != iscomplex) {
           fprintf(stderr, "WARN OZAKI: complex GEMM falls back to the host (set LIBXSTREAM_VERBOSE to see why)\n");

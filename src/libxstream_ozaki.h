@@ -270,9 +270,9 @@ struct libxstream_ozaki_t {
   int amd_wmma; /* AMD WMMA (16x16x16 tiles, SG=32): 1=RDNA3, 2=RDNA4 int8 */
   int amd_dma; /* CDNA4: the operands shared in local memory are loaded straight into it (AMD_LDS_DMA) */
   /**
-   * NVIDIA GPU (devinfo->nv level, 0 = not NVIDIA). Kept because scheme selection
-   * needs it: every Scheme-2 improvement of this port is NVIDIA-side, so the
-   * crossover model no longer describes that device.
+   * NVIDIA GPU (devinfo->nv level, 0 = not NVIDIA). Scheme selection needs it: every Scheme-2
+   * improvement of this port is NVIDIA-side, so the crossover model does not describe that
+   * device.
    */
   int nv;
   int u8; /* Sch.2: unsigned residues (moduli<=256) rather than signed i8 */
@@ -312,11 +312,11 @@ struct libxstream_ozaki_t {
    */
   int complex3m, complex3m_min;
   /**
-   * Precision detection (LIBXSTREAM_OZAKI_TZDETECT): the preprocessing reports how many low bits of
-   * the aligned mantissas are provably zero, which is how far MANT_TRUNC could shift
-   * losslessly and hence how many moduli the data actually needs. Reporting only for now;
-   * acting on it needs a kernel variant per modulus count, since the reconstruction tables
-   * are emitted per NMODULI.
+   * Precision detection (LIBXSTREAM_OZAKI_TZDETECT): the preprocessing reports how many low
+   * bits of the aligned mantissas are provably zero, which is how far MANT_TRUNC could shift
+   * losslessly and hence how many moduli the data actually needs. It only reports: acting on it
+   * needs a kernel variant per modulus count, since the reconstruction tables are emitted per
+   * NMODULI.
    */
   int tzdetect;
   int pb; /* CRT modulus batching factor (compiled into kernel) */
