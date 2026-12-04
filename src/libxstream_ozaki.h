@@ -262,6 +262,7 @@ struct libxstream_ozaki_t {
    * Occupancy-driven and below the hardware bound; see libxstream_ozaki_tile_select.
    */
   int wgs_max;
+  int crt_wgs_big; /* the same ceiling for Scheme 2's promoted pair (0 = wgs_max) */
   size_t max_wgs; /* work-group size bound (halved under 256-GRF) */
   /**
    *  register tiling: sub-tiles per sub-group (compiled into kernel).
@@ -513,9 +514,10 @@ LIBXSTREAM_API_INTERN void* libxstream_ozaki_scratch_get(const libxstream_ozaki_
  * saturates the device, breaking ties on least padding waste. rtm/rtn are
  * passed explicitly because Scheme 1 and Scheme 2 may use different register
  * tiling (rtm vs crt_rtm, rtn vs crt_rtn), which changes both the tile
- * granularity and the resulting work-group size.
+ * granularity and the resulting work-group size. crt names the scheme (Scheme 2's
+ * promoted pair may have its own work-group ceiling, crt_wgs_big).
  */
-LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const libxstream_ozaki_t* ctx, int M, int N, int K, int rtm, int rtn);
+LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const libxstream_ozaki_t* ctx, int M, int N, int K, int rtm, int rtn, int crt);
 
 /**
  * Register cap under which a warp-group tile keeps two work-groups resident per

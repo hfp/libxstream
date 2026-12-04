@@ -91,6 +91,10 @@
 #if !defined(LIBXSTREAM_OZAKI_WGS_MAX_NV)
 # define LIBXSTREAM_OZAKI_WGS_MAX_NV 4
 #endif
+/* waves per work-group of Scheme 2's promoted MFMA pair with direct loads (4x2, two waves per SIMD) */
+#if !defined(LIBXSTREAM_OZAKI_WGS_MAX_AMD)
+# define LIBXSTREAM_OZAKI_WGS_MAX_AMD 8
+#endif
 
 /**
  * Accumulator budget of a warp-group tile, in registers per work-group, which works
@@ -502,7 +506,7 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
 }
 
 
-LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const libxstream_ozaki_t* ctx, int M, int N, int K, int rtm, int rtn)
+LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const libxstream_ozaki_t* ctx, int M, int N, int K, int rtm, int rtn, int crt)
 {
   const int xmx_m = LIBXSTREAM_OZAKI_XMX_M(ctx);
   const int xmx_n = LIBXSTREAM_OZAKI_XMX_N(ctx);
@@ -528,7 +532,10 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const
    * independent of aspect ratio. The reuse objective below cannot see this (it
    * scores tile shape, not residency), hence an explicit cap.
    */
-  const size_t wgs_max = (0 < ctx->wgs_max) ? (size_t)ctx->wgs_max : ctx->max_wgs;
+  const int wgs_cap = (0 != crt && 0 < ctx->crt_wgs_big && rtm == ctx->crt_rtm_big && rtn == ctx->crt_rtn_big)
+                        ? ctx->crt_wgs_big
+                        : ctx->wgs_max;
+  const size_t wgs_max = (0 < wgs_cap) ? (size_t)wgs_cap : ctx->max_wgs;
   libxstream_ozaki_tile_t tile;
   tile.m = gm;
   tile.n = gn;
@@ -668,15 +675,23 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_rtile_select(cons
        * fp64 Scheme 2) the promoted pair loses at n=2048 (17.6 against 27.9
        * TFLOPS/s of the GEMM, one tile per unit) and leads from n=3072 on (32.0
        * against 21.6, then 43.7 against 24.4 at n=4096 and 50.5 against 15.1 at
-       * n=8192).
+       * n=8192). The floor counts output area as the 4x4 pair has it: the 4x2 pair on twice the
+       * waves fills the same tile.
        */
       const int gm = LIBXSTREAM_OZAKI_XMX_M(ctx) * big_m, gn = LIBXSTREAM_OZAKI_XMX_N(ctx) * big_n;
       const int units = (0 == crt && 0 != (ctx->ozflags & LIBXSTREAM_OZAKI_SYMMETRIZE))
                           ? 3 * ctx->nunits
-                          : ((0 != crt && 0 != ctx->amd_mfma) ? 2 * ctx->nunits : ctx->nunits);
+                          : ((0 != crt && 0 != ctx->amd_mfma) ? (2 * 16 / (big_m * big_n)) * ctx->nunits : ctx->nunits);
       if ((LIBXS_UPDIV(M, gm) * LIBXS_UPDIV(N, gn)) >= units) {
         result.m = big_m;
         result.n = big_n;
+        /* the 4x2 pair pays on its whole tile only: where that grid cannot fill the device, 4x4 stays */
+        if (0 != crt && 0 < ctx->crt_wgs_big
+          && (LIBXS_UPDIV(M, ctx->tm) * LIBXS_UPDIV(N, ctx->tn)) < LIBXS_MAX(ctx->nunits / ctx->tile_sat, 1))
+        {
+          result.m = 4;
+          result.n = 4;
+        }
       }
     }
   }
@@ -1639,12 +1654,16 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       if (NULL != env_sat && 0 < atoi(env_sat)) ctx->tile_sat = atoi(env_sat);
     }
     /**
-     * Occupancy cap on the work-group size (0 = hardware bound only). NVIDIA
-     * measured monotonically better with smaller work-groups at fixed tile
-     * area, so cap at LIBXSTREAM_OZAKI_WGS_MAX_NV warps' worth; PVC is left on max_wgs
-     * because its tile selection was tuned against that bound.
+     * Occupancy cap on the work-group size (0 = hardware bound only), per vendor. NVIDIA
+     * measured monotonically better with smaller work-groups at fixed tile area, so cap at
+     * LIBXSTREAM_OZAKI_WGS_MAX_NV warps' worth; PVC is left on max_wgs because its tile
+     * selection was tuned against that bound. AMD and any other GPU keep NVIDIA's cap, except
+     * for Scheme 2's promoted MFMA pair with direct loads (crt_wgs_big); an explicit
+     * LIBXSTREAM_OZAKI_WGS_MAX holds for every pair.
      */
-    ctx->wgs_max = (0 == devinfo->intel && 0 != gpu) ? (sg * LIBXSTREAM_OZAKI_WGS_MAX_NV) : 0;
+    if (0 == gpu || 0 != devinfo->intel) ctx->wgs_max = 0;
+    else ctx->wgs_max = sg * LIBXSTREAM_OZAKI_WGS_MAX_NV;
+    ctx->crt_wgs_big = 0;
     { const char *const env_wgs = getenv("LIBXSTREAM_OZAKI_WGS_MAX");
       if (NULL != env_wgs && 0 <= atoi(env_wgs)) ctx->wgs_max = atoi(env_wgs);
     }
@@ -2127,13 +2146,22 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * its own fragments, and the GEMM is bound by that traffic. Measured on CDNA4, its rate
        * times the bytes a wave reads per product is the same for every pair (about 6 TB/s),
        * hence 4x4 at half the bytes of 2x2 nearly doubles it. The 16 accumulators of 4x4 take
-       * 256 of the 512 VGPRs; 8x4 spills and is ten times slower.
+       * 256 of the 512 VGPRs; 8x4 spills and is ten times slower. With direct loads the same
+       * tile goes to 4x2 on twice the waves, whose accumulators leave room for a second wave per
+       * SIMD; only if the device takes that work-group, since the 4x2 pair on fewer waves loses.
        */
       else if (0 == rtm_req && 0 == rtn_req && 0 != ctx->amd_mfma && 0 != gpu && 2 == crt_rtm && 2 == crt_rtn
         && tm >= LIBXSTREAM_OZAKI_XMX_M(ctx) * 4 && tn >= LIBXSTREAM_OZAKI_XMX_N(ctx) * 4)
       {
+        const int nwaves = LIBXSTREAM_OZAKI_WGS_MAX_AMD;
         ctx->crt_rtm_big = 4;
         ctx->crt_rtn_big = 4;
+        if (0 != ctx->amd_dma && (size_t)sg * nwaves <= ctx->max_wgs && NULL == getenv("LIBXSTREAM_OZAKI_WGS_MAX")
+          && 4 * 2 * nwaves <= (tm / LIBXSTREAM_OZAKI_XMX_M(ctx)) * (tn / LIBXSTREAM_OZAKI_XMX_N(ctx)))
+        {
+          ctx->crt_rtn_big = 2;
+          ctx->crt_wgs_big = sg * nwaves;
+        }
       }
       if (EXIT_SUCCESS != result) libxstream_ozaki_release_kernel(&ctx->kern_crt_scale_beta);
     }

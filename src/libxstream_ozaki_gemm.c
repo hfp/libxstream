@@ -719,7 +719,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     const int bm_pre = ctx->bm_pre;
     const int bn_pre = ctx->bn_pre;
     const libxstream_ozaki_tile_t rt = libxstream_ozaki_rtile_select(ctx, M, N, 0 /*Scheme 1*/);
-    const libxstream_ozaki_tile_t tile = libxstream_ozaki_tile_select(ctx, M, N, K, rt.m, rt.n);
+    const libxstream_ozaki_tile_t tile = libxstream_ozaki_tile_select(ctx, M, N, K, rt.m, rt.n, 0 /*Scheme 1*/);
     const int tm = tile.m, tn = tile.n;
     int m_pad = LIBXS_UP(M, bm_pre);
     int n_pad = LIBXS_UP(N, bn_pre);
@@ -1014,7 +1014,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     const int n_panel = libxstream_ozaki_crt_npanel(ctx, M, N, LIBXS_MIN(K, k_grp_size), dev, n_kgroups, cacheable_b);
     /* Selected for the panel, the extent each launch has: residency and saturation count its tiles. */
     const libxstream_ozaki_tile_t rt0 = libxstream_ozaki_rtile_select(ctx, M, n_panel, 1 /*Scheme 2*/);
-    const libxstream_ozaki_tile_t tile = libxstream_ozaki_tile_select(ctx, M, n_panel, LIBXS_MIN(K, k_grp_size), rt0.m, rt0.n);
+    const libxstream_ozaki_tile_t tile = libxstream_ozaki_tile_select(ctx, M, n_panel, LIBXS_MIN(K, k_grp_size), rt0.m, rt0.n, 1 /*Scheme 2*/);
     const int tm = tile.m, tn = tile.n;
     /**
      * wgmma covers the whole tile width in one instruction, so RTN is the width in
@@ -1673,10 +1673,11 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
            * against 54.6 at n=8192 (CDNA4, fp64). Not for the 2x2 pair of small problems, which
            * loses (33.4 against 38.1 at n=2048). On CDNA4 the loads go straight into local memory
            * (ctx->amd_dma): the GEMM 1.37 against 1.75 ms at n=4096, 12.0 against 13.7 at 8192,
-           * and 86.5 against 100.5 at 16384.
+           * and 86.5 against 100.5 at 16384. The 4x2 pair on twice the waves shares its loads the
+           * same way (libxstream_ozaki_init), hence eight accumulators suffice.
            */
           const int ntm = tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rtm), ntn = tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rtn);
-          if (0 != ctx->amd_mfma && 0 != ctx->unfuse && 1 == ctx->pb && 16 <= rtm * rtn && 1 < ntm * ntn
+          if (0 != ctx->amd_mfma && 0 != ctx->unfuse && 1 == ctx->pb && 8 <= rtm * rtn && 1 < ntm * ntn
             && 0 == (rtm % ntn) && 0 == (rtn % ntm))
           {
             lds = (0 != ctx->amd_dma) ? 2 : 1;
@@ -1853,7 +1854,7 @@ static int libxstream_ozaki_crt_npanel(const libxstream_ozaki_t* ctx, int M, int
   int result = N;
   if (n_kgroups <= 1 && 0 == cacheable_b) {
     const libxstream_ozaki_tile_t rt = libxstream_ozaki_rtile_select(ctx, M, N, 1 /*Scheme 2*/);
-    const libxstream_ozaki_tile_t tile = libxstream_ozaki_tile_select(ctx, M, N, K, rt.m, rt.n);
+    const libxstream_ozaki_tile_t tile = libxstream_ozaki_tile_select(ctx, M, N, K, rt.m, rt.n, 1 /*Scheme 2*/);
     result = (0 == dev) ? libxstream_ozaki_npanel(ctx, M, N, tile.m, tile.n)
                         : libxstream_ozaki_npanel_memory(ctx, N, LIBXS_UPDIV(M, tile.m), tile.n);
   }
@@ -1923,11 +1924,11 @@ static void libxstream_ozaki_crt3m_geometry(const libxstream_ozaki_t* ctx, int M
   libxstream_ozaki_tile_t* tile, int* rtn_g, int* ku_bk)
 {
   { const libxstream_ozaki_tile_t rt = libxstream_ozaki_rtile_select(ctx, M, N, 1 /*Scheme 2*/);
-    const libxstream_ozaki_tile_t whole = libxstream_ozaki_tile_select(ctx, M, N, K, rt.m, rt.n);
+    const libxstream_ozaki_tile_t whole = libxstream_ozaki_tile_select(ctx, M, N, K, rt.m, rt.n, 1 /*Scheme 2*/);
     *n_panel = libxstream_ozaki_npanel_memory(ctx, N, LIBXS_UPDIV(M, whole.m), whole.n);
   }
   *rt0 = libxstream_ozaki_rtile_select(ctx, M, *n_panel, 1 /*Scheme 2*/);
-  *tile = libxstream_ozaki_tile_select(ctx, M, *n_panel, K, rt0->m, rt0->n);
+  *tile = libxstream_ozaki_tile_select(ctx, M, *n_panel, K, rt0->m, rt0->n, 1 /*Scheme 2*/);
   *rtn_g = (0 != ctx->wgmma) ? (tile->n / LIBXSTREAM_OZAKI_XMX_N(ctx)) : rt0->n;
   *ku_bk = ((0 != ctx->wgmma) ? libxstream_ozaki_wgmma_depth(ctx, tile->m, tile->n, NULL, NULL) : ctx->ku) * ctx->bk_pre;
 }

@@ -1896,6 +1896,45 @@
       AMD_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, FA, FB)
 #   define AMD_LDS_STORE(LH, TMI, TNI, LANE, FA, FB) AMD_LDS_PUT(LH, TMI, TNI, LANE, FA, FB)
 # endif
+/**
+ * Order of a round's instructions: AMD_LDS_SCHED=1 (default with direct loads) issues the loads, the first step's
+ * reads, then every later step's reads one by one between the matrix instructions of the step before; =2 also
+ * places the loads between them; AMD_LDS_IGLP=N leaves the order to the compiler's strategy N.
+ */
+# if !defined(AMD_LDS_SCHED)
+#   define AMD_LDS_SCHED AMD_LDS_DMA
+# endif
+# define AMD_LDS_NREAD (RTM + RTN)
+# define AMD_LDS_NMM (RTM * RTN)
+# define AMD_LDS_NLOAD (AMD_LDS_NSTEP * (AMD_LDS_NFA + AMD_LDS_NFB))
+# if defined(AMD_LDS_IGLP)
+#   define AMD_LDS_ORDER() __builtin_amdgcn_iglp_opt(AMD_LDS_IGLP)
+# elif (AMD_LDS_SCHED)
+#   define AMD_LDS_ORDER() \
+      do { \
+        int s_o_, i_o_; \
+        if (1 == (AMD_LDS_SCHED)) __builtin_amdgcn_sched_group_barrier(0x020, AMD_LDS_NLOAD, 0); \
+        __builtin_amdgcn_sched_group_barrier(0x100, AMD_LDS_NREAD, 0); \
+        UNROLL_FORCE(AMD_LDS_NSTEP) for (s_o_ = 0; s_o_ < (AMD_LDS_NSTEP - 1); ++s_o_) { \
+          UNROLL_FORCE(AMD_LDS_NREAD) for (i_o_ = 0; i_o_ < AMD_LDS_NREAD; ++i_o_) { \
+            __builtin_amdgcn_sched_group_barrier(0x008, AMD_LDS_NMM / AMD_LDS_NREAD, 0); \
+            __builtin_amdgcn_sched_group_barrier(0x100, 1, 0); \
+            if (2 == (AMD_LDS_SCHED) && (s_o_ * AMD_LDS_NREAD + i_o_) < AMD_LDS_NLOAD) { \
+              __builtin_amdgcn_sched_group_barrier(0x020, 1, 0); \
+            } \
+          } \
+          if (0 != (AMD_LDS_NMM % AMD_LDS_NREAD)) { \
+            __builtin_amdgcn_sched_group_barrier(0x008, AMD_LDS_NMM % AMD_LDS_NREAD, 0); \
+          } \
+        } \
+        if (2 == (AMD_LDS_SCHED) && (AMD_LDS_NSTEP - 1) * AMD_LDS_NREAD < AMD_LDS_NLOAD) { \
+          __builtin_amdgcn_sched_group_barrier(0x020, AMD_LDS_NLOAD - (AMD_LDS_NSTEP - 1) * AMD_LDS_NREAD, 0); \
+        } \
+        __builtin_amdgcn_sched_group_barrier(0x008, AMD_LDS_NMM, 0); \
+      } while (0)
+# else
+#   define AMD_LDS_ORDER()
+# endif
 /* A round's share is staged (AMD_LDS_STAGE) before the matrix instructions and in local memory after them (AMD_LDS_STORE). */
 # define AMD_LDS_KLOOP(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, ACC, LS, G) \
     do { \
@@ -1931,6 +1970,7 @@
             } \
           } \
         } \
+        AMD_LDS_ORDER(); \
         AMD_LDS_STORE(AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), TMI, TNI, LANE, fa_l_, fb_l_); \
         AMD_LDS_BARRIER(); \
         ++(G); \

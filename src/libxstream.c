@@ -379,6 +379,10 @@ LIBXSTREAM_API_INTERN void libxstream_opencl_setup(void)
     const int wa = (NULL == env_wa ? ((1 != libxstream_opencl_config.devsplit ? 0 : 1) + wa_default) : atoi(env_wa));
     libxstream_opencl_config.wa = (0 != neo ? wa : (wa & ~0xF));
   }
+  { /* ROCm's OpenCL bounds a work-group at 256 unless GPU_MAX_WORKGROUP_SIZE raises it before the runtime starts */
+    static char amd_wgs[] = "GPU_MAX_WORKGROUP_SIZE=1024";
+    if (NULL == getenv("GPU_MAX_WORKGROUP_SIZE")) LIBXS_EXPECT(0 == LIBXS_PUTENV(amd_wgs));
+  }
   { /* LIBXSTREAM_CACHE=0: no kernel cache of any vendor, set before touching the compute runtime */
     const char* const env_cache = getenv("LIBXSTREAM_CACHE");
     if (NULL != env_cache && '\0' != *env_cache && 0 == atoi(env_cache)) {

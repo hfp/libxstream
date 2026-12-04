@@ -234,8 +234,12 @@ In Scheme 2, MFMA uses a 2x2 register tiling in tiles of up to 128x128,
 and 4x4 in tiles of up to 256x256 once the problem holds two 128x128
 tiles per compute unit; the sub-groups of such a tile load its operands
 once and share them through local memory; on CDNA4 the loads go straight
-into it, three rounds kept (`LIBXSTREAM_OZAKI_DMA=0` loads through
-registers, two rounds kept). WMMA starts from 4x2 and takes
+into it, three rounds kept, and the tile takes 4x2 on eight waves (two
+per SIMD) with the local reads placed between the matrix instructions
+(`LIBXSTREAM_OZAKI_DMA=0` loads through registers, two rounds kept, 4x4).
+The eight waves need ROCm's work-group bound above 256, which
+`GPU_MAX_WORKGROUP_SIZE=1024` gives (set unless already in the
+environment). WMMA starts from 4x2 and takes
 4x4 once the tile grid fills the device. With MFMA, A and B are stored
 in blocks that match the instruction's operands: `LIBXSTREAM_OZAKI_ABLOCK`,
 `LIBXSTREAM_OZAKI_BVNNI` and `LIBXSTREAM_OZAKI_BKMAJOR` do not apply.
@@ -249,7 +253,7 @@ in blocks that match the instruction's operands: `LIBXSTREAM_OZAKI_ABLOCK`,
 | LIBXSTREAM_OZAKI_RTM        | (auto)  | Register tiling M (power of two). Auto: 2 (matrix engines), 4 (WMMA; Intel 256-GRF, OZAKI_FLAGS bit 2 unset), else 1 |
 | LIBXSTREAM_OZAKI_RTN        | (auto)  | Register tiling N. Auto: 8 (NV MMA Sch.2), 2 (Intel, NVIDIA, AMD matrix cores), 1 (other)                            |
 | LIBXSTREAM_OZAKI_SB         | 1       | Sch.1: slice-block width for the pair loop; must divide the slice count                                              |
-| LIBXSTREAM_OZAKI_WGS_MAX    | (auto)  | Work-group size ceiling for tile selection (0=hardware bound). Auto: 4 sub-groups on non-Intel GPUs, else 0          |
+| LIBXSTREAM_OZAKI_WGS_MAX    | (auto)  | Work-group size ceiling for tile selection (0=hardware bound). Auto: 4 sub-groups on non-Intel GPUs (8 waves: CDNA4's 4x2 pair), else 0 |
 | LIBXSTREAM_OZAKI_TILE_SAT   | (auto)  | Tile selection keeps at least compute units / LIBXSTREAM_OZAKI_TILE_SAT work-groups. Auto: 16, 1 on non-Intel GPUs              |
 | LIBXSTREAM_OZAKI_KU         | 2       | K-loop unroll factor. Auto: 2, 4 (NVIDIA dp4a, Sch.2), 1 (mma.sync, not adjustable); wgmma: see NVIDIA               |
 | LIBXSTREAM_OZAKI_RC         | 8       | DPAS repeat count (8 or 4)                                                                                           |
