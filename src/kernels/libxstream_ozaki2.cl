@@ -109,7 +109,7 @@
  * Leaf group size, at most 4: the level-2 datapath is 32-bit, so group products
  * and group values must fit uint32. The host lowers it to the largest divisor of
  * NMODULI that still fits, since a group holding a single modulus is pathological
- * (NMODULI=9: the 4,4,1 split costs 1.21 ms against 0.58 for three full groups).
+ * (NMODULI=9 takes 3,3,3 rather than 4,4,1).
  * The level-2 tables arrive from the host as brace lists sized to the group
  * count, which the build checks (see oz2g_hier_tables_check).
  */
@@ -181,26 +181,24 @@
 #endif
 
 /**
- * Extract the NMODULI residues of an aligned mantissa to DST[p * SS + index],
- * sign folded in: u8 as the modular additive inverse (p - r), i8 as negation. A
- * and B go through their own index so producer and consumer share one layout.
+ * Extract the NMODULI residues of an aligned mantissa to DST[p * SS + index], sign folded in:
+ * u8 as the modular additive inverse (p - r), i8 as negation. A and B go through their own
+ * index so producer and consumer share one layout.
  *
- * A run of OZAKI_CRT_RUN elements is extracted together and stored as one aligned
- * vector where the per-lane byte store is what this pass costs: on DPAS devices the
- * stores were 87% of the kernel at a fourteenth of peak write bandwidth, and a probe
- * that widened them to a dword while writing FOUR times the bytes still ran 1.9x
- * faster. A warp's byte stores already coalesce elsewhere, where the run only adds
- * registers (measured +14% on one fp32 case), hence the width follows the device.
- * The run walks the axis the plane makes contiguous and every plane stride is a
- * multiple of 32, so the vector is always aligned.
+ * A run of OZAKI_CRT_RUN elements is extracted together and stored as one aligned vector where
+ * the per-lane byte store is what this pass costs: on DPAS devices the stores dominate the
+ * kernel at a small fraction of peak write bandwidth, and widening them to a dword pays even at
+ * FOUR times the bytes. A warp's byte stores already coalesce elsewhere, where the run only
+ * adds registers, hence the width follows the device. The run walks the axis the plane makes
+ * contiguous and every plane stride is a multiple of 32, so the vector is always aligned.
  *
- * The run index is taken modulo the width so that one pair of extraction macros
- * serves both: at width 1 the three extra sources collapse onto the first and the
- * store drops them unevaluated, which reproduces the scalar form exactly.
+ * The run index is taken modulo the width so that one pair of extraction macros serves both: at
+ * width 1 the three extra sources collapse onto the first and the store drops them unevaluated,
+ * which reproduces the scalar form exactly.
  *
- * OZAKI_CRT_RUN given at build time (1 or 4) overrides the device's width for the int8
- * carrier: every layout of A and B keeps four consecutive K, or N in the plain layout of
- * B, in one aligned dword.
+ * OZAKI_CRT_RUN given at build time (1 or 4) overrides the device's width for the int8 carrier:
+ * every layout of A and B keeps four consecutive K, or N in the plain layout of B, in one
+ * aligned dword.
  */
 #if defined(OZAKI_BF16) && (OZAKI_BF16) && !(defined(INTEL) && (0 != INTEL))
 /**
@@ -650,9 +648,9 @@
  * Work-group rasterization. The launch order runs group_id(0) fastest, so the
  * work-groups resident at any moment form a column strip of the tile grid: they
  * share one B panel, which L2 then serves, and each reads its own A panel from
- * DRAM. That is why the A-term of the residue traffic is the only one that
- * measures - halving it (BN 64 -> 128) is worth 44% while halving the B-term
- * (BM 128 -> 256) is worth nothing.
+ * DRAM. That is why the A-term of the residue traffic is the one that
+ * counts: halving it (BN 64 -> 128) pays while halving the B-term (BM 128 -> 256)
+ * is worth nothing.
  *
  * OZAKI_SWIZZLE walks the grid in strips OZAKI_SWIZZLE tiles wide instead, so a
  * wave covers a block rather than a column and re-reads both panels a factor
@@ -682,24 +680,21 @@
 #endif
 
 /**
- * Unfused reconstruction (OZAKI_UNFUSE): the GEMM writes one residue byte per
- * modulus and output, a second kernel reconstructs. The point is not the extra
- * kernel but what it removes - with the modulus loop outermost the fused kernel
- * has to keep every output's group values live across it, which is 2 KB per
- * work-item of dynamically indexed arrays, 512 KB per work-group against a 256 KB
- * L1. A separate pass can put the output loop outermost instead and keeps only
- * HIER_NGROUPS group values live, i.e. registers. Measured cost of the epilogue
- * inside the fused kernel: 4.44 ms of 13.06 at n=4096.
+ * Unfused reconstruction (OZAKI_UNFUSE): the GEMM writes one residue byte per modulus and
+ * output, a second kernel reconstructs. The point is not the extra kernel but what it removes -
+ * with the modulus loop outermost the fused kernel has to keep every output's group values live
+ * across it, which is 2 KB per work-item of dynamically indexed arrays, more per work-group
+ * than L1 holds. A separate pass can put the output loop outermost instead and keeps only
+ * HIER_NGROUPS group values live, i.e. registers.
  *
- * Residues are bytes because a reduced residue is below its modulus (<=256), so
- * the round trip is nmoduli*M*N bytes each way - 536 MB at n=4096, ~0.27 ms.
+ * Residues are bytes because a reduced residue is below its modulus (<=256), so the round trip
+ * is nmoduli*M*N bytes each way.
  *
- * The plane layout is tile-blocked and lane-contiguous rather than row/column
- * major: consecutive lanes hold columns two apart within a row of the MMA
- * fragment, so a C-layout store would scatter a warp over 32 sectors. Blocking by
- * (tile, sub-group, fragment, lane) makes both the store here and the read in
- * gemm_crt_reduce fully coalesced, and the two kernels agree on it by construction
- * - same launch geometry, same compile-time tile.
+ * The plane layout is tile-blocked and lane-contiguous rather than row/column major:
+ * consecutive lanes hold columns two apart within a row of the MMA fragment, so a C-layout
+ * store would scatter a warp over 32 sectors. Blocking by (tile, sub-group, fragment, lane)
+ * makes both the store here and the read in gemm_crt_reduce fully coalesced, and the two
+ * kernels agree on it by construction - same launch geometry, same compile-time tile.
  */
 #define OZAKI_RES_UPDIV(X, Y) (((X) + (Y) - 1) / (Y))
 #define OZAKI_RES_TILE (BM * BN)
@@ -989,8 +984,7 @@
 /**
  * A goes straight from global memory into registers: no staging, no shared memory and
  * no barrier on the A side, so the tile's shared footprint and its copy count halve
- * against staging both operands (which measured 6.92 -> 5.45 ms at n=4096 and
- * 60.3 -> 44.0 at 8192, bit-identical, and could not hold a 256-column tile at all).
+ * against staging both operands, which could not hold a 256-column tile at all.
  *
  * The layout the instruction expects is mma.sync's m16n8k32 A fragment repeated
  * per warp - a0=(r,k), a1=(r+8,k), a2=(r,k+16), a3=(r+8,k+16) with r = MI + lane/4
@@ -1045,7 +1039,7 @@
  *
  * The lane must walk columns, not k-blocks: it is the column index that the global
  * layout makes contiguous here, the opposite of OZAKI_BKMAJOR. Mapping lanes to
- * k-blocks instead reads 64 KB apart and measured 9.5 against 8.1 ms.
+ * k-blocks instead reads 64 KB apart.
  *
  * The shared tile is k-block major, which makes the destination index the loop
  * counter itself and a whole k-block one contiguous run on both sides - the source
@@ -1054,9 +1048,9 @@
  * what a single bulk copy would need.
  *
  * The loop counts from zero and WT is split by BN once: strided from WT, nothing
- * proves WT < WGS, so the copies became a runtime loop that redid the 64-bit address
- * per copy, and counting from zero alone still divides WT + i * WGS per copy. In series
- * with the MMAs that was a sixth of the kernel at n=8192.
+ * proves WT < WGS, so the copies would become a runtime loop that redoes the 64-bit
+ * address per copy, and counting from zero alone still divides WT + i * WGS per copy,
+ * both in series with the MMAs.
  */
 # define OZAKI_WGMMA_BSTAGE(BS_K, N_PAD, K_PAD, NB, KOFF, SB, WT) \
     do { \
@@ -1083,10 +1077,8 @@
  * separates staging B from publishing it. Bit 4 drops the MMA instead, timing the
  * staging side alone.
  *
- * Measured on GH200 at n=4096 / n=8192: copies -25.6% / -13.1%, A pinned -2.2% / -2.6%,
- * rendezvous alone -5.0% / -2.2%, copy wait alone -1.5% / -2.9%, the two together
- * -14.1% / -13.6%. At n=8192 the pair accounts for the whole cost of staging B, so
- * there the serialization is the cost and the copies are not.
+ * At large sizes the rendezvous and the copy wait together account for the whole cost
+ * of staging B: the serialization is the cost, not the copies.
  */
 # if defined(OZAKI_WGMMA_BPROBE) && (0 != ((OZAKI_WGMMA_BPROBE) & 1))
 #   undef OZAKI_WGMMA_BSTAGE
@@ -1132,13 +1124,13 @@
  * after the issues to before the next round's barrier, which is where the B buffer
  * and the A registers it protects are first overwritten; the A sets alternate by
  * round and are named, since a runtime index would put them in local memory. The
- * host selects it for the full tile only: -7% GEMM at n=4096 there, but every
- * narrowed tile measured a loss (4-20%, registers cost occupancy or spill).
+ * host selects it for the full tile only: every narrowed tile loses, since the
+ * registers cost occupancy or spill.
  *
  * More than two buffers exist for where the staging is issued, not for the memory:
  * with two, the round being staged is the one the previous round's MMAs are still
- * reading, so the staging cannot start before the drain and its whole cost is exposed
- * (0.48 of 2.86 ms at n=4096). A spare buffer frees it, and the staging moves above
+ * reading, so the staging cannot start before the drain and its whole cost is exposed.
+ * A spare buffer frees it, and the staging moves above
  * the drain to run under those MMAs.
  *
  * How many are needed is an ordering question, not a preference, once the staging is
@@ -1160,8 +1152,8 @@
  * what makes the fourth buffer affordable: it costs shared memory, not registers, and it
  * retires one A set (16 registers per work-item) against unrolling by three. Depth is
  * halved once, at three buffers or more, to hold the two-buffer footprint at 96 KB; the
- * fourth takes it to 128 KB, which measured no worse, unlike the 192 KB that equal depth
- * would ask for (9.67 against 5.45 ms, since A is fetched through L1).
+ * fourth takes it to 128 KB at no loss, unlike the 192 KB that equal depth would ask
+ * for, which costs since A is fetched through L1.
  */
 # if (2 > OZAKI_WGMMA_STAGES) || (4 < OZAKI_WGMMA_STAGES)
 #   error OZAKI_WGMMA_STAGES must be 2, 3 or 4.
@@ -1399,10 +1391,10 @@
  * The barrier before a modulus batch stages its first buffer is not optional: the drain
  * that ends the batch before is wgmma.wait_group.sync.aligned, which is warp-aligned, so
  * one warp can reach this store while another still has MMAs reading the same buffer. It
- * costs one barrier per batch, which does not measure.
+ * costs one barrier per batch, which is negligible.
  *
  * Hoisting this staging above the previous batch's epilogue, to cover the fill that
- * round 0 has no earlier MMAs to hide, was measured and buys nothing at any shape: the
+ * round 0 has no earlier MMAs to hide, buys nothing at any shape: the
  * epilogue is fire-and-forget global stores, so it offers no dependency to hide behind.
  */
 # define OZAKI_CRT_KLOOP_WRS(AS_BASE, BS_BASE, A_PLANE, B_PLANE, K_PAD, N_PAD, MI, NB, PIDX, ACCS, SB, WT, LANE) \
@@ -1801,9 +1793,8 @@
 #   error AMD_LDS_DMA needs fragments of 16 bytes that are contiguous (AMD_MFMA=2, AMD_FRAG).
 # endif
 /**
- * Rounds in local memory: beyond two, the loads run further ahead, which only the direct loads can (the wave
- * awaits them itself). Three with direct loads: the GEMM 6.3, 0, and 1.5 percent faster than with two at
- * n=4096, 8192, and 16384 (CDNA4), never slower.
+ * Rounds in local memory: beyond two, the loads run further ahead, which only the direct loads
+ * can (the wave awaits them itself); three with direct loads, never slower than two.
  */
 # if !defined(AMD_LDS_STAGES)
 #   if (AMD_LDS_DMA)
@@ -2562,28 +2553,27 @@ inline void oz2g_hier_tree_accumulate(const uint* restrict gval, real_t alpha, i
 
 
 /**
- * preprocess_a_crt_dense: A into dense per-modulus residue planes As[p][M_pad][K_pad],
- * sign folded in. Work-group (BK_PRE, BM_PRE, 1), one per row block, looping over K.
+ * preprocess_a_crt_dense: A into dense per-modulus residue planes As[p][M_pad][K_pad], sign
+ * folded in. Work-group (BK_PRE, BM_PRE, 1), one per row block, looping over K.
  *
- * Lanes walk columns in the store pass, which is the axis the NMODULI stores are
- * contiguous along, and rows in the exponent pass through a remapped rank, which
- * is the axis A is contiguous along. Handing the block from one mapping to the
- * other through shared memory measured neutral on one device and +18% on another
- * and is gone; the direct read stays. Every column below K_pad is stored, zeros
- * included, so the host zeroes only the row padding.
+ * Lanes walk columns in the store pass, which is the axis the NMODULI stores are contiguous
+ * along, and rows in the exponent pass through a remapped rank, which is the axis A is
+ * contiguous along. Handing the block from one mapping to the other through shared memory does
+ * not pay, so the read is direct. Every column below K_pad is stored, zeros included, so the
+ * host zeroes only the row padding.
  *
- * OZAKI_APROBE (and OZAKI_BPROBE for preprocess_b_crt_dense) price the phases by
- * compiling one out: 1 the exponent pass, i.e. the first read of the operand, 2 the
- * extraction and the NMODULI plane stores, 4 the store pass's own read. EVERY BIT
- * MAKES THE RESULT WRONG, deliberately: a probe that leaves rsq at 1 did not reach
- * the kernel. Under bit 2 the reads fold into one store per work-item rather than
- * being deleted, and under bit 4 the aligned value is seeded from the indices, so
- * the modular chain is not constant folded and charged to the reads instead.
+ * OZAKI_APROBE (and OZAKI_BPROBE for preprocess_b_crt_dense) price the phases by compiling one
+ * out: 1 the exponent pass, i.e. the first read of the operand, 2 the extraction and the
+ * NMODULI plane stores, 4 the store pass's own read. EVERY BIT MAKES THE RESULT WRONG,
+ * deliberately: a probe that leaves rsq at 1 did not reach the kernel. Under bit 2 the reads
+ * fold into one store per work-item rather than being deleted, and under bit 4 the aligned
+ * value is seeded from the indices, so the modular chain is not constant folded and charged to
+ * the reads instead.
  *
- * One body for the real and the complex (3M) operand: npart is 1, or 2 for interleaved
- * complex values whose parts go to two sets set_stride apart, the imaginary part
- * conjugated where conj asks. The kernels pass constants and the body is inlined, so a
- * real operand compiles as if written alone. Returns the trailing-zero minimum.
+ * One body for the real and the complex (3M) operand: npart is 1, or 2 for interleaved complex
+ * values whose parts go to two sets set_stride apart, the imaginary part conjugated where conj
+ * asks. The kernels pass constants and the body is inlined, so a real operand compiles as if
+ * written alone. Returns the trailing-zero minimum.
  */
 __attribute__((always_inline)) inline int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int conj,
   int M, int K, int lda, int transa, global char* restrict as, long set_stride, global int* restrict expa,
@@ -3232,7 +3222,7 @@ kernel void gemm_crt_fused(
  * blocked residue layout needs no index translation. The register tile's sub-tiles
  * are strided over a third dimension the host sizes to the tile count: a memory-bound
  * pass wants the work-groups a 4x4 register tile takes from a small problem, while
- * a large one already has them and pays per work-group (+30% when split fully).
+ * a large one already has them and pays per work-group.
  *
  * Outputs outside, moduli inside, so only HIER_NGROUPS group values are live and
  * the reconstruction stays in registers. Moduli past NMODULI in a partial group

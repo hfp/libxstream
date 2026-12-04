@@ -259,7 +259,7 @@
     } while (0)
 #endif /* OZAKI_SLICE_BLOCKED */
 
-/* K-loop prefetch: opt-in via OZAKI_PREFETCH=1 (default off on PVC). */
+/* K-loop prefetch is opt-in (OZAKI_PREFETCH=1): it does not pay on the DPAS path */
 #if defined(OZAKI_PREFETCH) && (0 < OZAKI_PREFETCH)
 # define OZAKI_KLOOP_PREFETCH(AS, BS, K, N, M, KOFF, MI, NJ) OZAKI_PREFETCH_TILED(AS, BS, K, N, M, KOFF, MI, NJ)
 #else
@@ -270,7 +270,6 @@
  * Full tiled K-loop: KU-unrolled DPAS with optional prefetch, then remainder.
  * AS, BS: slice pointers for this pair.
  * ACC: int8[RTM*RTN] accumulator array (must be pre-zeroed by caller).
- * OZAKI_PREFETCH: opt-in prefetch (default off - hurts PVC perf).
  */
 #define OZAKI_KLOOP(AS, BS, K_PAD, N_PAD, M, MI, NJ, ACC) \
   do { \

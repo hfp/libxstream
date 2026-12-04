@@ -10,7 +10,7 @@
 /**
  * OpenCL kernels for complex GEMM via block embedding.
  * These kernels handle the pre/post-processing phases, keeping
- * all intermediate buffers on device to avoid unnecessary PCIe transfers.
+ * all intermediate buffers on device to avoid host transfers.
  *
  * Block embedding constructs augmented real matrices:
  *   A_hat = [Ar, -Ai; Ai, Ar]  (2M x 2K)   B_hat = [Br; Bi]  (2K x N)

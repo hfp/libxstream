@@ -52,21 +52,20 @@
 #endif
 
 /**
- * Element format of the preprocessed operands. The residues are the same integers
- * either way and the moduli table does not move: only the carrier changes, and
- * OZAKI_BF16 makes it bf16 so a floating-point matrix engine can consume them,
- * which is the only option left on a device without an integer one.
+ * Element format of the preprocessed operands. The residues are the same integers either way
+ * and the moduli table does not move: only the carrier changes, and OZAKI_BF16 makes it bf16 so
+ * a floating-point matrix engine can consume them, which is the only option left on a device
+ * without an integer one.
  *
- * BOTH operands pay the second byte, for different reasons. B has to: wgmma reads it
- * from shared memory and cp.async cannot convert what it copies. A does not have to,
- * since it goes from global straight into registers and could be widened there, and it
- * was built that way first - but the widening measured at 35% of the kernel against a
- * fraction of that for the traffic, so it carries the fragment's own format too.
+ * BOTH operands pay the second byte, for different reasons. B has to: wgmma reads it from
+ * shared memory and cp.async cannot convert what it copies. A does not have to, since it goes
+ * from global straight into registers and could be widened there, but the widening costs
+ * far more than the extra traffic, so it carries the fragment's own format too.
  *
- * OZAKI_BS_BLOG is the log2 length of a contiguous K-block in ELEMENTS, chosen so a
- * block stays 16 BYTES either way: that is the unit one copy moves and the unit the
- * descriptor counts in, so both formats share one staging loop, one descriptor and
- * one set of tile constants, and a bf16 stage simply spans half the K.
+ * OZAKI_BS_BLOG is the log2 length of a contiguous K-block in ELEMENTS, chosen so a block stays
+ * 16 BYTES either way: that is the unit one copy moves and the unit the descriptor counts in,
+ * so both formats share one staging loop, one descriptor and one set of tile constants, and a
+ * bf16 stage simply spans half the K.
  */
 #if defined(OZAKI_BF16) && (OZAKI_BF16)
 # define OZAKI_AS_ESZ 2
@@ -117,37 +116,32 @@
 /**
  * B storage layout for the preprocessed residue/slice matrices.
  *
- * Default (Intel DPAS, scalar): plain K-major [K_pad][N_pad]. The DPAS path
- * relies on this because the VNNI interleave is applied by the hardware on
- * read (2d_block_read_transform).
+ * Default (Intel DPAS, scalar): plain K-major [K_pad][N_pad]. The DPAS path relies on this
+ * because the VNNI interleave is applied by the hardware on read (2d_block_read_transform).
  *
- * OZAKI_BVNNI (NVIDIA dp4a): pre-interleaved so the 4 K-values a single dp4a
- * consumes are adjacent in memory. A column's 4-value group becomes one
- * aligned uint, turning the 4-way strided gather into a single load.
- * Layout: [K_pad/4][N_pad][4], i.e. quad-of-K major, then column, then the
- * K-phase within the quad. Producer and consumer must agree, so both go
+ * OZAKI_BVNNI (NVIDIA dp4a): pre-interleaved so the 4 K-values a single dp4a consumes are
+ * adjacent in memory. A column's 4-value group becomes one aligned uint, turning the 4-way
+ * strided gather into a single load. Layout: [K_pad/4][N_pad][4], i.e. quad-of-K major, then
+ * column, then the K-phase within the quad. Producer and consumer must agree, so both go
  * through OZAKI_IDX_BS().
  *
- * OZAKI_BKMAJOR (NVIDIA warp-level MMA and dp4a): fully transposed [N_pad][K_pad],
- * i.e. a column's K-values are contiguous; warp-group MMA uses OZAKI_BBLOCK instead.
- * It serves these paths better than the interleave does: a b-fragment's two
- * registers land 16 bytes apart in one segment instead of 4*N_pad apart in two,
- * and a dp4a column becomes 8 consecutive uints.
+ * OZAKI_BKMAJOR (NVIDIA warp-level MMA and dp4a): fully transposed [N_pad][K_pad], i.e. a
+ * column's K-values are contiguous; warp-group MMA uses OZAKI_BBLOCK instead. It serves these
+ * paths better than the interleave does: a b-fragment's two registers land 16 bytes apart in
+ * one segment instead of 4*N_pad apart in two, and a dp4a column becomes 8 consecutive uints.
  *
- * OZAKI_BBLOCK is the interleave one step coarser: 16 consecutive K-values of one
- * column are contiguous, columns are 16 bytes apart. That is the only layout where
- * BOTH sides are coalesced and the consumer can move 16 bytes per copy - K-major
- * gives the consumer its 16 bytes but scatters the producer, the 4-byte interleave
- * coalesces both but forces four times the copies, and copy count is what the
- * warp-group loop is bound by (splitting A's copies four ways cost 107%).
+ * OZAKI_BBLOCK is the interleave one step coarser: 16 consecutive K-values of one column are
+ * contiguous, columns are 16 bytes apart. That is the only layout where BOTH sides are
+ * coalesced and the consumer can move 16 bytes per copy - K-major gives the consumer its 16
+ * bytes but scatters the producer, the 4-byte interleave coalesces both but forces four times
+ * the copies, and copy count is what the warp-group loop is bound by.
  *
- * OZAKI_ABLOCK (warp-group MMA with A in registers): A permuted into the fragment
- * order the instruction wants, so the four registers one lane holds are 16
- * contiguous bytes and the load is a single vector fetch of a 512-byte run per
- * warp. Row-major A instead needs four 4-byte loads per lane, each touching eight
- * 32-byte sectors at half efficiency, which measured 2.77 against 2.34 ms of GEMM
- * at n=4096. A 16x32-byte block holds one k=32 fragment; within it the byte for
- * (row, k) belongs to the lane and register that OZAKI_WGMMA_ALOAD reads it from.
+ * OZAKI_ABLOCK (warp-group MMA with A in registers): A permuted into the fragment order the
+ * instruction wants, so the four registers one lane holds are 16 contiguous bytes and the load
+ * is a single vector fetch of a 512-byte run per warp. Row-major A instead needs four 4-byte
+ * loads per lane, each touching eight 32-byte sectors at half efficiency. A 16x32-byte block
+ * holds one k=32 fragment; within it the byte for (row, k) belongs to the lane and register
+ * that OZAKI_WGMMA_ALOAD reads it from.
  */
 #if defined(OZAKI_ABLOCK) && (2 == OZAKI_ABLOCK)
 /**
@@ -173,18 +167,17 @@
 #elif defined(OZAKI_ABLOCK) && (OZAKI_ABLOCK)
 # if defined(OZAKI_BF16) && (OZAKI_BF16)
 /**
- * An ELEMENT index, A being two bytes per element here: 16 rows x 16 K per warp, so a
- * lane's eight elements are sixteen contiguous bytes and one vector load per
- * instruction, the same request the int8 path makes.
+ * An ELEMENT index, A being two bytes per element here: 16 rows x 16 K per warp, so a lane's
+ * eight elements are sixteen contiguous bytes and one vector load per instruction, the same
+ * request the int8 path makes.
  *
- * A is the one operand stored in the fragment's own carrier rather than widened on the
- * way in. Widening it in registers keeps A's traffic at int8's, which is why it was
- * built that way first, but the widening MEASURED at 35% of the kernel while the extra
- * traffic costs a fraction of that: the residues are bytes, so the conversion is one
- * cvt per element and there are eight per lane per instruction, against one load.
+ * A is the one operand stored in the fragment's own carrier rather than widened on the way in.
+ * Widening it in registers would keep A's traffic at int8's, but the widening costs far more
+ * than the extra traffic: the residues are bytes, so the conversion is one cvt per element and
+ * there are eight per lane per instruction, against one load.
  *
- * The three bits below the lane select the element the way the fragment orders it: the
- * k-phase within a register, then the row half, then the k half.
+ * The three bits below the lane select the element the way the fragment orders it: the k-phase
+ * within a register, then the row half, then the k half.
  */
 #  define OZAKI_IDX_AS(ROW, COL, K_PAD) \
     (((((long)(ROW) >> 4) * ((K_PAD) >> 4) + ((COL) >> 4)) << 8) \
@@ -201,9 +194,9 @@
 #elif defined(AMD_FRAG) && (AMD_FRAG)
 /**
  * AMD matrix cores: blocks of XMX_M (32) rows by AMD_MM_KSTEP of K, row-major within. The
- * fragments a wave loads for one instruction are then one block, i.e., contiguous
- * memory and whole cache lines, where row-major A makes every load a gather over
- * XMX_M rows (measured about four times the time of a contiguous load, cached or not).
+ * fragments a wave loads for one instruction are then one block, i.e., contiguous memory and
+ * whole cache lines, where row-major A makes every load a gather over XMX_M rows (far slower
+ * than a contiguous load, cached or not).
  */
 # define OZAKI_IDX_AS(ROW, COL, K_PAD) \
     (((((long)((ROW) >> 5) * ((K_PAD) >> AMD_MM_KLOG) + ((COL) >> AMD_MM_KLOG)) << 5 | ((ROW) & 31)) << AMD_MM_KLOG) \
@@ -269,7 +262,7 @@
 
 /**
  * Hardware sub-tile dimensions.
- * Intel DPAS (PVC XMX):  8 rows x 16 cols, K=32  (SG=16)
+ * Intel DPAS:            8 rows x 16 cols, K=32  (SG=16)
  * NVIDIA dp4a:           8 rows x 16 cols, K=32  (SG=16)
  * NVIDIA MMA m16n8k32:  16 rows x  8 cols, K=32  (SG=32)
  * AMD MFMA 32x32:       32 rows x 32 cols, K=32  (SG=64)
@@ -1019,7 +1012,7 @@
  * A is loaded row-identically by every lane of the sub-group (the row index
  * carries no SGLID term) and the hardware serves that from one broadcast, so
  * the buffering costs registers without saving traffic. Streaming A per row
- * instead (footprint 8 rather than 64*RTM) was measured slower at every
+ * instead (footprint 8 rather than 64*RTM) is slower at every
  * RTM/RTN/KU combination, so the pre-loaded form is kept deliberately.
  */
 # define OZAKI_DPAS_TILED(AS, BS, K_PAD, N_PAD, MI, NJ, KOFF, M_HT, ACC) \
