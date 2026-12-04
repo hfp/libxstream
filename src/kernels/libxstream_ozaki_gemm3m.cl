@@ -8,31 +8,13 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 /**
- * OpenCL kernels for complex GEMM via block embedding.
- * These kernels handle the pre/post-processing phases, keeping
- * all intermediate buffers on device to avoid host transfers.
- *
- * Block embedding constructs augmented real matrices:
- *   A_hat = [Ar, -Ai; Ai, Ar]  (2M x 2K)   B_hat = [Br; Bi]  (2K x N)
- * so that A_hat * B_hat = [Re(A*B); Im(A*B)]  (2M x N).
- *
- * A single real GEMM of size (2M) x N x (2K) produces both real and
- * imaginary parts with naturally shared Ozaki exponent bases.
- *
- * Compile-time parameters (-D):
- *   USE_DOUBLE - if 1, fp64 (double-complex); otherwise fp32 (single-complex)
+ * Complex GEMM by block embedding: A_hat = [Ar, -Ai; Ai, Ar] (2M x 2K) times B_hat = [Br; Bi]
+ * (2K x N) gives [Re(A*B); Im(A*B)] (2M x N) in one real GEMM, so both parts share the Ozaki
+ * exponent bases; intermediates stay on the device.
  */
 #include "../../libxstream/opencl/libxstream_common.h"
 
-/**
- * Construct block-augmented A_hat from interleaved complex A.
- *
- * For transa=0 ('N'): A_hat = [Ar, -Ai; Ai, Ar]  (2*a_rows x 2*a_cols)
- * For transa=1 ('T'): A_hat = [Ar, Ai; -Ai, Ar]   (2*a_rows x 2*a_cols)
- *
- * Input:  z[i,j] stored as z[2*(i + j*ldz)], z[2*(i + j*ldz) + 1]
- * Output: a_hat[2*a_rows x 2*a_cols], column-major, ld = 2*a_rows
- */
+/* A_hat = [Ar, -Ai; Ai, Ar] for 'N', [Ar, Ai; -Ai, Ar] for 'T'; column-major, ld = 2*a_rows */
 kernel void zgemm_block_construct_a(
   global const real_t* restrict z, global real_t* restrict a_hat,
   int a_rows, int a_cols, int ldz, int transa)
@@ -46,12 +28,10 @@ kernel void zgemm_block_construct_a(
     const real_t re = z[z_base];
     const real_t im = z[z_base + 1];
 
-    /* Left half: column j */
     const size_t left = i + (size_t)j * lda_hat;
     a_hat[left] = re;                                       /* Q1: Ar */
     a_hat[left + a_rows] = transa ? -im : im;               /* Q3 */
 
-    /* Right half: column a_cols + j */
     const size_t right = i + (size_t)(a_cols + j) * lda_hat;
     a_hat[right] = transa ? im : -im;                       /* Q2 */
     a_hat[right + a_rows] = re;                             /* Q4: Ar */
@@ -59,14 +39,7 @@ kernel void zgemm_block_construct_a(
 }
 
 
-/**
- * Construct block-augmented B_hat from interleaved complex B (transb=0, 'N').
- *
- * B_hat = [Br; Bi]  (2*b_rows x b_cols), stacked vertically.
- *
- * Input:  z[k,j] stored as z[2*(k + j*ldz)], z[2*(k + j*ldz) + 1]
- * Output: b_hat[2*b_rows x b_cols], column-major, ld = 2*b_rows
- */
+/* B_hat = [Br; Bi] stacked, ld = 2*b_rows; Bi negated for 'C' */
 kernel void zgemm_block_construct_b_n(
   global const real_t* restrict z, global real_t* restrict b_hat,
   int b_rows, int b_cols, int ldz, int conj)
@@ -85,14 +58,7 @@ kernel void zgemm_block_construct_b_n(
 }
 
 
-/**
- * Construct block-augmented B_hat from interleaved complex B (transb=1, 'T').
- *
- * B_hat = [Br, Bi]  (b_rows x 2*b_cols), placed side by side.
- *
- * Input:  z[j,k] stored as z[2*(j + k*ldz)], z[2*(j + k*ldz) + 1]
- * Output: b_hat[b_rows x 2*b_cols], column-major, ld = b_rows
- */
+/* B_hat = [Br, Bi] side by side, ld = b_rows; Bi negated for 'C' */
 kernel void zgemm_block_construct_b_t(
   global const real_t* restrict z, global real_t* restrict b_hat,
   int b_rows, int b_cols, int ldz, int conj)
@@ -111,14 +77,7 @@ kernel void zgemm_block_construct_b_t(
 }
 
 
-/**
- * Finalize: extract Re/Im from block result C_hat (2M x N),
- * apply complex alpha/beta, write to interleaved output C.
- *
- * C_hat layout (2M x N, column-major, ld = 2*M):
- *   Rows 0..M-1   = Re(A*B)
- *   Rows M..2M-1  = Im(A*B)
- */
+/* C_hat rows 0..M-1 hold Re(A*B), rows M..2M-1 Im(A*B), ld = 2*M; alpha and beta are complex */
 kernel void zgemm_block_finalize(global real_t* restrict c,
   global const real_t* restrict c_hat,
   int M, int N, int ldc, real_t ar, real_t ai, real_t br, real_t bi)

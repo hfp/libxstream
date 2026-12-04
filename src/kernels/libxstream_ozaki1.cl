@@ -22,10 +22,9 @@
 # define BN 256
 #endif
 /**
- * The two bits of OZAKI_FLAGS, one define each rather than one combined value,
- * so that the kernel names the same configurations as the host pair loop:
- * OZAKI_TRI starts the inner slice at sa, OZAKI_SYM adds the transposed product
- * of every off-diagonal pair. Both clear (the default) is the full S^2 loop.
+ * OZAKI_FLAGS as two defines so the kernel names the same configurations as the host pair loop:
+ * OZAKI_TRI starts the inner slice at sa, OZAKI_SYM adds the transposed product of every
+ * off-diagonal pair; both clear is the full S^2 loop.
  */
 #if !defined(OZAKI_TRI)
 # define OZAKI_TRI 0
@@ -43,12 +42,10 @@
 # define NSLICES 8
 #endif
 /**
- * Slice blocking for the pair loop.  The unblocked nest re-streams slice sa's
- * A panel once per sb, so p slices cost p*p panel loads where p distinct
- * panels exist.  Blocking sa and sb by OZAKI_SB hoists the fragment loads out
- * of the pair dimension: loads drop by OZAKI_SB at the cost of OZAKI_SB^2
- * accumulator sets held concurrently.  Requires the split load/compute macros,
- * so it is Intel-only; other paths keep the unblocked nest.
+ * Slice blocking for the pair loop. The unblocked nest re-streams slice sa's A panel once per
+ * sb, so p slices cost p*p panel loads where p distinct panels exist. Blocking sa and sb by
+ * OZAKI_SB hoists the fragment loads out of the pair dimension: loads drop by OZAKI_SB at the
+ * cost of OZAKI_SB^2 accumulator sets held concurrently.
  */
 #if !defined(OZAKI_SB)
 # define OZAKI_SB 1
@@ -63,8 +60,7 @@
 # define SG 16
 #endif
 
-/* DPAS tile dimensions are in libxstream_ozaki_common.cl (XMX_M=8, XMX_N=16); the
- * sub-tiles per work-group dimension account for register tiling */
+/* sub-tiles per work-group dimension, after register tiling */
 #define NTM (BM / (XMX_M * RTM))
 #define NTN (BN / (XMX_N * RTN))
 
@@ -95,12 +91,7 @@
 # define OZAKI_SLICE_BLOCKED
 #endif
 
-/**
- * Bounds checks are OFF by default for performance.
- * Set -DOZAKI_BOUNDS=1 to enable per-element M/N guards
- * in gemm_fused (exponent caching, C load/store, scaling).
- * OFF requires host-side C buffer padded to tile boundaries.
- */
+/* without OZAKI_BOUNDS=1 the host must pad C to tile boundaries */
 #if defined(OZAKI_BOUNDS) && (OZAKI_BOUNDS)
 # define OZAKI_IN_BOUNDS(R, M, COL, N) ((R) < (M) && (COL) < (N))
 #else
@@ -132,13 +123,7 @@
 #endif
 
 
-/**
- * Composable macros (DBM-style factoring). Each is a do{...}while(0) block for
- * use in kernel functions.
- *
- * This one extracts NSLICES int8 digits from an aligned mantissa into DST:
- * DST[s * SS + ROW * RS + COL] = digit(s).
- */
+/* DST[s * SS + ROW * RS + COL] = digit s, for every slice */
 #define OZAKI_EXTRACT_SLICES(ALIGNED, SIGN, DST, SS, RS, ROW, COL) \
   do { \
     SINT s_; \
@@ -148,7 +133,6 @@
     } \
   } while (0)
 
-/* Zero NSLICES entries at the given position. */
 #define OZAKI_ZERO_SLICES(DST, SS, RS, ROW, COL) \
   do { \
     SINT s_; \
@@ -159,9 +143,8 @@
   } while (0)
 
 /**
- * Scalar accumulator DPAS: individual int8 variables instead of an array.
- * Helps IGC keep accumulators in GRFs instead of lowering to stack.
- * Only for RTM=4 RTN=2 (the hot path).
+ * Named accumulators instead of an array keep IGC from lowering them to the stack (RTM=4, RTN=2
+ * only)
  */
 #if defined(OZAKI_SCALAR_ACC) && (OZAKI_SCALAR_ACC) && (RTM == 4) && (RTN == 2) && defined(OZAKI_USE_OCL_KLOOP)
 # define OZAKI_SC_DPAS(AS, BS, K_PAD, N_PAD, MI, NJ, KOFF, M_HT, C00, C01, C10, C11, C20, C21, C30, C31) \
@@ -218,14 +201,9 @@
 
 #if defined(OZAKI_SLICE_BLOCKED)
 /**
- * Slice-blocked K-loop: one K-step loads the A fragments of NA slices and the
- * B fragments of NB slices, then issues every (ia, ib) sub-tile product from
- * registers.  Load messages per K-step drop from 2*NA*NB (unblocked, one pair
- * at a time) to NA+NB.
- *
- * AS_BASE/BS_BASE are the slice-0 panels, A_STRIDE/B_STRIDE the per-slice
- * strides, SA0/SB0 the first slice of each block.  ACC holds NA*NB
- * accumulator groups of RTM*RTN each, indexed (ia * NB + ib).
+ * One K-step loads the fragments of OZAKI_SB slices per side once and issues every pair's
+ * product from registers (2*OZAKI_SB^2 load messages become 2*OZAKI_SB). ACC holds OZAKI_SB^2
+ * groups of RTM*RTN, indexed ia * OZAKI_SB + ib.
  */
 # define OZAKI_KSTEP_BLOCKED(AS_BASE, BS_BASE, A_STRIDE, B_STRIDE, SA0, SB0, K_PAD, N_PAD, M, MI, NJ, KOFF, ACC) \
     do { \
@@ -266,11 +244,7 @@
 # define OZAKI_KLOOP_PREFETCH(AS, BS, K, N, M, KOFF, MI, NJ)
 #endif
 
-/**
- * Full tiled K-loop: KU-unrolled DPAS with optional prefetch, then remainder.
- * AS, BS: slice pointers for this pair.
- * ACC: int8[RTM*RTN] accumulator array (must be pre-zeroed by caller).
- */
+/* ACC must be zeroed by the caller */
 #define OZAKI_KLOOP(AS, BS, K_PAD, N_PAD, M, MI, NJ, ACC) \
   do { \
     int k_l_; \
@@ -327,12 +301,8 @@
 #else /* non-MMA paths: dp4a / Intel DPAS / scalar */
 
 /**
- * Scale i32 accumulator + accumulate into register-resident fp C with
- * pre-cached FP exponent scales in registers.
- * EA is a real_t array[XMX_M], EB is a real_t scalar (FP scale factors).
- * PAIR_SCALE = alpha * EXP2I(low_sa + low_sb - 2*MANT_BITS), safe from
- * underflow because preprocessing stores 2^(exp-BIAS) not 2^exp.
- * Avoids re-reading expa/expb from global memory for every pair.
+ * PAIR_SCALE = alpha * 2^(low_sa + low_sb - 2*MANT_BITS) cannot underflow because preprocessing
+ * stores 2^(exp-BIAS), not 2^exp.
  */
 #define OZAKI_GEMM_ACCUM_CACHED(DOT, EA, EB, C, M, N, MI, COL, PAIR_SCALE) \
   do { \
@@ -352,10 +322,6 @@
     } \
   } while (0)
 
-/**
- * Tile-by-tile scale+flush: read C tile, accumulate scaled i32 result,
- * write C tile back.  ACC is an int8 array indexed by [rm*RTN+rn].
- */
 #define OZAKI_SCALE_FLUSH(ACC, C_PTR, LDC, EA_CACHE, EB_CACHE, MI_BASE, NJ_BASE, SG_LID, M, N, PAIR_SCALE) \
   do { \
     int rm_sf_, rn_sf_; \
@@ -388,15 +354,8 @@
 
 
 /**
- * preprocess_a_dense: decompose A into dense per-slice int8 matrices.
- *
- * Output layout: As[s * M_pad * K_pad + row * K_pad + col].
- * For 2D block read of A[8x32]: surface width = K_pad, height = M_pad.
- * K_pad must be >= 64 for 2D block I/O alignment.
- *
- * Work-group: (BM_PRE, BK_PRE, 1).
- * Dispatch: global_a[1] = BK_PRE (single WG in K) - the kernel loops
- * over K internally so that the local max exponent IS the global max.
+ * One work-group spans K (global_a[1] = BK_PRE), so its max exponent is the row's; K_pad >= 64
+ * for 2D block I/O.
  */
 __attribute__((reqd_work_group_size(BM_PRE, BK_PRE, 1))) REQD_SG
 kernel void
@@ -435,10 +394,7 @@ preprocess_a_dense(CONSTANT const real_t* restrict a_base, int a_index, int M, i
   }
   barrier(CLK_LOCAL_MEM_FENCE);
 
-  /**
-   * Write global max exponent as FP scale: 2^(max_exp - BIAS).
-   * EXP2I arg range: [-(BPM-MANT)..BPM-MANT] i.e. [-1022..1023] for f64.
-   */
+  /* stored as 2^(max_exp - BIAS): EXP2I takes [-1022..1023] for f64 */
   if (0 == kk && row < M) {
     expa[row] = EXP2I(row_max_exp[mi] - (BIAS_PLUS_MANT - MANT_BITS));
   }
@@ -473,18 +429,8 @@ preprocess_a_dense(CONSTANT const real_t* restrict a_base, int a_index, int M, i
 
 
 /**
- * preprocess_b_dense: decompose B into dense per-slice int8 matrices.
- *
- * Output layout: Bs[s][K_pad][N_pad] - K_pad rows, N_pad columns per slice.
- *   N_pad must be >= 64 for 2D block I/O.
- *   Stored row-major (K-major): Bs_s[k * N_pad + n].
- *   Full: Bs[s * K_pad * N_pad + k * N_pad + n].
- *
- * For DPAS B-side (VNNI transform read): surface width = N_pad bytes,
- * height = K_pad rows.  N_pad >= 64 required.
- *
- * Work-group: (BN_PRE, BK_PRE, 1).
- * Dispatch: global_b[1] = BK_PRE (single WG in K) - loops internally.
+ * As preprocess_a_dense for B: one work-group spans K; per slice [K_pad][N_pad] K-major, N_pad
+ * >= 64 for the VNNI-transform read.
  */
 __attribute__((reqd_work_group_size(BN_PRE, BK_PRE, 1))) REQD_SG
 kernel void
@@ -522,7 +468,6 @@ preprocess_b_dense(CONSTANT const real_t* restrict b_base, int b_index, int N, i
   }
   barrier(CLK_LOCAL_MEM_FENCE);
 
-  /* Write global max exponent as FP scale: 2^(max_exp - BIAS). */
   if (0 == kk && col < N) {
     expb[col] = EXP2I(col_max_exp[nj] - (BIAS_PLUS_MANT - MANT_BITS));
   }
@@ -584,10 +529,6 @@ kernel void gemm_fused(
   const long b_stride = (long)K_pad * N_pad;
   SINT sa;
 
-  /**
-   * Pre-cache FP exponent scales in registers: avoid re-reading from
-   * global memory per pair.  Preprocessing stores 2^(max_exp - BIAS).
-   */
   real_t ea_cache[RTM * XMX_M];
   real_t eb_cache[RTN * OZAKI_FRAG_NCOL];
   {
@@ -641,14 +582,11 @@ kernel void gemm_fused(
 
 #if defined(OZAKI_SLICE_BLOCKED)
   /**
-   * Slice-blocked pair loop.  Each (sa0, sb0) block covers up to OZAKI_SB
-   * consecutive slices per side and shares the loaded fragments across all
-   * pairs inside it.  The block bounds are compile-time constants, so the
-   * cutoff predication below folds away entirely; only the tail blocks (where
-   * NSLICES or the cutoff truncates the block) retain a narrower extent.
-   *
-   * Square traversal only: without OZAKI_TRI the mirror pair is a separate
-   * (sa, sb) block entry, so no in-block transpose term is needed.
+   * Each (sa0, sb0) block covers up to OZAKI_SB consecutive slices per side and shares the
+   * loaded fragments across all pairs inside it. The block bounds are compile-time constants,
+   * so the cutoff predication below folds away; only the tail blocks keep a narrower extent.
+   * Square traversal only: without OZAKI_TRI the mirror pair is a separate (sa, sb) block
+   * entry.
    */
   for (sa = 0; sa < (SINT)NSLICES && (int)sa <= OZAKI_CUTOFF; sa += OZAKI_SB) {
     SINT sb0;
@@ -659,10 +597,9 @@ kernel void gemm_fused(
       for (ia = 0; ia < OZAKI_SB * OZAKI_SB * RTM * RTN; ++ia) c_blk[ia] = OZAKI_ACC_ZERO;
       OZAKI_KLOOP_BLOCKED(as, bs, a_stride, b_stride, sa, sb0, K_pad, N_pad, M, mi_base, nj_base, c_blk);
       /**
-       * Every slice of the block is loaded and multiplied unconditionally --
-       * OZAKI_SB divides NSLICES, so the indices stay in range - and pairs
-       * past the cutoff are simply not flushed.  Their products are dead work
-       * on the tail blocks only, which is why OZAKI_SB stays small.
+       * Every slice of the block is multiplied unconditionally (OZAKI_SB divides NSLICES, so
+       * indices stay in range) and pairs past the cutoff are not flushed: dead work on the tail
+       * blocks only, which is why OZAKI_SB stays small.
        */
       UNROLL_FORCE(OZAKI_SB) for (ia = 0; ia < OZAKI_SB; ++ia) {
         const int high_a = MANT_BITS - (7 * ((int)sa + ia));
@@ -696,7 +633,6 @@ kernel void gemm_fused(
         CONSTANT const char* as_sb = as + (long)sb * a_stride;
         CONSTANT const char* bs_sb = bs + (long)sb * b_stride;
 
-        /* (sa, sb) K-loop - unrolled by KU */
 #if defined(OZAKI_FRAGACC)
         {
           OZAKI_ACC_T c_acc[RTM * RTN];
@@ -726,7 +662,6 @@ kernel void gemm_fused(
           OZAKI_SCALE_FLUSH(c_acc, c, ldc, ea_cache, eb_cache, mi_base, nj_base, sg_lid, M, N, pair_scale);
         }
 #elif defined(OZAKI_SCALAR_ACC) && (OZAKI_SCALAR_ACC) && (RTM == 4) && (RTN == 2) && defined(OZAKI_USE_OCL_KLOOP)
-        /* Scalar accumulator K-loop. */
         {
           OZAKI_ACC_T sc00 = OZAKI_ACC_ZERO, sc01 = OZAKI_ACC_ZERO;
           OZAKI_ACC_T sc10 = OZAKI_ACC_ZERO, sc11 = OZAKI_ACC_ZERO;
@@ -760,7 +695,6 @@ kernel void gemm_fused(
           OZAKI_SCALE_FLUSH(c_acc_sc, c, ldc, ea_cache, eb_cache, mi_base, nj_base, sg_lid, M, N, pair_scale);
         }
 #elif defined(OZAKI_USE_OCL_KLOOP)
-        /* OCL K-loop: per-pair compute + scale+flush. */
         {
           OZAKI_ACC_T c_acc[RTM * RTN];
           {
@@ -814,7 +748,6 @@ kernel void gemm_fused(
               }
             }
           }
-          /* Scale and accumulate into register C (cached exponents) */
           {
             int rm, rn;
             UNROLL_FORCE(RTM) for (rm = 0; rm < RTM; ++rm) {
@@ -833,7 +766,6 @@ kernel void gemm_fused(
 #endif /* OZAKI_SLICE_BLOCKED */
 
 #if !defined(OZAKI_USE_OCL_KLOOP) && !defined(OZAKI_FRAGACC)
-  /* Final write: register C -> global C */
   {
     int rm, rn;
     UNROLL_FORCE(RTM) for (rm = 0; rm < RTM; ++rm) {

@@ -39,11 +39,6 @@
  * accumulation window; being signed it leaves OZAKI_U8 off, and the two are the only
  * valid states. KGROUPS > 0 inserts a Barrett reduction every KGROUPS * BK steps for
  * a K the accumulator cannot cover.
- *
- * Compile-time parameters (-D): BM, BN (output tile), BK (K per MMA step),
- * RTM, RTN (register tiling), KU, SG, NMODULI, MANT_BITS, BIAS_PLUS_MANT,
- * USE_DOUBLE, BM_PRE, BN_PRE, BK_PRE, and the hierarchical tables the host
- * emits (HIER_*).
  */
 
 #if !defined(BM)
@@ -123,9 +118,7 @@
 # endif
 #endif
 
-/* DPAS tile dimensions and the accumulator fragment layout are in
- * libxstream_ozaki_common.cl; the sub-tiles per work-group dimension account for
- * register tiling */
+/* sub-tiles per work-group dimension, after register tiling */
 #define NTM (BM / (XMX_M * RTM))
 #define NTN (BN / (XMX_N * RTN))
 
@@ -144,31 +137,19 @@
 # define OZAKI_IN_BOUNDS(R, M, COL, N) ((void)(R), (void)(M), (void)(COL), (void)(N), 1)
 #endif
 
-/**
- * OZAKI_FIRST: compile-time specialization for first-tile (C = 0 + result)
- * vs accumulate (C = C_old + result).  When defined, the kernel ignores
- * the `first` runtime argument and uses this value instead.
- */
+/* OZAKI_FIRST overrides the runtime first argument (C = result rather than C + result) */
 #if defined(OZAKI_FIRST)
 # define OZAKI_IS_FIRST(ARG) (OZAKI_FIRST)
 #else
 # define OZAKI_IS_FIRST(ARG) (ARG)
 #endif
 
-/**
- * OZAKI_ALPHA_ONE: compile-time specialization for alpha==1.0.
- * Eliminates the multiply when alpha is known to be unity.
- */
 #if defined(OZAKI_ALPHA_ONE) && (OZAKI_ALPHA_ONE)
 # define OZAKI_ALPHA_MUL(A, X) (X)
 #else
 # define OZAKI_ALPHA_MUL(A, X) ((A) * (X))
 #endif
 
-/**
- * Transpose specialization: when OZAKI_TRANSA / OZAKI_TRANSB are defined
- * at compile time, the ternary index computation becomes straight-line.
- */
 #if defined(OZAKI_TRANSA)
 # define OZAKI_IDX_A(ROW, COL, LD) ((OZAKI_TRANSA) ? ((ROW) * (LD) + (COL)) : ((COL) * (LD) + (ROW)))
 #else
@@ -727,13 +708,7 @@
     } \
   } while (0)
 
-/**
- * K-loop inner body: prefetch + DPAS for PB batched moduli.
- * AS_BASE, BS_BASE: base pointers for all modulus planes.
- * A_PLANE, B_PLANE: per-modulus plane offsets.
- * PIDX_BASE: first modulus in current batch.
- * ACC: OZAKI_ACC_T array of PB*RTM*RTN accumulators.
- */
+/* ACC holds PB*RTM*RTN accumulators, PIDX_BASE being the batch's first modulus */
 #define OZAKI_CRT_KSTEP(AS_BASE, BS_BASE, A_PLANE, B_PLANE, K_PAD, N_PAD, M, MI, NJ, KOFF, PIDX_BASE, ACC) \
   do { \
     SINT bi_k_; \
@@ -824,8 +799,7 @@
  * The fence pair every issue needs: one orders the shared stores against the async
  * proxy the instruction reads them through, the other orders the accumulators against
  * the warp group. Both hold for a whole round, so they are issued once per round
- * instead of once per instruction. OZAKI_WGMMA_HFENCE=0 restores the per-issue
- * placement the port started with.
+ * instead of once per instruction. OZAKI_WGMMA_HFENCE=0 fences per issue instead.
  */
 # define OZAKI_WGMMA_FENCE() __asm__ volatile("// WGMMA_FENCE" ::: "memory")
 # if !defined(OZAKI_WGMMA_HFENCE)
@@ -846,8 +820,8 @@
  * round's copies at all. One commit per round makes a round the unit, and then
  * OZAKI_WGMMA_NWAIT=1 keeps the previous round's MMAs running while this round stages.
  * Safe with two buffers: the buffer being written belongs to two rounds back, while
- * the group still in flight is one round back. OZAKI_WGMMA_HCOMMIT=0 restores the
- * per-issue commit, where only NWAIT=0 is meaningful.
+ * the group still in flight is one round back. OZAKI_WGMMA_HCOMMIT=0 commits
+ * per issue, where only NWAIT=0 is meaningful.
  */
 # define OZAKI_WGMMA_COMMIT_MARK() __asm__ volatile("// WGMMA_COMMIT" ::: "memory")
 # if !defined(OZAKI_WGMMA_HCOMMIT)
@@ -1162,7 +1136,7 @@
  * The ring is static local memory, so its size is a build-time property and has to be
  * refused here rather than discovered: at 256 KB it still built and then computed
  * garbage, which is the one outcome worse than not building. 128 KB is what the
- * reachability probe validates (ozaki_wgmma_probe), so that is the bound.
+ * reachability probe validates (libxstream_ozaki_wgmma_probe), so that is the bound.
  */
 # if ((OZAKI_WGMMA_STAGES) * (WBSZ) * 16) > 131072
 #   error the staged ring exceeds the shared memory the reachability probe validates.
@@ -2216,19 +2190,17 @@
 
 
 /**
- * CRT moduli, Barrett constants, pow32_mod, and Garner inverse table.
+ * CRT moduli, Barrett constants, pow32_mod, and Garner inverse table. Snake-draft interleaving
+ * balances the HIER group products; the power-of-two modulus sits at POW2_PIDX (last in group
+ * 0) for the bitmask fast path.
  *
- * Snake-draft interleaving balances HIER group products.
- * Power-of-2 modulus at POW2_PIDX (last in group 0) for bitmask fast path.
+ * ONE table, whatever the representation: 20 pairwise coprime integers <= 256, with 256=2^8,
+ * 243=3^5 and 169=13^2 the prime powers among them. Safe K without KGROUPS is ~33K (255^2 * 32
+ * per DPAS step). Symmetric residues sign these same moduli rather than moving to smaller ones:
+ * signing the larger moduli carries the same bit budget in three fewer of them.
  *
- * ONE table, whatever the representation: 20 pairwise coprime integers <= 256, with
- * 256=2^8, 243=3^5 and 169=13^2 the prime powers among them. Safe K without KGROUPS is
- * ~33K (255^2 * 32 per DPAS step). Symmetric residues sign these same moduli rather
- * than moving to smaller ones, which is what retired the second table: signing the
- * larger moduli carries the same bit budget in three fewer of them.
- *
- * The host keeps its own copy and derives the truncation, POW2_PIDX and the
- * reconstruction tables from it, so the two must agree and nothing checks that they do.
+ * The host keeps its own copy and derives the truncation, POW2_PIDX and the reconstruction
+ * tables from it, so the two must agree and nothing checks that they do.
  */
 constant ushort oz2g_moduli[] = {211, 199, 163, 256, 251, 223, 197, 167, 243, 227, 193, 169, 241, 229, 191, 173, 239, 233, 181, 179};
 
@@ -2288,9 +2260,8 @@ inline uint oz2g_mod(uint x, SINT pidx)
 
 
 /**
- * Modular reduction for aligned mantissa (up to 53 bits for FP64, 24 for FP32).
- * Decomposes x = hi*2^32 + lo, reduces each part via 32-bit Barrett,
- * then combines.  Avoids expensive 64-bit integer division.
+ * x = hi * 2^32 + lo, each part reduced by 32-bit Barrett: no 64-bit division for the aligned
+ * mantissa (53 bits in fp64, 24 in fp32)
  */
 inline uint oz2g_mod64(ulong x, SINT pidx)
 {
@@ -2447,13 +2418,12 @@ typedef char oz2g_hier_tables_check[(sizeof(oz2g_hier_gprod) == HIER_NGROUPS * s
   && sizeof(oz2g_hier_l2inv) == HIER_NGROUPS * HIER_NGROUPS * sizeof(uint)) ? 1 : -1];
 
 /**
- * Level-2 Barrett reduction: x mod gprod[gidx]. A device compiler was found to get
- * the 64-bit mul_hi wrong once an operand is a compile-time constant, which the
- * table entry becomes when the group loop is unrolled, and every hierarchical
- * reconstruction then returned garbage. The host probes for it (ozaki_mulhi_probe)
- * and sets OZAKI_MULHI, which takes the high half from 32-bit halves instead.
- * Reading the constant through a volatile is not an alternative: it gave the right
- * value in a small kernel, and crashed that same compiler in this one.
+ * Level-2 Barrett reduction: x mod gprod[gidx]. A device compiler gets the 64-bit mul_hi wrong
+ * once an operand is a compile-time constant, which the table entry becomes when the group loop
+ * is unrolled, and every hierarchical reconstruction then returns garbage. The host probes for
+ * it (libxstream_ozaki_mulhi_probe) and sets OZAKI_MULHI, which takes the high half from 32-bit
+ * halves instead. Reading the constant through a volatile is not an alternative: it gives the
+ * right value in a small kernel and crashes that same compiler in this one.
  */
 inline uint oz2g_mod_l2(ulong x, int gidx)
 {
@@ -2686,13 +2656,7 @@ kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a
 
 
 /**
- * preprocess_b_crt_dense: decompose B into dense per-modulus CRT residue matrices, by
- * the B side of oz2g_prep_a (same parts, same return).
- *
- * Output layout: Bs[pidx][K_pad][N_pad] - K-major, N_pad >= 64 for 2D block I/O.
- *
- * Work-group: (BN_PRE, BK_PRE, 1).
- * Dispatch: global[1] = BK_PRE (single WG in K) - loops internally.
+ * The B side of oz2g_prep_a (same parts, same return); the residue layout follows OZAKI_IDX_BS.
  */
 __attribute__((always_inline)) inline int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int conj,
   int N, int K, int ldb, int transb, global char* restrict bs, long set_stride, global int* restrict expb,

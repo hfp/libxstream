@@ -11,19 +11,8 @@
 #define OZAKI_COMMON_CL
 
 /**
- * Shared primitives for all Ozaki kernel files.
- *
- * Provides:
- *   CONSTANT            - address-space qualifier (global or __constant)
- *   OZAKI_DPAS          - one DPAS step (2D block I/O + MAD)
- *   ieee_decompose()    - IEEE-754 -> (sign, biased exponent, mantissa)
- *   ozaki_slice_digit() - extract a 7-bit signed digit from aligned mantissa
- *
- * OZAKI_U8 (compile-time):
- *   0 or undefined: signed i8 DPAS (intel_sub_group_i8_i8_matrix_mad_k32)
- *   1:             unsigned u8 DPAS (intel_sub_group_u8_u8_matrix_mad_k32)
- *   Scheme 2 (CRT) defaults to u8 for larger moduli (<=256 vs <=128).
- *   Scheme 1 (slicing) always uses i8 (signed slice digits).
+ * OZAKI_U8=1 selects unsigned u8 DPAS: Scheme 2 (CRT) defaults to it, since moduli up to 256
+ * fit (signed: 128); Scheme 1 always slices into signed digits.
  */
 
 #include "../../libxstream/opencl/libxstream_common.h"
@@ -169,12 +158,7 @@
 /**
  * An ELEMENT index, A being two bytes per element here: 16 rows x 16 K per warp, so a lane's
  * eight elements are sixteen contiguous bytes and one vector load per instruction, the same
- * request the int8 path makes.
- *
- * A is the one operand stored in the fragment's own carrier rather than widened on the way in.
- * Widening it in registers would keep A's traffic at int8's, but the widening costs far more
- * than the extra traffic: the residues are bytes, so the conversion is one cvt per element and
- * there are eight per lane per instruction, against one load.
+ * request the int8 path makes (see OZAKI_AS_ESZ for why A is stored widened).
  *
  * The three bits below the lane select the element the way the fragment orders it: the k-phase
  * within a register, then the row half, then the k half.
@@ -241,12 +225,8 @@
 #endif
 
 /**
- * Register tiling: RTM x RTN sub-tiles per sub-group.
- * Each sub-group computes (RTM*XMX_M) x (RTN*XMX_N) output elements,
- * issuing RTM*RTN DPAS instructions per K-step.
- * RTM=1, RTN=1 reproduces the non-tiled baseline (1 DPAS per K-step).
- * Higher values (e.g. RTM=4,RTN=4) saturate the systolic pipeline and
- * require 256-GRF mode (LIBXSTREAM_BIGGRF=1).
+ * RTM x RTN sub-tiles per sub-group, RTM*RTN DPAS per K-step; 4x4 needs 256-GRF mode
+ * (LIBXSTREAM_BIGGRF=1)
  */
 #if !defined(RTM)
 # define RTM 1
@@ -356,28 +336,15 @@
 
 
 /**
- * One DPAS step: 8x32 A tile * 32x16 B tile -> 8x16 int32 accumulator.
- * Each work-item holds 8 rows; the column is get_sub_group_local_id().
- *
- * XMX path (OZAKI_U8=1 - unsigned, default for CRT):
- *   int8 intel_sub_group_u8_u8_matrix_mad_k32(ushort8 a, uint8 b, int8 acc)
- * XMX path (OZAKI_U8=0 - signed, default for slicing):
- *   int8 intel_sub_group_i8_i8_matrix_mad_k32(short8 a, int8 b, int8 acc)
- *   A tile: 8 rows x 32 cols  (read as ushort8 via 2D block read)
- *   B tile: 32 rows x 16 cols (read with VNNI transform via 2D block read)
- *   C tile: 8 x 16 int32      (int8 per WI - 8 rows, sg_lid selects column)
- *   2D block I/O requires SG=16 and surface pitch >= 64 bytes.
- *
- * Scalar path (INTEL < 2):
- *   Same 8x32x16 tile contract via explicit loops.
- *   Allows the GEMM kernels to run on hardware without DPAS/2D block I/O.
+ * One DPAS step, 8x32 A by 32x16 B into 8x16 int32, a lane holding one column; 2D block I/O
+ * needs SG=16 and a surface pitch >= 64 bytes. INTEL < 2 runs the same tile contract as scalar
+ * loops.
  */
 #if defined(INTEL) && (2 <= INTEL)
 
 /**
- * Prefetch next K-step's A and B tiles into cache.
- * 2D block prefetch with .ca.ca hints - writes to null, no register cost.
- * OOB prefetches are silently clamped by the hardware.
+ * 2D block prefetch into cache, no register cost; out-of-bounds prefetches are clamped by the
+ * hardware
  */
 # define OZAKI_PREFETCH_A(AS, K_PAD, M_HT, KOFF, MI) \
     intel_sub_group_2d_block_prefetch_8b_8r32x1c((global void*)(AS), (K_PAD), (M_HT), (K_PAD), (int2)((KOFF), (MI)))
@@ -421,10 +388,6 @@
       } while (0)
 # endif
 
-/**
- * Single-tile DPAS from pre-loaded A (ushort8) and B (uint8).
- * RC=8: one MAD(8rows). RC=4: split into two MAD(4rows).
- */
 # if (8 == RC)
 # define OZAKI_DPAS_ONE(A, B, ACC) (ACC) = OZAKI_MAD_K32_8(A, B, (ACC))
 # elif (4 == RC)
@@ -438,15 +401,8 @@
 # endif
 
 /**
- * Tiled DPAS: RTM x RTN sub-tiles per sub-group.
- * Loads RTM A-strips and RTN B-strips, then issues RTM*RTN DPAS.
- * ACC is an int8 array of size RTM*RTN, indexed [rm * RTN + rn].
- *
- * Coalesced-load specializations use wider 2D block reads to reduce
- * the number of load messages per K-step:
- *   A: _8b_{RTM*8}r32x1c loads all RTM subtiles in one message.
- *   B: _transform_8b_32r16x{RTN}c loads all RTN subtiles in one message.
- * Fallback: per-subtile loops (generic for any RTM/RTN).
+ * ACC[rm * RTN + rn]; wider 2D block reads load all RTM (RTN) sub-tiles in one message where
+ * the shape allows, other shapes read per sub-tile
  */
 # if (RTM == 4) && (RTN == 2)
 # define OZAKI_DPAS_TILED(AS, BS, K_PAD, N_PAD, MI, NJ, KOFF, M_HT, ACC) \
@@ -583,10 +539,6 @@
       } \
     } while (0)
 
-/**
- * Tiled prefetch: prefetch next K-step for all RTM A and RTN B tiles.
- * Coalesced variants match the wider loads above.
- */
 # if (RTM == 4)
 # define OZAKI_PREFETCH_A_TILED(AS, K_PAD, M_HT, KOFF, MI) \
       intel_sub_group_2d_block_prefetch_8b_32r32x1c((global void*)(AS), (K_PAD), (M_HT), (K_PAD), (int2)((KOFF), (MI)))
@@ -766,11 +718,7 @@
     } while (0)
 # endif
 
-/**
- * Tiled MMA: RTM x RTN sub-tiles of m16n8k32 each.
- * ACC is int4[RTM*RTN] - each int4 is one MMA fragment (4 int32 values).
- * XMX_M=16 rows, XMX_N=8 cols per MMA tile.
- */
+/* ACC[rm * RTN + rn] holds one m16n8k32 fragment each (int4) */
 # define OZAKI_DPAS_TILED(AS, BS, K_PAD, N_PAD, MI, NJ, KOFF, M_HT, ACC) \
     do { \
       const int lane_ = (int)SGLID(); \
@@ -785,7 +733,6 @@
       } \
     } while (0)
 
-/* Single-tile MMA (RTM=1, RTN=1). */
 # define OZAKI_DPAS(AS, BS, K_PAD, N_PAD, MI, NJ, KOFF, M_HT, ACC) \
     do { \
       const int lane_ = (int)SGLID(); \
@@ -938,11 +885,7 @@
 #   define OZAKI_BYTE4_T  char4
 # endif
 
-/**
- * dp4a single-tile DPAS: 8 rows x 16 cols, K=32.
- * Processes 4 K-elements per dp4a (8 dp4a calls per row).
- * A row data (8 uints) and B column data (8 uints) are pre-loaded by caller.
- */
+/* The caller pre-loads the A rows and the B column (8 uints each, K=32) */
 # define NV_DP4A_8x1(AROW, BCOL, ACC) \
     do { \
       int k4d_; \
@@ -991,8 +934,10 @@
     } while (0)
 # endif
 
-/* A row's 32 bytes are 16-byte aligned (K-contiguous, K_PAD a multiple of BK): two 128-bit loads in PTX, since a
- * uint4 assigned into a scalar array is scalarized back into four loads. */
+/**
+ * A row's 32 bytes are 16-byte aligned (K-contiguous, K_PAD a multiple of BK): two 128-bit
+ * loads in PTX, since a uint4 assigned into a scalar array is scalarized back into four loads.
+ */
 # define NV_LOAD_AROW(AS, K_PAD, ROW, KOFF, ADST) \
     do { \
       CONSTANT const uint* arp_ = (CONSTANT const uint*)((CONSTANT const OZAKI_BYTE_T*)(AS) \
@@ -1004,16 +949,10 @@
     } while (0)
 
 /**
- * Tiled dp4a with register reuse: pre-load all RTM A-strips and RTN B-columns
- * into registers, then compute RTM*RTN dot products from registers.
- * B reuse: each B column is loaded once, used by all RTM row-tiles.
- * A reuse: each A row-set is loaded once, used by all RTN column-tiles.
- *
- * A is loaded row-identically by every lane of the sub-group (the row index
- * carries no SGLID term) and the hardware serves that from one broadcast, so
- * the buffering costs registers without saving traffic. Streaming A per row
- * instead (footprint 8 rather than 64*RTM) is slower at every
- * RTM/RTN/KU combination, so the pre-loaded form is kept deliberately.
+ * A is loaded row-identically by every lane of the sub-group (the row index carries no SGLID
+ * term) and the hardware serves that from one broadcast, so the buffering costs registers
+ * without saving traffic. Streaming A per row instead (footprint 8 rather than 64*RTM) is
+ * slower at every RTM/RTN/KU combination, so the pre-loaded form is kept deliberately.
  */
 # define OZAKI_DPAS_TILED(AS, BS, K_PAD, N_PAD, MI, NJ, KOFF, M_HT, ACC) \
     do { \
@@ -1021,18 +960,15 @@
       uint b_reg_[RTN][8]; \
       uint a_reg_[RTM][8][8]; \
       int rn_l_, rm_l_; \
-      /* Load all B columns (one per RTN tile, this thread's column) */ \
       for (rn_l_ = 0; rn_l_ < RTN; ++rn_l_) { \
         NV_LOAD_BCOL(BS, N_PAD, K_PAD, KOFF, col0_ + rn_l_ * XMX_N, b_reg_[rn_l_]); \
       } \
-      /* Load all A rows (8 rows per RTM tile) */ \
       for (rm_l_ = 0; rm_l_ < RTM; ++rm_l_) { \
         int m_l_; \
         for (m_l_ = 0; m_l_ < 8; ++m_l_) { \
           NV_LOAD_AROW(AS, K_PAD, (MI) + rm_l_ * XMX_M + m_l_, KOFF, a_reg_[rm_l_][m_l_]); \
         } \
       } \
-      /* Compute: RTM * RTN sub-tiles from registers */ \
       for (rm_l_ = 0; rm_l_ < RTM; ++rm_l_) { \
         for (rn_l_ = 0; rn_l_ < RTN; ++rn_l_) { \
           union { int8 v_; int a_[8]; } u_t_; \
@@ -1046,7 +982,6 @@
       } \
     } while (0)
 
-/* Single-tile fallback (RTM=1, RTN=1 or direct call). */
 # define OZAKI_DPAS(AS, BS, K_PAD, N_PAD, MI, NJ, KOFF, M_HT, ACC) \
     do { \
       const int col_ = (NJ) + (int)SGLID(); \
@@ -1075,9 +1010,8 @@
 # define OZAKI_BYTE_T signed char
 # endif
 /**
- * The locals carry the macro's name because KOFF arrives as an expression over
- * the caller's own: the K-grouped loop passes "k_ + ku_ * BK", which a local k_
- * here captured, so every product read A and B at twice the offset.
+ * Locals carry the macro's name: KOFF arrives as an expression over the caller's locals ("k_ +
+ * ku_ * BK"), which a local k_ here would capture, reading A and B at the wrong offset.
  */
 # define OZAKI_DPAS(AS, BS, K_PAD, N_PAD, MI, NJ, KOFF, M_HT, ACC) \
     do { \
@@ -1099,7 +1033,6 @@
       (ACC) = dpas_u_.v_; \
     } while (0)
 
-/* Scalar DPAS_TILED: loop over RTM x RTN sub-tiles using scalar DPAS. */
 # define OZAKI_DPAS_TILED(AS, BS, K_PAD, N_PAD, MI, NJ, KOFF, M_HT, ACC) \
     do { \
       int rm_t_, rn_t_; \
@@ -1112,11 +1045,7 @@
 #endif
 
 
-/**
- * Decompose an IEEE-754 value into sign, biased exponent, and implicit-1 mantissa.
- * Zero, subnormal, Inf, and NaN inputs yield exp=0, mant=0.
- * real_t, uint_repr_t, EXP_MASK, and AS_UINT come from libxstream_common.h.
- */
+/* Zero, subnormal, Inf and NaN yield exp=0 and mant=0 */
 inline void ieee_decompose(real_t val, int* sign, short* exp, uint_repr_t* mant)
 {
   const uint_repr_t bits = AS_UINT(val);
@@ -1137,10 +1066,8 @@ inline void ieee_decompose(real_t val, int* sign, short* exp, uint_repr_t* mant)
 
 
 /**
- * Extract a 7-bit signed digit from an aligned mantissa for slice index S.
- * The mantissa ALIGNED is already right-shifted by (max_exp - elem_exp).
- * Returns a signed char: the digit with sign applied if SIGN != 0.
- * MANT_BITS must be defined by the including file.
+ * 7-bit signed digit of slice S from ALIGNED (already shifted by max_exp - elem_exp); MANT_BITS
+ * comes from the including file.
  */
 #if defined(MANT_BITS)
 inline signed char ozaki_slice_digit(uint_repr_t aligned, int sign, int s)
@@ -1159,18 +1086,14 @@ inline signed char ozaki_slice_digit(uint_repr_t aligned, int sign, int s)
 
 
 /**
- * scale_beta: Prescale C by beta before accumulation.
+ * scale_beta prescales C by beta before accumulation.
  *
- * Work-group: (BM_PRE, 1, 1).
- * Dispatch: global = (ceil(M, BM_PRE) * BM_PRE, N, 1).
- *
- * Every kernel here takes each buffer as a (base, index) pair and opens by
- * declaring the usable pointer as base + index: with USM the offset already
- * travels in the pointer and the index is zero, but clSetKernelArg takes a
- * cl_mem that cannot express an offset, so without USM the host passes the
- * registered base and the index carries the remainder. Resolving it on entry
- * makes both cases one code path and leaves each body addressing its operand
- * from zero, which is why panelling needs neither USM nor sub-buffers.
+ * Every kernel here takes each buffer as a (base, index) pair and opens by declaring the usable
+ * pointer as base + index: with USM the offset already travels in the pointer and the index is
+ * zero, but clSetKernelArg takes a cl_mem that cannot express an offset, so without USM the
+ * host passes the registered base and the index carries the remainder. Resolving it on entry
+ * makes both cases one code path and leaves each body addressing its operand from zero, which
+ * is why panelling needs neither USM nor sub-buffers.
  */
 #if defined(BM_PRE)
 __attribute__((reqd_work_group_size(BM_PRE, 1, 1))) kernel void scale_beta(
