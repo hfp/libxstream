@@ -1641,6 +1641,7 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
       char flags[sizeof(base) + 256]; /* and every specialization suffix below */
       libxstream_ozaki_crt_kernel_set_t newset;
       cl_program program = NULL;
+      int lds = 0; /* operands shared in local memory: 1 through registers, 2 by direct loads */
       memset(&newset, 0, sizeof(newset));
       { char pname[64], options_grf[sizeof(ctx->crt_options) + 32];
         const char* options = ctx->crt_options;
@@ -1675,11 +1676,14 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
            * and 86.5 against 100.5 at 16384.
            */
           const int ntm = tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rtm), ntn = tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rtn);
-          const int lds = (0 != ctx->amd_mfma && 0 != ctx->unfuse && 1 == ctx->pb && 16 <= rtm * rtn && 1 < ntm * ntn
-            && 0 == (rtm % ntn) && 0 == (rtn % ntm));
+          if (0 != ctx->amd_mfma && 0 != ctx->unfuse && 1 == ctx->pb && 16 <= rtm * rtn && 1 < ntm * ntn
+            && 0 == (rtm % ntn) && 0 == (rtn % ntm))
+          {
+            lds = (0 != ctx->amd_dma) ? 2 : 1;
+          }
           LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d%s%s%s",
             base, tm, tn, rtm, rtn, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "", 0 != lds ? " -DAMD_LDS=1" : "",
-            (0 != lds && 0 != ctx->amd_dma) ? " -DAMD_LDS_DMA=1" : "");
+            (2 == lds) ? " -DAMD_LDS_DMA=1" : "");
         }
         if (EXIT_SUCCESS == libxstream_opencl_program(
               0, libxstream_ozaki_source(2), pname, flags,
@@ -1703,8 +1707,8 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
           sizeof(key), &newset, sizeof(newset), libxs_registry_lock(ctx->crt_registry));
       }
       if (0 > ctx->verbosity || 2 < ctx->verbosity) {
-        fprintf(stderr, "INFO OZAKI: JIT crt moduli=%d bounds=%d tile=%dx%d rt=%dx%d maxnreg=%d -> %s\n",
-          ctx->nmoduli, bounds, tm, tn, rtm, rtn, maxnreg, NULL != newset.kern_fused ? "OK" : "FAILED");
+        fprintf(stderr, "INFO OZAKI: JIT crt moduli=%d bounds=%d tile=%dx%d rt=%dx%d maxnreg=%d lds=%d -> %s\n",
+          ctx->nmoduli, bounds, tm, tn, rtm, rtn, maxnreg, lds, NULL != newset.kern_fused ? "OK" : "FAILED");
       }
     }
     LIBXS_LOCK_RELEASE(LIBXS_LOCK, &ctx->kernel_lock);

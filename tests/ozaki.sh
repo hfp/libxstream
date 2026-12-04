@@ -18,7 +18,9 @@
 # generic, 2 MFMA 32x32x16 on gfx942, 3 MFMA 32x32x32 on gfx950, 4 WMMA on
 # RDNA3, 5 WMMA on RDNA4: the levels the profile's gfx target has, not a range)
 # with the level the sample's probe chooses and unsigned residues (generic
-# kernels under MFMA), elsewhere the one generic level. A local device's vendor and top level are what the sample selects, and
+# kernels under MFMA) and, under MFMA, the 4x4 pair on a 256x256 tile, whose
+# waves share their operands in local memory (by direct loads on gfx950, and
+# there also through registers), elsewhere the one generic level. A local device's vendor and top level are what the sample selects, and
 # a local NVIDIA device of compute capability 10.x or 11.x (nvidia-smi) takes the
 # fifth generation as well (opt-in, LIBXSTREAM_OZAKI_TCGEN05=1: spliced in-process). Both
 # schemes, with the carriers of Scheme 2 (int8, int8 with symmetric residues,
@@ -30,7 +32,8 @@
 # downgrades to another path whose result is still right. A run passes if it
 # exits cleanly, prints no error, every kernel was built for the level it asked
 # for (-DNV, -DINTEL), its configuration (OZAKI_VERBOSE=3) names the warp-group
-# state it asked for, and its result is bit-identical to that of every other
+# state it asked for, every GEMM kernel took the local-memory path it asked for
+# (AMD, the JIT line's lds), and its result is bit-identical to that of every other
 # path of the same scheme and size on the same GPU (the DIFF line), which holds
 # because the products are exact.
 #
@@ -101,6 +104,13 @@ cases() {
     if [ "LIBXSTREAM_AMD" = "${VAR}" ]; then
       echo "oz2_amdprobe_n${N}_double|OZAKI=2|${N}"
       if [ 2 -le "${TOP}" ]; then echo "oz2u8_amd${TOP}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=0 ${VAR}=${TOP}|${N}"; fi
+      # MFMA with the 4x4 pair on a 256x256 tile, which large problems take: the waves share
+      # their operands in local memory, by direct loads on CDNA4 and through registers otherwise
+      if [ 2 -le "${TOP}" ] && [ 3 -ge "${TOP}" ]; then
+        local LDS="OZAKI_TM=256 OZAKI_TN=256 LIBXSTREAM_OZAKI_RTM=4 LIBXSTREAM_OZAKI_RTN=4"
+        echo "oz2int8_amdlds_n${N}_double|OZAKI=2 ${VAR}=${TOP} ${LDS}|${N}"
+        if [ 3 = "${TOP}" ]; then echo "oz2int8_amdldsreg_n${N}_double|OZAKI=2 ${VAR}=${TOP} ${LDS} LIBXSTREAM_OZAKI_DMA=0|${N}"; fi
+      fi
     fi
     if [ -n "${WG}" ]; then
       echo "oz2int8_wgmma_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
@@ -319,6 +329,14 @@ for SPEC in ${GPUS}; do
           esac
         fi
       fi
+      # the local-memory path the forced tile asks for (JIT line: 1 through registers, 2 direct
+      # loads), on every kernel built: a tile that does not qualify falls back without an error
+      LDSEXP="" LDSGOT=""
+      if [[ "${NAME}" == *_amdlds* ]]; then
+        LDSEXP=1
+        if [ 3 = "${LEVEL}" ] && [ "0" != "$(value LIBXSTREAM_OZAKI_DMA "${SETENV}")" ]; then LDSEXP=2; fi
+        LDSGOT=$(sed -n 's/^INFO OZAKI: JIT crt .* lds=\([0-9]*\) .*/\1/p' "${LOG}" 2> /dev/null | sort -u | paste -sd' ' -)
+      fi
       KEY=$(value OZAKI "${SETENV}")_${N}
       if [ "0" != "${CODE}" ]; then
         RESULT="FAIL: exit status ${CODE:-unknown}"
@@ -341,6 +359,8 @@ for SPEC in ${GPUS}; do
         RESULT="FAIL: not the fifth generation (${CONFIG#INFO OZAKI: })"
       elif [ -n "$(value LIBXSTREAM_OZAKI_TILE_SAT "${SETENV}")" ] && ! grep -q "^INFO OZAKI: JIT crt .* tile=128x256 " "${LOG}"; then
         RESULT="FAIL: not the 128x256 tile"
+      elif [ "${LDSEXP}" != "${LDSGOT}" ]; then
+        RESULT="FAIL: local memory lds=${LDSGOT:-none}, expected ${LDSEXP}"
       elif [ -z "${DIFF}" ] || grep -q " -> " <<< "${DIFF}"; then
         RESULT="FAIL: wrong result (${DIFF:-none})"
       elif [ -z "${REFERENCE[${KEY}]}" ]; then
