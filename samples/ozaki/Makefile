@@ -18,8 +18,7 @@ OCL = 2
 # root directory of LIBXS
 LIBXSROOT := $(wildcard $(DEPDIR)/../libxs)
 
-# setup cuBLAS as an additional device-side reference GEMM (CUDA_PATH is
-# derived by Makefile.inc, also when the OpenCL headers are taken from CUDA)
+# cuBLAS as an additional device-side reference GEMM (CUBLAS=0 opts out)
 CUBLAS ?= 1
 ifneq (0,$(CUBLAS))
   # must be set before including Makefile.inc
@@ -62,9 +61,7 @@ else
   endif
 endif
 
-# setup cuBLAS as an additional device-side reference GEMM (CUDA_PATH is
-# derived by Makefile.inc, also when the OpenCL headers are taken from CUDA)
-CUBLAS ?= 1
+# CUDA_PATH is derived by Makefile.inc, also when the OpenCL headers are taken from CUDA
 ifneq (0,$(CUBLAS))
 ifneq (,$(wildcard $(CUDA_PATH)/include/cublas_v2.h))
 ifneq (,$(wildcard $(CUDA_PATH)/$(CUDA_LDIR)/libcublas.$(DLIBEXT)*))
@@ -139,9 +136,8 @@ endif
 deepclean: realclean
 	@-rm -f .make .state
 
-# Relink when only the link flags changed: those are tracked apart from .state so
-# that a link-only change no longer recompiles every object, which leaves the link
-# as the one step that still has to see them.
+# relink when only the link flags changed: they are tracked apart from .state,
+# so a link-only change does not recompile every object
 $(XFILES): $(LNKSTATE)
 
 # header-only: the library's embedded kernels are generated (not tracked)

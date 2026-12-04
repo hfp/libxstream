@@ -18,7 +18,7 @@
 # include <cublas_v2.h>
 #endif
 
-/* BLAS GEMM symbols and prototypes (Fortran calling convention) */
+/* BLAS GEMM symbols (Fortran calling convention) */
 #define DGEMM LIBXS_FSYMBOL(dgemm)
 #define SGEMM LIBXS_FSYMBOL(sgemm)
 
@@ -147,7 +147,7 @@ int main(int argc, char* argv[])
     printf("GEMM: %c%c M=%d N=%d K=%d lda=%d ldb=%d ldc=%d alpha=%g beta=%g\n", transa, transb, M, N, K, lda, ldb, ldc, alpha, beta);
   }
 
-  /* Ozaki context (kernels): the OZAKI_* variables are this driver's, zeros ask the library for defaults */
+  /* the OZAKI_* variables are this driver's, zeros ask the library for defaults */
   if (EXIT_SUCCESS == result) {
     libxs_ozaki_config_t config;
     const char* env;
@@ -189,7 +189,6 @@ int main(int argc, char* argv[])
     }
   }
 
-  /* Create own ACC stream (enables double-buffered transfers) */
   if (EXIT_SUCCESS == result) {
     result = libxstream_stream_create(&stream, "ozaki_main", LIBXSTREAM_STREAM_DEFAULT);
     if (EXIT_SUCCESS != result) {
@@ -197,7 +196,6 @@ int main(int argc, char* argv[])
     }
   }
 
-  /* Element size matches actual precision (may fall back to fp32) */
   if (EXIT_SUCCESS == result) {
     elem_size = use_double ? sizeof(double) : sizeof(float);
   }
@@ -237,7 +235,7 @@ int main(int argc, char* argv[])
        * TAME keeps that many mantissa bits and clears the rest, matching the harness knob
        * of the same name (libxs samples/ozaki/gemm.c, where it is EVIL's sibling on the
        * significand axis). It exercises the precision detection against a known answer: the
-       * trimmable low bits reported must come out at 53 - TAME.
+       * trimmable low bits reported must come out at the mantissa width (53 or 24) minus TAME.
        */
       { const int mbits = tame;
         if (0 < mbits) {
@@ -262,19 +260,19 @@ int main(int argc, char* argv[])
         }
       }
       memcpy(c_ref, c_oz, (size_t)ldc * N * elem_size);
-      /**
-       * GRADE reports the componentwise criterion of the graded BLAS accuracy tests,
-       * |fl(AB) - AB| <= f(K) * u * (|alpha||A||B| + |beta||C|), which is the figure
-       * that compares across implementations - unlike l2_rel, whose per-element
-       * quotient is dominated by the near-zero entries of C. |C| has to be captured
-       * here because every reference below overwrites C.
-       */
       if (0 != xref) { /* rows of the original C, where the single reference call starts */
         xrows = (0 < xref && xref < M) ? xref : M;
         x_ref = malloc((size_t)xrows * N * elem_size);
         if (NULL != x_ref) xref_gather(x_ref, c_oz, xrows, M, N, ldc, elem_size);
         else result = EXIT_FAILURE;
       }
+      /**
+       * GRADE reports the componentwise criterion of the graded BLAS accuracy tests,
+       * |fl(AB) - AB| <= f(K) * u * (|alpha||A||B| + |beta||C|), which is the figure
+       * that compares across implementations, unlike l2_rel, whose per-element
+       * quotient is dominated by the near-zero entries of C. |C| has to be captured
+       * here because every reference below overwrites C.
+       */
       if (NULL != getenv("GRADE") && 0 != atoi(getenv("GRADE"))) {
         c_bnd = malloc((size_t)ldc * N * elem_size);
         if (NULL != c_bnd) {
@@ -295,7 +293,7 @@ int main(int argc, char* argv[])
    * Caller-owned device scratch (OZAKI_SCRATCH=1), the counterpart of
    * OZAKI_CUBLAS_WORKSPACE on the reference side: the context would otherwise
    * grow its own arena, which is what a BLAS interceptor relies on, so this only
-   * exercises the path where the application owns the memory. Failure is soft -
+   * exercises the path where the application owns the memory. Failure is soft:
    * the internal arena remains.
    */
   if (EXIT_SUCCESS == result && NULL != getenv("OZAKI_SCRATCH") && 0 != atoi(getenv("OZAKI_SCRATCH"))) {
@@ -369,8 +367,7 @@ int main(int argc, char* argv[])
         SGEMM(&transa, &transb, &M, &N, &K, &falpha, (const float*)a, &lda, (const float*)b, &ldb, &fbeta, (float*)c_ref, &ldc);
       }
       if (NULL != times) times[i] = libxs_timer_duration(tick, libxs_timer_tick());
-      /* restore C before next iteration so beta does not accumulate - after the
-       * sample is taken, since it is bookkeeping rather than part of the GEMM */
+      /* restore C so beta does not accumulate, outside the timed sample */
       if (i < nrepeat - 1) memcpy(c_ref, c_oz, (size_t)ldc * N * elem_size);
     }
     t1 = libxs_timer_tick();
@@ -437,8 +434,7 @@ int main(int argc, char* argv[])
 
   /**
    * A and B are dead once every result is computed, so |A| and |B| are formed
-   * in place to bound the exact product. One driver or the other, never both:
-   * libxs_matdiff_grade fills what libxs_matdiff fills.
+   * in place to bound the exact product.
    */
   if (EXIT_SUCCESS == result && NULL != c_bnd) {
     gemm_bound(use_double, transa, transb, M, N, K, alpha, a, lda, b, ldb, beta, c_bnd, ldc);
@@ -446,7 +442,7 @@ int main(int argc, char* argv[])
 
   if (EXIT_SUCCESS == result) {
     const libxs_data_t dtype = use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32;
-    if (NULL != c_bnd) {
+    if (NULL != c_bnd) { /* not both: libxs_matdiff_grade fills what libxs_matdiff fills */
       result = libxs_matdiff_grade(&diff, dtype, M, N, c_ref, c_oz, c_bnd, &ldc, &ldc, &ldc);
     }
     else result = libxs_matdiff(&diff, dtype, M, N, c_ref, c_oz, &ldc, &ldc);
@@ -618,7 +614,7 @@ static double ozaki_duration(double* times, int nrepeat, double total)
   double result;
   if (NULL != times && 0 < nrepeat) {
     int i;
-    for (i = 1; i < nrepeat; ++i) { /* insertion sort: nrepeat is a repetition count, i.e. tens */
+    for (i = 1; i < nrepeat; ++i) { /* insertion sort: nrepeat counts repetitions, i.e. tens */
       const double t = times[i];
       int j = i;
       for (; 0 < j && times[j-1] > t; --j) times[j] = times[j-1];
@@ -660,7 +656,7 @@ static void cublas_putenv(int use_double, int nslices)
   if (NULL == getenv("CUBLAS_EMULATION_SPECIAL_VALUES_SUPPORT_MASK")) {
     LIBXS_EXPECT(0 == LIBXS_PUTENV(special));
   }
-  /* negative: match the slice count of this sample (int8 slices carry 8 bits including the sign) */
+  /* negative: match this sample's slice count (an int8 slice carries 8 bits with the sign) */
   if (0 != bits && NULL == getenv("CUBLAS_FIXEDPOINT_EMULATION_MANTISSA_BIT_COUNT")) {
     const int n = (0 < bits ? bits : (8 * nslices - 1));
     if (0 < n && 0 < LIBXS_SNPRINTF(mantissa, sizeof(mantissa), "CUBLAS_FIXEDPOINT_EMULATION_MANTISSA_BIT_COUNT=%i", n)) {
@@ -794,7 +790,7 @@ static int cublas_gemm(libxstream_stream_t* stream, int use_double, char transa,
       }
     }
     if (4 == nevents) LIBXS_ELIDE_RESULT(int, cudaEventRecord(event[3], 0));
-    /* the transfers of the xptr experiment are not on the CUDA timeline, hence they read as zero */
+    /* the xptr transfers are not on the CUDA timeline, hence they read as zero */
     if (0 <= i && 4 == nevents && EXIT_SUCCESS == result && cudaSuccess == cudaEventSynchronize(event[3])) {
       float ms[3] = {0, 0, 0};
       if (cudaSuccess == cudaEventElapsedTime(ms + 0, event[1], event[2]) &&
@@ -833,7 +829,7 @@ static int cublas_gemm(libxstream_stream_t* stream, int use_double, char transa,
   if (EXIT_SUCCESS == result) *duration = ozaki_duration(times, nrepeat, libxs_timer_duration(t0, t1));
   if (0 < nphases) {
     int j;
-    for (j = 0; j < 3; ++j) { /* the mean of the sum where the per-call record could not be kept */
+    for (j = 0; j < 3; ++j) { /* the mean of the sum where no per-call record could be kept */
       devtime[j] = (NULL != phases) ? ozaki_duration(phases + j * nrepeat, nphases, 0) : (devtime[j] / nphases);
     }
   }
