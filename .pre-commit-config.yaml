@@ -177,14 +177,24 @@ repos:
     args: [--multiline]
     types: [text]
   # Column 73 and beyond is ignored by a fixed-form compiler rather than
-  # diagnosed, so an overlong statement is lost silently. Comment lines and
-  # preprocessor lines are exempt; a trailing "&" at column 73 is the marker
-  # that lets the same file read as free-form.
+  # diagnosed, so an overlong statement is lost silently. Comment lines ("C" or
+  # "*" in column 1, "!" anywhere) and preprocessor lines are exempt; a
+  # trailing "&" at column 73 is the marker that lets the same file read as
+  # free-form.
   - id: fortran-column-73
     name: fixed-form Fortran stays within column 72
-    entry: '^(?![ \t]*[!*Cc]|[ \t]*#)(.{72}[^&\n]|.{73}.)'
+    entry: '^(?![Cc*]|[ \t]*[!#])(.{72}[^&\n]|.{73}.)'
     language: pygrep
-    files: '\.(f|fi)$'
+    files: '\.(f|fi|F)$'
+  # gfortran stores C_FUNLOC of an external procedure passed as an actual
+  # argument in .rodata with an absolute relocation, even with -fPIC: a shared
+  # library then carries DT_TEXTREL, which ld.lld rejects. Assigned to a local
+  # first, the address is taken through the GOT. Comment lines are exempt.
+  - id: fortran-funloc-local
+    name: C_FUNLOC only on the right of an assignment
+    entry: '(?i)^(?![c*]|[ \t]*[!#])(?![ \t]*\w+(%\w+)?[ \t]*=[ \t]*c_funloc\().*c_funloc[ \t]*\('
+    language: pygrep
+    files: '\.(f|fi|F)$'
   # The rules a pattern cannot express: they span lines and have to know
   # where a function body starts and ends. They hold for every C source in the
   # tree, samples and tests included: a contribution is held to the policy
