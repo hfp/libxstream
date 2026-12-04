@@ -19,18 +19,12 @@
 #endif
 
 /**
- * Compute units per work-group required to consider the device saturated during
- * tile selection, i.e. the divisor in nwg_min = nunits / LIBXSTREAM_OZAKI_TILE_SAT.
- * Measured on PVC: below this the largest tile starves the device, above it the
- * extra parallelism no longer pays for the lost reuse.
- *
- * A divisor only transfers across devices that report comparable compute-unit
- * granularity. PVC exposes many lean units (~448), so nunits/16 still demands
- * ~28 work-groups; an H100 exposes 114 fat SMs and the same divisor accepts 7,
- * i.e. 0.06 work-groups per SM - the heuristic then picks the largest tile for
- * its reuse and leaves most of the device idle. NVIDIA therefore uses a floor of
- * one work-group per SM (LIBXSTREAM_OZAKI_TILE_SAT_NV), which measured 13-81% faster than
- * the tile the divisor selected; PVC keeps the divisor it was tuned with.
+ * Divisor of the compute-unit count that sets the fewest work-groups tile selection accepts
+ * (nwg_min = nunits / LIBXSTREAM_OZAKI_TILE_SAT): below it the largest tile starves the device,
+ * above it the extra parallelism no longer pays for the lost reuse. It transfers only between
+ * devices of comparable compute-unit granularity: with few, fat units it admits far less than
+ * one work-group per unit and the largest tile leaves most of the device idle, hence a floor of
+ * one work-group per unit on NVIDIA (LIBXSTREAM_OZAKI_TILE_SAT_NV).
  */
 #if !defined(LIBXSTREAM_OZAKI_TILE_SAT)
 # define LIBXSTREAM_OZAKI_TILE_SAT 16
@@ -41,15 +35,10 @@
 /**
  * Tiles of 128x256 per compute unit below which the resident 128x128 tile wins
  * (LIBXSTREAM_OZAKI_WGMMA_RESIDE). The second resident work-group hides latency while the
- * narrower tile doubles the A-plane reads per output, so the crossover is where
- * the kernel turns bandwidth-bound, and that depends on the memory as much as on
- * the tile count. Counting tiles lets one threshold serve both aspect ratios, but
- * not both kinds of part: on a coherent part the resident tile leads by 1..12% of
- * the wall from 3.9 to 7.8 tiles per unit and is level at 8.0, while on a discrete
- * one, with about half the memory bandwidth, it leads by 20% at 1.1 tiles per unit,
- * is level at 1.8 and trails by 12..16% at 5.7..7.0. Which kind of part it is comes
- * from libxstream_opencl_device_pageable; an unknown answer takes the discrete value,
- * since a threshold set too low forgoes a gain while one set too high costs one.
+ * narrower tile doubles the A-plane reads per output, so the crossover is where the kernel
+ * turns bandwidth-bound, and that depends on the memory as much as on the tile count: one value
+ * for a coherent part and one for a discrete part (libxstream_opencl_device_pageable). An
+ * unknown answer takes the discrete value: too low forgoes a gain, too high costs one.
  */
 #if !defined(LIBXSTREAM_OZAKI_WGMMA_RESIDE)
 # define LIBXSTREAM_OZAKI_WGMMA_RESIDE 8
@@ -58,11 +47,9 @@
 # define LIBXSTREAM_OZAKI_WGMMA_RESIDE_DISCRETE 2
 #endif
 /**
- * Problem size (cube root of M*N*K) from which the complex product runs as 3M on the
- * residues instead of the embedded 4M. Measured on three parts: 3M wins from 1024 where
- * the host link is coherent and from 4096 on the discrete parts, both an Intel and an
- * NVIDIA one, whose smaller GEMMs cannot hide the extra passes 3M adds. An unknown part
- * takes the discrete value, which forgoes a gain rather than risking a loss.
+ * Problem size (cube root of M*N*K) from which the complex product runs as 3M on the residues
+ * instead of the embedded 4M. A discrete part needs larger GEMMs to hide the extra passes 3M
+ * adds; an unknown part takes the discrete value, forgoing a gain rather than risking a loss.
  */
 #if !defined(LIBXSTREAM_OZAKI_COMPLEX_3M_COHERENT)
 # define LIBXSTREAM_OZAKI_COMPLEX_3M_COHERENT 1024
@@ -71,23 +58,14 @@
 # define LIBXSTREAM_OZAKI_COMPLEX_3M_DISCRETE 4096
 #endif
 /**
- * The tile count alone misjudges long K: at 3.9 tiles per unit the resident tile leads a
- * 4096^2 x 8192 GEMM by 6% and trails an 8192 x 2048 x 8192 one by 4%, and at 7.8 it
- * trails by 13 to 21% from K = 8192. What separates the two is one modulus's A plane
- * (M * K bytes) times the tiles per unit: the resident tile reads A twice as often, and
- * once that plane stops fitting across a wave the extra reads go to memory. It led in all
- * of 34 shapes below the bound and trailed in all shapes clearly above it.
+ * The tile count alone misjudges long K: the resident tile reads A twice as often, and once one
+ * modulus's A plane (M * K bytes) times the tiles per unit stops fitting across a wave, the
+ * extra reads go to memory. This bounds that product.
  */
 #if !defined(LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT)
 # define LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT 2.5E8
 #endif
-/**
- * Sub-groups (warps) per work-group that NVIDIA tile selection aims for. At a
- * fixed tile area on H100/n=4096 the measurement is monotone in work-group
- * size: 4 warps 6158-6529 GFLOPS, 8 warps 6145-6275, 16 warps 5103. A fat
- * work-group holds its SM for its whole lifetime, so smaller ones give the
- * scheduler more independent blocks to overlap.
- */
+/* warps per work-group NVIDIA tile selection aims for (a work-group holds its SM for life) */
 #if !defined(LIBXSTREAM_OZAKI_WGS_MAX_NV)
 # define LIBXSTREAM_OZAKI_WGS_MAX_NV 4
 #endif
@@ -97,18 +75,12 @@
 #endif
 
 /**
- * Accumulator budget of a warp-group tile, in registers per work-group, which works
- * out to exactly BM*BN: a work-item holds BN/2 accumulators (RTN=BN/8 sub-tiles of
- * XMX_FRAG) and a work-group runs 2*BM of them. A 64K register file therefore admits
- * BM*BN=32768 with room for the A fragments and addressing, and nothing beyond it.
- *
- * That is what bounds operand reuse, since staged bytes go as 1/BM + 1/BN. Measured on
- * GH200 at n=4096, staging alone against the whole kernel: 128x256 stages 1.182 ms of
- * 2.114, and 256x256 stages 0.834 - the 29% fewer bytes the model predicts, and 39% at
- * n=8192 - but its 65536 leaves nothing for anything else and the MMA goes 1.575 -> 34.2
- * on spills. Under the bound only 128x256 and 256x128 remain, they tie on bytes, and the
- * wide-B orientation wins (2.114 against 3.057) because A is fetched per warp through L1
- * while B is staged cooperatively. The default is the optimum, not a starting point.
+ * Accumulator budget of a warp-group tile in registers per work-group, exactly BM*BN: a
+ * work-item holds BN/2 accumulators (RTN=BN/8 sub-tiles of XMX_FRAG) and a work-group runs 2*BM
+ * of them. A 64K register file admits 32768 with room for the A fragments and addressing; 65536
+ * would stage fewer bytes (they go as 1/BM + 1/BN) but spills the MMA. Under the bound 128x256
+ * and 256x128 tie on bytes, and wide-B wins because A is fetched per warp through L1 while B is
+ * staged cooperatively.
  */
 #if !defined(LIBXSTREAM_OZAKI_WGMMA_ACCMAX)
 # define LIBXSTREAM_OZAKI_WGMMA_ACCMAX 32768
@@ -225,16 +197,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym)
 
 
 /**
- * Leaf group size of the hierarchical CRT. At most 4, because the level-2
- * datapath is 32-bit and a group product must fit uint32; below that, prefer a
- * size that leaves no group holding a single modulus - at nmoduli=9 the 4,4,1
- * split costs the reconstruction 1.21 ms where three full groups of 3 take 0.58.
- *
- * That preference is bounded by LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX: nmoduli=17 is the only
- * fp64-legal count whose divisor rule asks for 3, and the resulting six groups
- * indexed past the kernel's five-group tables, returning rsq=0 with exit code 0.
- * A one-modulus tail group is a performance defect; a sixth group is a wrong
- * answer, so the bound wins.
+ * Leaf group size of the hierarchical CRT: at most 4, since the level-2 datapath is 32-bit and
+ * a group product must fit uint32; below that, prefer a size leaving no single-modulus group.
+ * LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX bounds that preference (nmoduli=17 would ask for 3 and six
+ * groups): a tail group of one is a performance defect, a group past the kernel's tables is a
+ * silently wrong answer.
  */
 static int libxstream_ozaki_hier_gs(int nmoduli)
 {
@@ -246,11 +213,10 @@ static int libxstream_ozaki_hier_gs(int nmoduli)
 
 
 /**
- * One step of register-tile growth, rows before columns: a square register tile
- * has the best reuse per accumulator, and both schemes measured their optimum at
- * 4 rows - Scheme 1 then wants 4x4 where it has the registers for it (256-GRF),
- * while Scheme 2 stays at 4x2 and loses 2.5x at 4x4. Growing rows first reaches
- * both from their respective base without a per-scheme rule.
+ * One step of register-tile growth, rows before columns: a square register tile has the best
+ * reuse per accumulator, and both schemes peak at 4 rows (Scheme 1 then 4x4 where registers
+ * allow, Scheme 2 stays at 4x2); rows first reaches both from their base without a per-scheme
+ * rule.
  */
 static libxstream_ozaki_tile_t libxstream_ozaki_rtile_grow(int rtm, int rtn)
 {
@@ -524,13 +490,9 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const
    */
   const int nwg_min = (0 < ctx->nunits) ? (ctx->nunits / ctx->tile_sat) : 32;
   /**
-   * Work-group size ceiling, distinct from the hardware bound in max_wgs.
-   * Occupancy is per work-group: a fat work-group occupies an SM/slice for its
-   * whole life, so fewer, larger ones leave less for the scheduler to overlap.
-   * Measured on H100 at n=4096, holding the tile area fixed: WGS=128 reached
-   * 6158-6529 GFLOPS, WGS=256 6145-6275, WGS=512 only 5103 - monotone in WGS,
-   * independent of aspect ratio. The reuse objective below cannot see this (it
-   * scores tile shape, not residency), hence an explicit cap.
+   * Work-group size ceiling, distinct from the hardware bound in max_wgs: a fat work-group
+   * occupies its compute unit for its whole life, leaving the scheduler less to overlap, and
+   * the reuse score below cannot see that (it scores tile shape, not residency).
    */
   const int wgs_cap = (0 != crt && 0 < ctx->crt_wgs_big && rtm == ctx->crt_rtm_big && rtn == ctx->crt_rtn_big)
                         ? ctx->crt_wgs_big
@@ -566,15 +528,12 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const
       if (tile.n < gn) tile.n = gn;
     }
     /**
-     * A wider tile and two warp groups per work-group both cut operand traffic per
-     * output and both halve the work-group count, and only the traffic scales with
-     * the problem: at n=8192 the 256-wide tile is worth 28% and two warp groups
-     * 17.8%, while at n=512 the width costs 59% because 8 work-groups cannot cover
-     * 132 units. Give the tile back below the saturation floor, width first because
-     * it also doubles the reconstruction's work-groups (n=512: 0.118 -> 0.225 ms).
-     * Free because the CRT registry is keyed on the tile, so the variants coexist
-     * per shape; the register tiling and the staging depth follow the tile at the
-     * call site, since wgmma defines RTN as the width in sub-tiles.
+     * A wider tile and two warp groups per work-group both cut operand traffic per output and
+     * both halve the work-group count, and only the traffic gain scales with the problem. Below
+     * the saturation floor, give the tile back, width first since it also doubles the
+     * reconstruction's work-groups. Free because the CRT registry is keyed on the tile; the
+     * register tiling and staging depth follow the tile at the call site, since wgmma defines
+     * RTN as the width in sub-tiles.
      */
     if (0 != ctx->wgmma) {
       /* Coarser than the saturation floor below, which it therefore precedes. */
@@ -629,12 +588,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_wgmma_resident(const libxstream_ozaki
 {
   int result = 0;
   /**
-   * Only 128x128 is measured to pay. It fits two work-groups at 128 registers
-   * without spilling, because its accumulators take 64 of them; 128x256 needs 128
-   * for the accumulators alone, and one warp group at 64 rows already holds three
-   * work-groups uncapped, where the cap measured neutral. Two is also the ceiling
-   * here: ptxas refuses the instruction below 94 registers, and three work-groups
-   * would leave 85.
+   * Only 128x128 pays: it fits two work-groups at 128 registers without spilling, because its
+   * accumulators take 64 of them; 128x256 needs 128 for the accumulators alone, and one warp
+   * group at 64 rows already holds three work-groups uncapped. Two is also the ceiling here:
+   * ptxas refuses the instruction below 94 registers, and three work-groups would leave 85.
    */
   if (0 != ctx->wgmma && 0 < ctx->nv_regs && 0 < ctx->wgmma_reside && 128 == tm && 128 == tn) {
     const int nthreads = (tm / 64) * 128; /* a warp group computes 64 rows */
@@ -653,30 +610,13 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_rtile_select(cons
     const int big_n = (0 != crt) ? ctx->crt_rtn_big : ctx->rtn_big;
     if ((big_m != result.m || big_n != result.n) && 0 < ctx->nunits) {
       /**
-       * The promoted pair covers twice the output per sub-group, so the tile grid
-       * it can form is half as fine and the smallest useful problem twice as
-       * large. Require one tile per compute unit at that granularity - a stricter
-       * floor than libxstream_ozaki_tile_select's nunits/tile_sat, which only has to keep a
-       * tile grid busy rather than justify making the grid coarser. Calibrated on
-       * PVC (448 units): it promotes from n=1024, where fp64 Scheme 2 gains 14%,
-       * and holds off at n=512, where promoting costs 1.5x.
-       *
-       * The symmetrized pair loop needs a coarser floor than either scheme's
-       * plain tile grid, because the mirror product accumulates alongside the
-       * pair and the promoted tile therefore holds twice the live state. On PVC
-       * its crossover sits between n=1024, where the base pair leads by 1.30x in
-       * fp64 (1.23 against 1.59 ms) and 1.24x in fp32, and n=1280, where the
-       * promoted pair leads by 1.49x (2.05 against 3.07 ms). Three tiles per unit
-       * separates them; one tile per unit would promote from n=677 and lose at
-       * both measured sizes below the crossover.
-       *
-       * MFMA promotes 2x2 to 4x4, which turns four waves per tile into one: the
-       * device then needs two tiles per unit to stay filled. On CDNA4 (256 units,
-       * fp64 Scheme 2) the promoted pair loses at n=2048 (17.6 against 27.9
-       * TFLOPS/s of the GEMM, one tile per unit) and leads from n=3072 on (32.0
-       * against 21.6, then 43.7 against 24.4 at n=4096 and 50.5 against 15.1 at
-       * n=8192). The floor counts output area as the 4x4 pair has it: the 4x2 pair on twice the
-       * waves fills the same tile.
+       * The promoted pair covers twice the output per sub-group, so its tile grid is half as
+       * fine: require one tile per compute unit at that granularity, a stricter floor than
+       * libxstream_ozaki_tile_select's nunits/tile_sat, which only keeps a grid busy rather
+       * than justifying a coarser one. The symmetrized pair loop needs three tiles per unit,
+       * since the mirror product doubles the promoted tile's live state. MFMA's 4x4 turns four
+       * waves per tile into one and needs two tiles per unit to stay filled; the floor counts
+       * output area as 4x4 has it, which the 4x2 pair on twice the waves fills alike.
        */
       const int gm = LIBXSTREAM_OZAKI_XMX_M(ctx) * big_m, gn = LIBXSTREAM_OZAKI_XMX_N(ctx) * big_n;
       const int units = (0 == crt && 0 != (ctx->ozflags & LIBXSTREAM_OZAKI_SYMMETRIZE))
@@ -932,12 +872,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   }
 
   /**
-   * Level 6 leaves int8 for bf16 where the matrix engine's int8 rate falls short of
-   * its bf16 rate (Blackwell Ultra: 0.15 against 2.2 dense POPS/PFLOPS per GPU), so
-   * the bf16 carrier becomes the default. Level 5 is where the question arises: the
-   * carrier probe decides it unless LIBXSTREAM_NV or OZAKI_BF16 already did. On
-   * GH200 the bf16 GEMM took 9% more of the peak-normalized time than int8, hence
-   * bf16 only past that margin.
+   * Level 6 carries residues in bf16 rather than int8, for matrix engines whose int8 rate falls
+   * short of their bf16 rate. At level 5 the carrier probe decides unless LIBXSTREAM_NV or
+   * OZAKI_BF16 did; bf16 takes more peak-normalized GEMM time, hence only past a margin.
    */
   nv = (int)devinfo->nv;
   if (5 == nv && 0 != gpu && NULL == getenv("LIBXSTREAM_NV") && 0 == carrier) {
@@ -964,19 +901,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   }
 
   /**
-   * Symmetric residues (|r| <= m/2) rather than unsigned ones. Both fold the one moduli
-   * table: the signed representation used to come with a table of its own, up to 128, and
-   * that is what this retires - signing the larger moduli carries the same bit budget in
-   * three fewer of them, so the smaller table was strictly dominated.
-   *
-   * The default follows the CARRIER and the declared K, which is why all three are
-   * resolved together. A 24-bit accumulator exhausts its exact window after 258 K and
-   * symmetric residues quadruple that, worth -14 to -25% of the GEMM once A carries the
-   * fragment's own format, so bf16 takes them unconditionally. An integer accumulator
-   * has budget to spare at the default K and would only pay for the signed reduction,
-   * but its window quadruples the same way, and spending the fold is cheaper than the
-   * grouped reduction a K past 32768 needs otherwise. Set LIBXSTREAM_OZAKI_SYMRES explicitly to
-   * override in either direction.
+   * Symmetric residues (|r| <= m/2) rather than unsigned, over the one moduli table. The
+   * default follows the carrier and the declared K, hence resolved together: a 24-bit
+   * accumulator exhausts its exact window after 258 K and symmetric residues quadruple that, so
+   * bf16 takes them unconditionally; an integer accumulator would only pay for the signed
+   * reduction at the default K, but past its window the fold is cheaper than grouped reduction.
+   * LIBXSTREAM_OZAKI_SYMRES overrides either way.
    */
   { const char *const env_sym = getenv("LIBXSTREAM_OZAKI_SYMRES");
     use_bf16 = (0 != carrier) ? (LIBXS_DATATYPE_BF16 == carrier) : (6 <= nv && 0 != gpu);
@@ -1018,13 +948,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     /**
      * Scheme 1 pair cutoff. The complete product needs 2*(nslices-1), but a pair (i,j)
      * contributes about 2^-((i+j)*w) of the result, so pairs past the slices the significand
-     * itself needs land below its last bit. That count is the default nslices (8 for fp64,
-     * 4 for fp32), not the requested one: measured at OZAKI_N=12 the result is bit-identical
-     * down to cutoff 8, while at the default nslices=8 cutoff 6 is where it breaks. Measured
-     * exact at every K from 512 to 8192, on the host path as well, and under EVIL=0/1/52,
-     * transposes, rectangular shapes, alpha/beta and operand scale. Trimming counts from
-     * here, so OZAKI_TRIM=1 gives up precision at once rather than spending slack first;
-     * a negative OZAKI_TRIM buys the slack back, up to the complete product.
+     * itself needs land below its last bit. That count is the default nslices (8 for fp64, 4
+     * for fp32), not the requested one: more slices stay bit-identical down to that cutoff,
+     * while the default nslices breaks below it. Trimming counts from here, so OZAKI_TRIM=1
+     * gives up precision at once rather than spending slack first; a negative OZAKI_TRIM buys
+     * the slack back, up to the complete product.
      */
     { const int full = 2 * (nslices - 1);
       const int need = (0 != use_double ? 8 : 4);
@@ -1130,24 +1058,17 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      */
     const int scheme1_only = (1 == kind || (3 == kind && 0 == use_double && 0 == ctx->nv));
     /**
-     * Grouped reduction is the backstop for a K the chosen representation cannot
-     * accumulate: symmetric residues already bought a factor of four above, and past
-     * that only a Barrett reduction inside the GEMM keeps the accumulator exact. It
-     * costs about 2x because it is incompatible with the unfused epilogue, which is
-     * why it is the second choice and not the first, but the alternative it replaces
-     * is a wrong result rather than a slower one. An explicit OZAKI_GROUPS wins, and
-     * that includes OZAKI_GROUPS=1 declining the backstop: zero cannot say it, because
-     * zero is what an unset knob reads as, and conflating the two left no way to ask
-     * for an ungrouped kernel and be obeyed. Declining warns, since what it leaves is
-     * the wrong result and not the slower one.
+     * Grouped reduction is the backstop for a K the chosen representation cannot accumulate:
+     * symmetric residues already bought a factor of four above, and past that only a Barrett
+     * reduction inside the GEMM keeps the accumulator exact. It forfeits the unfused epilogue,
+     * hence the second choice, but what it replaces is a wrong result rather than a slower one.
+     * An explicit OZAKI_GROUPS wins, including OZAKI_GROUPS=1 declining the backstop (zero is
+     * what an unset knob reads as), and declining warns.
      *
-     * It is the backstop for an INTEGER carrier only. A bf16 carrier folds its
-     * accumulators back to residues in place inside the K-loop, on both matrix engines,
-     * so there the window is a fold cadence and not a grouping decision - and deriving
-     * the grouping from it made the kernel pay twice, because grouping is also what the
-     * warp-group specialization cannot compile, so the fold went unused and the tile
-     * dropped to the synchronous engine. Measured at K=4096: the fold costs 16% of the
-     * GEMM, the grouping it was standing in for cost 5x.
+     * It is the backstop for an integer carrier only. A bf16 carrier folds its accumulators
+     * back to residues in place inside the K-loop, so its window is a fold cadence and not a
+     * grouping decision, and grouping would also keep the warp-group specialization from
+     * compiling.
      */
     if (0 != crt && 0 == use_bf16) {
       const int window = libxstream_ozaki_crt_window(use_bf16, use_sym);
@@ -1226,59 +1147,44 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       ctx->pb = pb;
     }
     /**
-     * Scheme-1/2 crossover weight: the reconstruction cost expressed in units of
-     * one modulus's int8 GEMM pass, so that `xover * P^2 / K` is comparable to a pair
-     * count (see libxstream_ozaki_enqueue). It is reached only for fp64 on a non-NVIDIA device -
-     * every other case decides the scheme without it - so this default is the Intel
-     * fp64 tuning and nothing else.
+     * Scheme-1/2 crossover weight: the reconstruction cost in units of one modulus's int8 GEMM
+     * pass, so that `xover * P^2 / K` is comparable to a pair count (see
+     * libxstream_ozaki_enqueue). Only fp64 on a non-NVIDIA device reaches it, every other case
+     * decides the scheme without it, so this default is the Intel fp64 tuning and nothing else.
      *
-     * Calibrated rather than fitted, because the term has a measurable meaning: on
-     * PVC at n=4096, K=4096 the unfused Garner reconstruction is 2.11 ms against a
-     * 19.95 ms GEMM of 16 passes, i.e. 1.69 passes, and xover = 1.69 * K / P^2 = 27.
-     * One point suffices because the ratio is independent of M and N (both terms
-     * scale with M*N) and the passes are equal - measured, 16 moduli to 8 halves the
-     * GEMM exactly. The previous 128 dated from before the unfused epilogue halved
-     * the reconstruction, and it put the switch at K<683, which mispredicted the one
-     * shape that could show it: at K=256 it chose Scheme 1 and paid 1.4x.
+     * Calibrated rather than fitted, because the term has a meaning: xover is the
+     * reconstruction time over the time of one pass, times K / P^2. One shape suffices because
+     * the ratio is independent of M and N (both terms scale with M*N) and the passes are equal.
      *
-     * Two limits worth knowing. The rule assumes a Scheme-1 pass costs the same as a
-     * Scheme-2 pass, and it does not - fitting the K-slope of Scheme 1 at n=4096
-     * gives about 0.57 of a Scheme-2 pass, whose operands are residue planes and
-     * which mod-reduces per modulus - so the rule leans toward Scheme 2 at small K,
-     * which is the side every direct comparison on PVC supports. And nothing below
-     * K=256 has been measured, so the resulting boundary (K<144) is derived, not
-     * observed.
+     * The rule assumes a Scheme-1 pass costs the same as a Scheme-2 pass, whereas the former is
+     * cheaper (Scheme 2's operands are residue planes and it mod-reduces per modulus), so the
+     * rule leans toward Scheme 2 at small K. The boundary it implies below the smallest
+     * calibrated K is derived, not observed.
      */
     env = getenv("LIBXSTREAM_OZAKI_XOVER");
     ctx->xover = (NULL != env && 0 < atof(env)) ? atof(env) : 27.0;
     ctx->hier = hier;
     ctx->maxk = maxk;
     /**
-     * N-panel width (0 = auto, 1 = disabled). Independent of maxk, which sizes
-     * the K pass and feeds the bounded-K modulus reduction above: a pipelining
-     * granularity must not silently change nmoduli, so the two stay separate.
+     * N-panel width (0 = auto, 1 = disabled). Independent of maxk, which sizes the K pass and
+     * feeds the bounded-K modulus reduction above: a pipelining granularity must not silently
+     * change nmoduli, so the two stay separate.
      *
-     * Disabled by default: whether pipelining pays is shape-dependent (measured
-     * on PVC, up to 12% slower on square shapes and up to 7% faster where N is
-     * much larger than M), and the automatic width does not account for shape.
-     * Enabling it by default would trade one set of shapes for another rather
-     * than improve the default, so the choice is left to the caller until the
-     * width can be selected per shape.
+     * Disabled by default: whether pipelining pays is shape-dependent (slower on square shapes,
+     * faster where N is much larger than M), and the automatic width does not account for
+     * shape. The choice is left to the caller until the width can be selected per shape.
      */
     env = getenv("LIBXSTREAM_OZAKI_NPANEL");
     ctx->npanel = (NULL != env) ? atoi(env) : 1;
     /**
-     * Scheme-1 slice blocking (1 = unblocked).  The kernel shares each loaded
-     * A/B fragment across all pairs of an LIBXSTREAM_OZAKI_SB-wide slice block, trading
-     * LIBXSTREAM_OZAKI_SB^2 concurrent accumulator sets for an LIBXSTREAM_OZAKI_SB-fold cut in load
-     * messages.
+     * Scheme-1 slice blocking (1 = unblocked). The kernel shares each loaded A/B fragment
+     * across all pairs of an LIBXSTREAM_OZAKI_SB-wide slice block, trading
+     * LIBXSTREAM_OZAKI_SB^2 concurrent accumulator sets for an LIBXSTREAM_OZAKI_SB-fold cut in
+     * load messages.
      *
-     * Opt-in: blocking only pays where registers are spare, which on PVC means
-     * 256-GRF.  There it is decisive - at a fixed RTM=2 and 128x128 tile the
-     * gemm_fused kernel goes 1676 -> 3018 GFLOPS at n=6144 (1.8x) - but under
-     * the default GRF128 the row tiling is already 2, so the SB^2 accumulator
-     * sets spill and the same kernel drops 2203 -> 547 GFLOPS.  fp32 gains
-     * nothing either way: nslices=4 leaves too little pair redundancy.
+     * Opt-in: blocking only pays where registers are spare (256-GRF); under the default GRF128
+     * the row tiling is already 2, so the SB^2 accumulator sets spill. fp32 gains nothing
+     * either way: nslices=4 leaves too little pair redundancy.
      */
     env = getenv("LIBXSTREAM_OZAKI_SB");
     { const int sb = (NULL != env && 0 < atoi(env)) ? atoi(env) : 1;
@@ -1291,19 +1197,16 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     if (0 == rtm) {
       if (0 != devinfo->intel && 0 != gpu) {
         /**
-         * Slice blocking holds SB^2 accumulator sets, so it halves RTM. The
-         * symmetrized pair loop takes the same base and grows into 4x2 by
-         * problem size instead of standing on it: 4x2 is 1.45x (fp32) and 1.53x
-         * (fp64) off the base pair at n=256 on PVC, and pinning either value
-         * costs one end of the range. The square loop keeps 4x2 as its base
-         * because its promotion goes on to 4x4, which the mirror cannot afford.
+         * Slice blocking holds SB^2 accumulator sets, so it halves RTM. The symmetrized pair
+         * loop takes the same base and grows into 4x2 by problem size instead of standing on
+         * it, since pinning either value costs one end of the range. The square loop keeps 4x2
+         * as its base because its promotion goes on to 4x4, which the mirror cannot afford.
          */
         rtm = (0 != biggrf && 1 == ctx->sb && 0 == (ozflags & LIBXSTREAM_OZAKI_SYMMETRIZE)) ? 4 : 2;
       }
       /**
-       * WMMA: 4x2 against 2x2 on simulated RDNA4 (n=256..1024) is 25-28% fewer instructions
-       * and 16-22% fewer bytes in the same VGPRs (Scheme 1 sits at the 256 limit either way);
-       * 4x4 spills. Not promoted. Scheme 2 sets its own pair (crt_rtm below).
+       * WMMA: 4x2 issues fewer instructions and reads fewer bytes than 2x2 in the same VGPRs;
+       * 4x4 spills, hence not promoted. Scheme 2 sets its own pair (crt_rtm below).
        */
       else if (0 != ctx->amd_wmma && 0 != gpu) {
         rtm = 4;
@@ -1311,7 +1214,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       else if ((0 != ctx->nv_mma || 0 != ctx->amd_mfma) && 0 != gpu) {
         rtm = 2;
       }
-      else rtm = 1; /* NV dp4a: RTM>1 replicates the A-load 16x, measured 4x slower */
+      else rtm = 1; /**
+                     * NV dp4a: RTM>1 replicates the A-load, which costs more than the reuse
+                     * gains
+                     */
     }
     if (0 == rtn) {
       if (0 != devinfo->intel && 0 != gpu) {
@@ -1350,47 +1256,38 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * this mirrors the part of its condition that does not depend on fraccrt. */
       unfuse_pre = (0 != unfuse_req && 1 == ctx->pb && 2 > ozgroups && (0 != ctx->hier || 3 == kind)) ? 1 : 0;
       /**
-       * K-grouping is the one of those conditions a caller is likely to request
-       * without knowing what it costs: it forfeits the unfused epilogue, and that
-       * epilogue is worth more than the grouping ever was. Measured on PVC at
-       * n=2048, fp64: 2.99 ms against 6.45 with OZAKI_GROUPS=4, and the gap widens
-       * with K (18.7 vs 45.0 ms at K=16384) rather than closing. It is worth the
-       * warning even when derived above, because a declared K is the one input that
-       * turns it on without anybody asking for it.
+       * K-grouping is the one of those conditions a caller is likely to request without knowing
+       * what it costs: it forfeits the unfused epilogue, which is worth more than the grouping,
+       * and the gap widens with K. It warns even when derived above, because a declared K is
+       * the one input that turns it on without anybody asking for it.
        */
       if (0 != unfuse_req && 1 < ozgroups && 0 != crt && 0 != verbosity) {
         fprintf(stderr, "WARN OZAKI: kgroups=%d disables the unfused epilogue (slower)\n", ozgroups);
       }
     }
     /**
-     * Reconstruction choice, settled here rather than next to the CRT build below
-     * because warp-group MMA requires the hierarchical variant and its geometry has
-     * to be decided before the work-group clamp. Fractional CRT: mode 1 replaces
-     * the whole reconstruction with a flat fractional sum (needs raw per-modulus
-     * residues, so the flat path; opt-in due to a magnitude domain bound). Mode 2
-     * applies fractional reconstruction only per hierarchical group (each group
-     * product is below 2^53, so leaf reconstruction is exact for all group values)
-     * and keeps the exact hierarchical level-2 combine, so it is exact everywhere.
-     * Mode 2 is the default because it is exact over the whole CRT range like
-     * Garner, keeps the same group-at-a-time storage (and hence occupancy), and is
-     * faster; LIBXSTREAM_OZAKI_FRACCRT=0 selects Garner.
+     * Reconstruction choice, settled here rather than next to the CRT build below because
+     * warp-group MMA requires the hierarchical variant and its geometry has to be decided
+     * before the work-group clamp. Fractional CRT: mode 1 replaces the whole reconstruction
+     * with a flat fractional sum (needs raw per-modulus residues, so the flat path; opt-in due
+     * to a magnitude domain bound). Mode 2 applies fractional reconstruction only per
+     * hierarchical group (each group product is below 2^53, so leaf reconstruction is exact for
+     * all group values) and keeps the exact hierarchical level-2 combine, so it is exact
+     * everywhere. Mode 2 is the default because it is exact over the whole CRT range like
+     * Garner, keeps the same group-at-a-time storage (and hence occupancy), and is faster;
+     * LIBXSTREAM_OZAKI_FRACCRT=0 selects Garner.
      *
-     * Except under NV MMA, where the ranking inverts: the fractional reconstruction
-     * spends fp64 registers per accumulator, and the MMA path holds twice as many
-     * accumulators per thread (crt_rtn=8 below), so Garner's integer epilogue wins
-     * - measured n=4096 20.9 vs 24.6 ms (+18%), K=1024 8.3 vs 11.2 (+35%), and
-     * still +4% at n=12288 where the kernel is loop-bound. Same result to the last
-     * bit either way.
+     * Except under NV MMA, where the ranking inverts: the fractional reconstruction spends fp64
+     * registers per accumulator, and the MMA path holds twice as many accumulators per thread
+     * (crt_rtn=8 below), so Garner's integer epilogue wins, even where the kernel is
+     * loop-bound.
      *
-     * The same inversion happens for a second, device-independent reason, which is
-     * why the unfused epilogue has to be decided before this and not after: once
-     * reconstruction is a separate pass, only HIER_NGROUPS group values are live
-     * and the fp64 registers the fractional variant spends buy nothing, while its
-     * double-double arithmetic still has to be paid per output. Measured on PVC at
-     * n=4096, reconstruction alone is 2.09 ms with Garner against 3.50 fractional
-     * for an identical GEMM, i.e. the Intel default inverts with the epilogue:
-     * fused prefers fractional (26.5 vs 31.8 ms) and unfused prefers Garner
-     * (22.0 vs 23.4). Same result to the last bit either way.
+     * The same inversion happens for a second, device-independent reason, which is why the
+     * unfused epilogue has to be decided before this and not after: once reconstruction is a
+     * separate pass, only HIER_NGROUPS group values are live and the fp64 registers the
+     * fractional variant spends buy nothing, while its double-double arithmetic still has to be
+     * paid per output. Fused prefers fractional, unfused prefers Garner. Same result to the
+     * last bit either way.
      */
     { const char *const env_fraccrt = getenv("LIBXSTREAM_OZAKI_FRACCRT");
       const int fraccrt_dfl = (0 != unfuse_pre || (0 != ctx->nv_mma && 0 != gpu)) ? 0 : 2;
@@ -1427,12 +1324,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      */
     { const char *const env_wgmma = getenv("LIBXSTREAM_OZAKI_WGMMA");
       /**
-       * LIBXSTREAM_OZAKI_TCGEN05 takes the warp-group geometry with the fifth-generation instructions:
-       * 1 patches in-process like LIBXSTREAM_OZAKI_WGMMA=1 but without its probe (which validates
-       * wgmma), 2 is the program as built, for a runtime that does not hand out its PTX (see
-       * libxstream_ozaki_splice.x). Default from LIBXSTREAM_NV=5 on, i.e., where it was validated (B200,
-       * GB200: bit-identical to mma.sync, 3.2-5.8x faster kernels); LIBXSTREAM_NV=4 leaves it
-       * to a request, and an explicit LIBXSTREAM_OZAKI_WGMMA=0 still means no warp-group MMA at all.
+       * LIBXSTREAM_OZAKI_TCGEN05 takes the warp-group geometry with the fifth-generation
+       * instructions: 1 patches in-process like LIBXSTREAM_OZAKI_WGMMA=1 but without its probe
+       * (which validates wgmma), 2 is the program as built, for a runtime that does not hand
+       * out its PTX (see libxstream_ozaki_splice.x). Default from LIBXSTREAM_NV=5 on, where it
+       * was validated bit-identical to mma.sync; LIBXSTREAM_NV=4 leaves it to a request, and an
+       * explicit LIBXSTREAM_OZAKI_WGMMA=0 still means no warp-group MMA at all.
        */
       const char *const env_tc = getenv("LIBXSTREAM_OZAKI_TCGEN05");
       const int tc_req = (NULL != env_tc) ? atoi(env_tc)
@@ -1445,55 +1342,45 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
                 : 0;
       if (0 != wgmma) {
         /**
-         * Tile width: n128 measured 1476 int8 TOPS against n64's 1449 as a pure
-         * instruction ceiling, but it also halves the global traffic per output
-         * because the same A tile feeds twice the columns. n64 stays selectable
-         * for the register-pressure trade (64 accumulators per thread instead of
-         * 32). LIBXSTREAM_OZAKI_WGMMA_N picks 64 or 128; anything else is 256.
+         * Tile width: n128 over n64 barely raises the instruction ceiling, but it halves the
+         * global traffic per output because the same A tile feeds twice the columns. n64 stays
+         * selectable for the register-pressure trade (32 accumulators per thread instead of
+         * 64). LIBXSTREAM_OZAKI_WGMMA_N picks 64 or 128; anything else is 256.
          *
-         * 256 raises that ratio again: BN 128 -> 64 costs 47%, and rasterization is
-         * inert, so the cost is per-chunk overhead rather than DRAM locality. Two n128
-         * issues over the same A fragments, hence 128 accumulators per work-item, and
-         * that count is what closes the width here - see LIBXSTREAM_OZAKI_WGMMA_ACCMAX, which also
-         * retires the earlier reading that BM 128 -> 256 gained nothing: the ceiling
-         * refused it for any BN >= 128, so it had never been compiled to gain anything.
+         * 256 raises that ratio again: a narrower BN costs, and rasterization is inert, so the
+         * cost is per-chunk overhead rather than DRAM locality. Two n128 issues over the same A
+         * fragments, hence 128 accumulators per work-item, and that count is what closes the
+         * width here (see LIBXSTREAM_OZAKI_WGMMA_ACCMAX).
          */
         const char *const env_wn = getenv("LIBXSTREAM_OZAKI_WGMMA_N");
         const int wn_req = (NULL != env_wn) ? atoi(env_wn) : 0;
         const int wn = (64 == wn_req || 128 == wn_req) ? wn_req : 256;
         /**
-         * Rows come from warp groups, not from registers: two warp groups per
-         * work-group (BM=128, 256 work-items) share one staged B tile, which is
-         * what cuts the residue-plane traffic - at BM=64/BN=128 a full GEMM reads
-         * nmoduli*(M*K*(N/BN) + K*N*(M/BM)) = 25.8 GB at n=4096, at BM=128 17.2 GB
-         * - while each work-item still holds the same RTN*XMX_FRAG accumulators.
-         * The price is shared memory, doubled for A, hence occupancy - and the
-         * halved work-group count, which libxstream_ozaki_tile_select() gives back below the
-         * saturation floor. Measured against one warp group: +17.8% at n=8192,
-         * +5.5% at n=4096, +4.3% at n=2048, bit-identical throughout.
+         * Rows come from warp groups, not from registers: two warp groups per work-group
+         * (BM=128, 256 work-items) share one staged B tile, which is what cuts the
+         * residue-plane traffic, nmoduli*(M*K*(N/BN) + K*N*(M/BM)) for a full GEMM, while each
+         * work-item still holds the same RTN*XMX_FRAG accumulators. The price is shared memory,
+         * doubled for A, hence occupancy, and the halved work-group count, which
+         * libxstream_ozaki_tile_select() gives back below the saturation floor.
          */
         const char *const env_wm = getenv("LIBXSTREAM_OZAKI_WGMMA_M");
         const int wm_req = (NULL != env_wm) ? atoi(env_wm) : 0;
         /* One M=128 instruction is the fifth-generation tile's rows. */
         const int wm = (0 == tc_req && (64 == wm_req || 256 == wm_req)) ? wm_req : 128;
         /**
-         * Staging depth: WBK = KU * BK bytes of K per round, hence KU wgmma issues
-         * between one barrier and the next. KU=2 is the minimum (64 bytes of K) and
-         * it is also the worst - at n=4096 the barrier is not amortized and the
-         * whole port loses to mma.sync (16.3 against 15.4 ms). Depth is not free:
-         * shared memory is 2*BN*KU*BK bytes, since only B is staged, and once that
-         * exceeds half of the SM's share only one work-group stays resident.
+         * Staging depth: WBK = KU * BK bytes of K per round, hence KU wgmma issues between one
+         * barrier and the next. KU=2 is the minimum (64 bytes of K) and also the worst, since
+         * the barrier is not amortized. Depth is not free: shared memory is 2*BN*KU*BK bytes,
+         * since only B is staged, and once that exceeds half of the SM's share only one
+         * work-group stays resident.
          *
-         * That is what sets the default: paying for B alone affords KU=16 - measured
-         * 5.93 -> 5.45 ms at n=4096 and
-         * 47.8 -> 44.0 at n=8192. The deeper default costs where the tile grid no
-         * longer fills the device, because there the second resident work-group is
-         * worth more than the depth (1024x1024x4096: 0.68 at KU=8 against 0.78), and
-         * the cost tracks M*N rather than K - at M=N=4096 KU=16 leads even at
-         * K=1024. LIBXSTREAM_OZAKI_KU remains the knob for that regime.
+         * That is what sets the default: paying for B alone affords KU=16. The deeper default
+         * costs where the tile grid no longer fills the device, because there the second
+         * resident work-group is worth more than the depth, and that cost tracks M*N rather
+         * than K. LIBXSTREAM_OZAKI_KU remains the knob for that regime.
          *
-         * The 256-wide tile stages twice the B bytes per round, so half the depth keeps
-         * the same footprint, and its columns already amortize the barrier.
+         * The 256-wide tile stages twice the B bytes per round, so half the depth keeps the
+         * same footprint, and its columns already amortize the barrier.
          */
         const int wku = (2 <= ku_req) ? ku_req : ((256 == wn) ? 8 : 16);
         const size_t lbytes = (size_t)2 * wn * wku * bk_pre;
@@ -1558,15 +1445,13 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       }
       else {
         /**
-         * Size the ceiling for the coarsest register tiling Scheme 1 may dispatch,
-         * not for its base: a promoted pair needs fewer sub-tiles over the same
-         * extent, so a ceiling derived from the base caps the promoted call at a
-         * tile shaped for the finer pair. On PVC that is the whole regression -
-         * fp64 n=4096 measures 46.3 ms at 128x256 against 49.0 at the 128x128 the
-         * base-sized ceiling allows. Widening it is safe because libxstream_ozaki_tile_select
-         * re-checks the work-group bound per call with the tiling actually in use.
-         * Only the symmetrized loop, whose base moved, is sized this way; the
-         * square loop keeps its ceiling until the same sweep has been run for it.
+         * Size the ceiling for the coarsest register tiling Scheme 1 may dispatch, not for its
+         * base: a promoted pair needs fewer sub-tiles over the same extent, so a ceiling
+         * derived from the base caps the promoted call at a tile shaped for the finer pair.
+         * Widening it is safe because libxstream_ozaki_tile_select re-checks the work-group
+         * bound per call with the tiling actually in use. Only the symmetrized loop, whose base
+         * moved, is sized this way; the square loop keeps its ceiling until the same sweep has
+         * been run for it.
          */
         const libxstream_ozaki_tile_t rmax = libxstream_ozaki_rtile_grow(rtm, rtn);
         const int wide = (0 != (ozflags & LIBXSTREAM_OZAKI_SYMMETRIZE) && 0 == rtm_req && 0 == rtn_req
@@ -1607,9 +1492,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         nreg = 64 * rtm + 8 * rtn + 8 * ctx->pb * rtm * rtn;
       }
       /**
-       * The deeper K-unroll only pays when RTN>1 amortizes it over two B
-       * columns; at RTN==1 it measured 21% slower than KU=2. RTN may have just
-       * been reduced above, so re-derive KU here unless it was requested.
+       * The deeper K-unroll only pays when RTN>1 amortizes it over two B columns. RTN may have
+       * just been reduced above, so re-derive KU here unless it was requested.
        */
       if (0 == ku_req && 2 > rtn && 2 < ctx->ku) ctx->ku = 2;
       if (0 > verbosity || 2 < verbosity) {
@@ -1644,11 +1528,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       if (NULL != env_sat && 0 < atoi(env_sat)) ctx->tile_sat = atoi(env_sat);
     }
     /**
-     * Occupancy cap on the work-group size (0 = hardware bound only), per vendor. NVIDIA
-     * measured monotonically better with smaller work-groups at fixed tile area, so cap at
-     * LIBXSTREAM_OZAKI_WGS_MAX_NV warps' worth; PVC is left on max_wgs because its tile
-     * selection was tuned against that bound. AMD and any other GPU keep NVIDIA's cap, except
-     * for Scheme 2's promoted MFMA pair with direct loads (crt_wgs_big); an explicit
+     * Occupancy cap on the work-group size (0 = hardware bound only), per vendor. NVIDIA runs
+     * better with smaller work-groups at a fixed tile area, so cap at
+     * LIBXSTREAM_OZAKI_WGS_MAX_NV warps' worth; Intel stays on max_wgs, which its tile
+     * selection was tuned against. AMD and any other GPU keep NVIDIA's cap, except for Scheme
+     * 2's promoted MFMA pair with direct loads (crt_wgs_big); an explicit
      * LIBXSTREAM_OZAKI_WGS_MAX holds for every pair.
      */
     if (0 == gpu || 0 != devinfo->intel) ctx->wgs_max = 0;
@@ -1756,15 +1640,15 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        */
       const int rtm_crt_base = (1 < ctx->sb && 0 == rtm_req) ? rtm * 2 : rtm;
       /**
-       * Warp-group MMA: RTM=1 and RTN = BN/8, because a warp group covers 64 rows
-       * and the whole tile width in one instruction. Only the default configuration
-       * is supported - hierarchical CRT, no K-grouping, PB=1 - which the gate
-       * above enforces and the kernel restates with #error.
+       * Warp-group MMA: RTM=1 and RTN = BN/8, because a warp group covers 64 rows and the whole
+       * tile width in one instruction. Only the default configuration is supported
+       * (hierarchical CRT, no K-grouping, PB=1), which the gate above enforces and the kernel
+       * restates with #error.
        *
-       * WMMA: a wave loads its own fragments, so the bytes read go with the 16x16 tiles a
-       * wave covers. 4x2 against 2x2 on simulated RDNA4 (n=256..1024, int8 GEMM): 0.75x the
-       * bytes and 13-19% fewer instructions for 95 instead of 78 VGPRs; 4x4 (168 VGPRs)
-       * is the promoted pair below. Same result to the last bit.
+       * WMMA: a wave loads its own fragments, so the bytes read go with the 16x16 tiles a wave
+       * covers. 4x2 reads fewer bytes than 2x2 and issues fewer instructions for a moderate
+       * increase in VGPRs, with the same result to the last bit; 4x4 is the promoted pair
+       * below.
        */
       const int crt_rtm = (0 != wgmma)
                             ? 1
@@ -1773,23 +1657,18 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
                                   : ((0 != crt_hier && 0 != biggrf && 0 == ctx->hier) ? LIBXS_MAX(rtm_crt_base / 2, 1)
                                                                                      : rtm_crt_base));
       /**
-       * MMA gives a sub-tile 16 rows but only 8 columns, so reaching a square
-       * register tile needs twice the column tiling. Scheme 1 measured -26% at
-       * RTN=4 and peaks at RTN=2 - it runs a pair loop over slices and is bound
-       * by the per-pair epilogue rather than by column reuse. Hence per-scheme.
+       * MMA gives a sub-tile 16 rows but only 8 columns, so reaching a square register tile
+       * needs twice the column tiling. Scheme 1 peaks at RTN=2: it runs a pair loop over slices
+       * and is bound by the per-pair epilogue rather than by column reuse. Hence per-scheme.
        *
        * Scheme 2 wants 8: LIBXSTREAM_OZAKI_WGS_MAX_NV holds NVIDIA to 4 warps, which fixes
-       * NTM*NTN <= 4 sub-tiles per work-group, so the column tiling is the only
-       * way to spend that budget on a larger tile (RTN=4 selects 64x64, RTN=8
-       * selects 64x128 at the same 128 threads). Measured against RTN=4 with the
-       * same (Garner) epilogue: +38% at n=4096 (28.9 -> 20.9 ms) and +9% at
-       * K=1024, bit-identical since int32 accumulation is exact. The gain is
-       * bounded by K, which has to amortize the doubled per-thread prologue and
-       * epilogue, so short K pays: -6% at K=512 and -21% at K=256. RTN is a JIT
-       * constant while K is per-call, so trading the short-K case for the long
-       * one is the only choice available without keying the CRT registry on the
-       * register tiling as well. Both together (this and the Garner default
-       * above) beat the previous defaults at every measured shape.
+       * NTM*NTN <= 4 sub-tiles per work-group, so the column tiling is the only way to spend
+       * that budget on a larger tile (RTN=4 selects 64x64, RTN=8 selects 64x128 at the same 128
+       * threads), bit-identical since int32 accumulation is exact. The gain is bounded by K,
+       * which has to amortize the doubled per-thread prologue and epilogue, so short K loses.
+       * RTN is a JIT constant while K is per-call, so trading the short-K case for the long one
+       * is the only choice available without keying the CRT registry on the register tiling as
+       * well.
        */
       const int crt_rtn = (0 != wgmma) ? (ctx->tn_req / 8) : ((0 != ctx->nv_mma && 0 != gpu && 0 == rtn_req) ? 8 : rtn);
       char crt_build_options[128];
@@ -1856,15 +1735,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         const char *const env_stages = getenv("LIBXSTREAM_OZAKI_WGMMA_STAGES");
         ctx->wgmma_defer = (NULL != env_defer) ? (0 != atoi(env_defer) ? 1 : 0) : -1;
         /**
-         * Four buffers by default. Three is what the overlap needs - with the fence and
-         * the group commit paid once per round rather than per issue, a spare buffer lets
-         * a wait keep the previous round's MMAs running (see OZAKI_WGMMA_NWAIT), which
-         * measured a gain at every shape and a loss at none - but three does not order
-         * the buffer being staged against the MMAs still reading it, and only holds by
-         * timing. The fourth makes that edge real and costs shared memory rather than
+         * Four buffers by default. Three is what the overlap needs: with the fence and the
+         * group commit paid once per round rather than per issue, a spare buffer lets a wait
+         * keep the previous round's MMAs running (see OZAKI_WGMMA_NWAIT). But three does not
+         * order the buffer being staged against the MMAs still reading it, and holds only by
+         * timing; the fourth makes that edge real and costs shared memory rather than
          * registers, since the loop unrolls by the A sets and not by the buffers.
-         * LIBXSTREAM_OZAKI_WGMMA_STAGES=2 opts out of the overlap, 3 keeps it without the ordering.
-         * Zero until the carrier is final, which is where the default is resolved.
+         * LIBXSTREAM_OZAKI_WGMMA_STAGES=2 opts out of the overlap, 3 keeps it without the
+         * ordering. Zero until the carrier is final, which is where the default is resolved.
          */
         { const int stg_req = (NULL != env_stages) ? atoi(env_stages) : 0;
           ctx->wgmma_stages = (2 <= stg_req && 4 >= stg_req) ? stg_req : 0;
@@ -1879,7 +1757,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
                               : (1 == libxstream_opencl_device_pageable() ? LIBXSTREAM_OZAKI_WGMMA_RESIDE : LIBXSTREAM_OZAKI_WGMMA_RESIDE_DISCRETE));
         ctx->wgmma_reside_mkt = (NULL != env_mkt && 0 <= atof(env_mkt)) ? atof(env_mkt) : LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT;
       }
-      /* Off by default, all four: measured neutral or worse here (see libxstream_ozaki.h). */
+      /* Off by default, all four: neutral or worse (see libxstream_ozaki.h) */
       { const char *const env_maxnreg = getenv("LIBXSTREAM_OZAKI_MAXNREG");
         const char *const env_nobounds = getenv("LIBXSTREAM_OZAKI_NOBOUNDS");
         const char *const env_alpha_one = getenv("LIBXSTREAM_OZAKI_ALPHA_ONE");
@@ -1890,11 +1768,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         ctx->first_only = (NULL != env_first && 0 != atoi(env_first)) ? 1 : 0;
       }
       /**
-       * Work-group rasterization width (0 = the launch order). The resident
-       * work-groups otherwise form a column strip of the tile grid and share one B
-       * panel while each reads its own A panel, which is why only the A-term of the
-       * residue traffic measures. Walking the grid in strips makes a wave cover a
-       * block instead.
+       * Work-group rasterization width (0 = the launch order). The resident work-groups
+       * otherwise form a column strip of the tile grid and share one B panel while each reads
+       * its own A panel, which is why only the A-term of the residue traffic counts. Walking
+       * the grid in strips makes a wave cover a block instead.
        */
       { const char *const env_swizzle = getenv("LIBXSTREAM_OZAKI_SWIZZLE");
         const int swizzle = (NULL != env_swizzle && 0 < atoi(env_swizzle)) ? atoi(env_swizzle) : 0;
@@ -1905,33 +1782,26 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       }
       /**
        * Unfused reconstruction: the default on any GPU and LIBXSTREAM_OZAKI_UNFUSE=0 opts out.
-       * It requires the hierarchical epilogue (the reduce kernel implements only
-       * that one), PB=1 and no K-grouping, because the unfused modulus loop stores one
-       * modulus per pass and has nowhere to accumulate a partial K-group. Those
-       * conditions were already settled above, where the fractional-CRT default
-       * needs to know whether the epilogue will be a separate pass.
+       * It requires the hierarchical epilogue (the reduce kernel implements only that one),
+       * PB=1 and no K-grouping, because the unfused modulus loop stores one modulus per pass
+       * and has nowhere to accumulate a partial K-group. Those conditions are settled above,
+       * where the fractional-CRT default needs to know whether the epilogue will be a separate
+       * pass.
        *
-       * The fused epilogue has to keep every output's group values live across the
-       * modulus loop, which is 2 KB per work-item of dynamically indexed arrays and
-       * therefore served from L2 rather than from registers. Storing a residue byte
-       * per modulus instead and reconstructing in a second pass, with the output loop
-       * outermost, keeps only HIER_NGROUPS group values live. Measured at n=4096:
-       * 13.08 ms fused against 7.87 + 0.66, i.e. +53%, and the GEMM alone beats
-       * even its own loop-only time (8.62 ms with the epilogue compiled out),
-       * because the frame was costing the K-loop as well. Bit-identical, and it
-       * gains most where the epilogue floor dominated: +158% at n=257, +76% in
-       * fp32. It also helps the mma.sync path (+11%), so it is not wgmma-specific.
+       * The fused epilogue has to keep every output's group values live across the modulus
+       * loop, which is 2 KB per work-item of dynamically indexed arrays and therefore served
+       * from cache rather than from registers, and that frame costs the K-loop as well. Storing
+       * a residue byte per modulus instead and reconstructing in a second pass, with the output
+       * loop outermost, keeps only HIER_NGROUPS group values live. It gains most where the
+       * epilogue dominated, at small sizes and in fp32.
        *
-       * It is not NVIDIA-specific either, which is what makes "any GPU" the right
-       * default rather than a vendor list: the frame exists because the modulus loop
-       * is outermost, which every backend shares, and the reduce kernel reads the
-       * fragment mapping each one already defines. Measured on PVC (DPAS, fp64,
-       * with the Garner epilogue it selects above): n=257 0.66 -> 0.15 + 0.13 ms,
-       * n=512 0.73 -> 0.30, n=1024 1.23 -> 0.93, n=2048 4.05 -> 3.64, n=4096
-       * 26.5 -> 22.0, fp32 n=4096 15.8 -> 12.6, bit-identical throughout.
+       * It is not vendor-specific either, which is what makes "any GPU" the right default
+       * rather than a vendor list: the frame exists because the modulus loop is outermost,
+       * which every backend shares, and the reduce kernel reads the fragment mapping each one
+       * already defines.
        *
-       * The price is scratch memory, NMODULI bytes per output element, which is
-       * twice the size of C in fp64.
+       * The price is scratch memory, NMODULI bytes per output element, which is twice the size
+       * of C in fp64.
        */
       { const char *const env_tz = getenv("LIBXSTREAM_OZAKI_TZDETECT");
         ctx->tzdetect = (NULL != env_tz && 0 != atoi(env_tz)) ? 1 : 0;
@@ -1953,23 +1823,21 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         }
       }
       /**
-       * B layout for the NVIDIA paths, three mutually exclusive variants (Intel
-       * keeps the plain layout because DPAS transforms on read):
+       * B layout for the non-Intel GPU paths, three mutually exclusive variants (Intel keeps
+       * the plain layout because DPAS transforms on read):
        *
-       * OZAKI_BBLOCK blocks 16 consecutive K-values of a column, which is the only
-       * layout that lets the warp-group staging move 16 bytes per copy while both
-       * producer and consumer stay coalesced. That removes three quarters of the
-       * copies, and copy count is what the loop is bound by: the GEMM measures 8.03
-       * -> 6.89 ms at n=4096 while B preprocessing pays 0.53 -> 0.73, so +11% net.
-       * Warp-group MMA stages from no other layout (the interleave and the transpose
-       * lost to it there and were removed), and the older paths have no branch for it.
+       * OZAKI_BBLOCK blocks 16 consecutive K-values of a column, which is the only layout that
+       * lets the warp-group staging move 16 bytes per copy while both producer and consumer
+       * stay coalesced. That removes three quarters of the copies, and copy count is what the
+       * loop is bound by, which outweighs the costlier B preprocessing. Warp-group MMA stages
+       * from no other layout, and the older paths have no branch for it.
        *
        * LIBXSTREAM_OZAKI_BKMAJOR transposes B to [N_pad][K_pad], which suits the warp-level MMA
-       * better than the interleave and is what its bf16 needs - see libxstream_ozaki_common.cl.
+       * better than the interleave and is what its bf16 needs (see libxstream_ozaki_common.cl).
        *
-       * LIBXSTREAM_OZAKI_BVNNI pre-interleaves so each operand is one aligned uint: dp4a
-       * gets 8 loads per column instead of 32 strided byte gathers, and the MMA
-       * b-fragment becomes 2 loads instead of 8. LIBXSTREAM_OZAKI_BVNNI=0 opts out.
+       * LIBXSTREAM_OZAKI_BVNNI pre-interleaves so each operand is one aligned uint: dp4a gets 8
+       * loads per column instead of 32 strided byte gathers, and the MMA b-fragment becomes 2
+       * loads instead of 8. LIBXSTREAM_OZAKI_BVNNI=0 opts out.
        */
       bblock = (0 != wgmma);
       env = getenv("LIBXSTREAM_OZAKI_BKMAJOR");
@@ -2027,11 +1895,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       }
       /**
        * Two ring stages for the bf16 carrier: its 16-byte block holds half the K of an int8
-       * block, and the spare buffers of four stages halve KU again, so a round covers a
-       * quarter of the int8 K and the per-round fence and wait dominate. Measured on the
-       * 128x256 tile, two stages are 1.4x faster for bf16 at n=6144 and 8192 and bit-identical,
-       * while int8 loses 4..5% with two and keeps four. Tensor-memory MMA keeps four for both:
-       * its stages are sized by the budget, not halved, and its rounds pay no work-group barrier.
+       * block, and the spare buffers of four stages halve KU again, so a round covers a quarter
+       * of the int8 K and the per-round fence and wait dominate; int8 keeps four. Tensor-memory
+       * MMA keeps four for both: its stages are sized by the budget, not halved, and its rounds
+       * pay no work-group barrier.
        */
       if (0 == ctx->wgmma_stages) ctx->wgmma_stages = (0 != ctx->use_bf16 && 0 == ctx->tcgen05 ? 2 : 4);
       if (NULL != env_skip && 0 != atoi(env_skip)) {
@@ -2097,12 +1964,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       ctx->crt_rtm = crt_rtm;
       ctx->crt_rtn = crt_rtn;
       /**
-       * Growable under the same conditions as Scheme 1, plus: not the wgmma
-       * geometry. The fused epilogue keeps a group-value frame per work-item across
-       * the modulus loop, which bounds the tile by registers (2.5x loss at 4x4), so it
-       * grows rows only. Unfused, the frame is gone and 4x4 pays, but only with 256
-       * GRF for that specialization alone: the same flag on every program costs the
-       * preprocessors and the reduce their occupancy, and 4x2 has no use for it.
+       * Growable under the same conditions as Scheme 1, plus: not the wgmma geometry. The fused
+       * epilogue keeps a group-value frame per work-item across the modulus loop, which bounds
+       * the tile by registers, so it grows rows only. Unfused, the frame is gone and 4x4 pays,
+       * but only with 256 GRF for that specialization alone: the same flag on every program
+       * costs the preprocessors and the reduce their occupancy, and 4x2 has no use for it.
        */
       ctx->crt_rtm_big = crt_rtm;
       ctx->crt_rtn_big = crt_rtn;
@@ -2122,9 +1988,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         }
       }
       /**
-       * WMMA promotes 4x2 to 4x4 (half the bytes of 2x2, MFMA's per wave) once the tile
-       * grid fills the device, by the same rule as PVC's (libxstream_ozaki_rtile_select): no AMD
-       * timing calibrates it yet, and 4x4 spends 168 VGPRs (RDNA4) to 183 (RDNA3).
+       * WMMA promotes 4x2 to 4x4 (half the bytes of 2x2, as MFMA does per wave) once the tile
+       * grid fills the device, by the rule libxstream_ozaki_rtile_select applies to every
+       * promotion.
        */
       else if (0 == rtm_req && 0 == rtn_req && 0 != ctx->amd_wmma && 0 != gpu && 4 == crt_rtm && 2 == crt_rtn
         && tm >= LIBXSTREAM_OZAKI_XMX_M(ctx) * 4 && tn >= LIBXSTREAM_OZAKI_XMX_N(ctx) * 4)
@@ -2133,12 +1999,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       }
       /**
        * MFMA promotes 2x2 to 4x4 (libxstream_ozaki_rtile_select has the floor): a wave loads
-       * its own fragments, and the GEMM is bound by that traffic. Measured on CDNA4, its rate
-       * times the bytes a wave reads per product is the same for every pair (about 6 TB/s),
-       * hence 4x4 at half the bytes of 2x2 nearly doubles it. The 16 accumulators of 4x4 take
-       * 256 of the 512 VGPRs; 8x4 spills and is ten times slower. With direct loads the same
-       * tile goes to 4x2 on twice the waves, whose accumulators leave room for a second wave per
-       * SIMD; only if the device takes that work-group, since the 4x2 pair on fewer waves loses.
+       * its own fragments, and the GEMM is bound by that traffic. Its rate times the bytes a
+       * wave reads per product is about the same for every pair, hence 4x4 at half the bytes of
+       * 2x2 nearly doubles it. The 16 accumulators of 4x4 take half the VGPRs; 8x4 spills. With
+       * direct loads the same tile goes to 4x2 on twice the waves, whose accumulators leave
+       * room for a second wave per SIMD; only if the device takes that work-group, since the
+       * 4x2 pair on fewer waves loses.
        */
       else if (0 == rtm_req && 0 == rtn_req && 0 != ctx->amd_mfma && 0 != gpu && 2 == crt_rtm && 2 == crt_rtn
         && tm >= LIBXSTREAM_OZAKI_XMX_M(ctx) * 4 && tn >= LIBXSTREAM_OZAKI_XMX_N(ctx) * 4)
@@ -2206,17 +2072,15 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       ctx->rtm = rtm;
       ctx->rtn = rtn;
       /**
-       * Growable only where it was measured: an Intel GPU, no explicit request,
-       * and no second accumulator set already claiming the registers it needs -
-       * which rules out slice blocking (LIBXSTREAM_OZAKI_SB^2 sets). The symmetrized pair
-       * loop grows too, but only one step, since its base is 2x2 and the ladder
-       * reaches 4x2 and stops there; what it must not reach is 4x4, where the
-       * mirror product accumulating alongside the pair measures 99.1 ms against
-       * 46.5 at 256-GRF fp64 n=4096, while the square loop goes 50.1 -> 36.0 on
-       * the same step - which is why the square loop bases at 4x2 instead.
-       * NVIDIA keeps its tuned pair until the same sweep has been run there. The
-       * ceiling tile must admit one sub-tile of the coarser granularity, otherwise
-       * the promoted pair has no legal tile at all.
+       * Growable only where it was swept: an Intel GPU, no explicit request, and no second
+       * accumulator set already claiming the registers it needs, which rules out slice blocking
+       * (LIBXSTREAM_OZAKI_SB^2 sets). The symmetrized pair loop grows too, but only one step,
+       * since its base is 2x2 and the ladder reaches 4x2 and stops there; what it must not
+       * reach is 4x4, where the mirror product accumulating alongside the pair doubles the live
+       * state, while the square loop gains on the same step, which is why the square loop bases
+       * at 4x2 instead. NVIDIA keeps its tuned pair until the same sweep has been run there.
+       * The ceiling tile must admit one sub-tile of the coarser granularity, otherwise the
+       * promoted pair has no legal tile at all.
        */
       ctx->rtm_big = rtm;
       ctx->rtn_big = rtn;
@@ -2252,44 +2116,27 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     ctx->cache.flags = (0 == cache ? 0 : (0 > cache ? 3 : cache));
   }
   /**
-   * Scratch arena budget in MB (see libxstream_ozaki_scratch_t): LIBXSTREAM_OZAKI_ARENA=0 disables it
-   * and restores per-call allocation, a positive value caps it - a call needing
-   * more than the cap falls back per buffer rather than failing - and unset
-   * enables it only where libxstream has no device pool of its own.
+   * Scratch arena budget in MB (see libxstream_ozaki_scratch_t): LIBXSTREAM_OZAKI_ARENA=0
+   * disables it and restores per-call allocation, a positive value caps it (a call needing more
+   * than the cap falls back per buffer rather than failing), and unset enables it only where
+   * libxstream has no device pool of its own.
    *
-   * That default is deliberate rather than cautious. Where the pool exists
-   * (it is gated on USM, so in practice Intel) per-call allocation is already
-   * cheap, so the arena would buy nothing while holding a large block - the
-   * operand planes, the residue planes and the device copy of C - for the life
-   * of the context, memory the pool would otherwise recycle for its other
-   * consumers. Where the pool does not exist (NVIDIA) the same per-call
-   * allocation is what dominates the wall clock, so the arena is the difference
-   * between 93 ms and 6.7 ms per call at n=4096 on a GH200, and 18% on an H100.
+   * Where the pool exists, per-call allocation is already cheap, and the arena would hold a
+   * large block (the operand planes, the residue planes and the device copy of C) for the life
+   * of the context, memory the pool would otherwise recycle for its other consumers. Where it
+   * does not exist, creating and destroying the buffers per call is what dominates the wall
+   * clock, and that is what the arena removes. The pool is a proxy for "allocation is already
+   * cheap", preferred over testing the vendor because a mechanism outlives a vendor list; it
+   * errs only toward an arena that is not needed, which costs footprint rather than speed. A
+   * positive LIBXSTREAM_OZAKI_ARENA enables it either way, which keeps the path testable on a
+   * device that has a pool.
    *
-   * The two parts charge for it differently - the first write to a fresh buffer
-   * on one, the release on the other - so what the arena removes is the create
-   * and destroy itself rather than any one slow call. A positive LIBXSTREAM_OZAKI_ARENA
-   * enables it either way, which is how the path stays testable on a device that
-   * has a pool, and what such a device needs if its allocation is not in fact
-   * cheap: a pool proves that allocations are recycled, nothing more.
-   *
-   * The pool is a proxy for "allocation is already cheap", not a coincidence: it
-   * can never exist on NVIDIA, because the SVM capability query is skipped there
-   * by an explicit vendor workaround and the Intel USM entry points are absent,
-   * which is why the churn this arena removes was only ever measured on NVIDIA.
-   * The proxy is imperfect in one direction - an Intel device whose USM entry
-   * points do not resolve gets an arena it does not need, since that runtime
-   * pools internally anyway - which costs footprint rather than speed, and
-   * LIBXSTREAM_OZAKI_ARENA=0 settles it. It is preferred over testing the vendor because a
-   * mechanism outlives a vendor list.
-   *
-   * Requesting the arena does not switch the pool off, and must not: the pool is
-   * created by libxstream and used by libxstream_mem_* itself, so it belongs to
-   * every consumer in the process rather than to this sample. Nothing is paid
-   * twice for having both - the arena bypasses the pool for the buffers it
-   * carves, and what still goes through the pool here (the cached operand
-   * planes) persists across calls instead of churning. What both do cost is
-   * footprint, and the cap above is the lever for that.
+   * Requesting the arena does not switch the pool off, and must not: the pool is created by
+   * libxstream and used by libxstream_mem_* itself, so it belongs to every consumer in the
+   * process. Nothing is paid twice for having both: the arena bypasses the pool for the buffers
+   * it carves, and what still goes through the pool here (the cached operand planes) persists
+   * across calls instead of churning. What both cost is footprint, and the cap above is the
+   * lever for that.
    */
   { const char *const env_arena = getenv("LIBXSTREAM_OZAKI_ARENA");
     const int arena = (NULL != env_arena) ? atoi(env_arena) : -1;

@@ -192,10 +192,10 @@ LIBXSTREAM_API char* libxstream_ozaki_wgmma_splice(const char* ptx, size_t size,
         else ok = EXIT_FAILURE;
       }
       /**
-       * The family target where nothing needs the architecture-specific one: a program
-       * without kind::i8 and without wgmma runs on every member of the family, including
-       * one newer than the compiler that emitted the PTX knows (sm_103f on 10.7). A family
-       * target needs PTX 8.8, and a lower version's text is valid at 8.8.
+       * The family target where nothing needs the architecture-specific one: a program without
+       * kind::i8 and without wgmma runs on every member of the family, including one newer than
+       * the compiler that emitted the PTX knows. A family target needs PTX 8.8, and a lower
+       * version's text is valid at 8.8.
        */
       if (EXIT_SUCCESS == ok && NULL == strstr(out, "kind::i8") && NULL == strstr(out, "wgmma.")) {
         char* const target = strstr(out, ".target sm_");

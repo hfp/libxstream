@@ -94,18 +94,16 @@ typedef struct libxstream_ozaki_cache_t {
 } libxstream_ozaki_cache_t;
 
 /**
- * Persistent workspace for the complex path, kept per context and grown on
- * demand rather than created and destroyed per call: on a device whose runtime
- * has no memory pool that churn dominated the wall clock, 35 of 38.7 ms at
- * N = 2048 on a GH200 whose kernel was only 3.8.
+ * Persistent workspace for the complex path, kept per context and grown on demand rather than
+ * created and destroyed per call: on a device whose runtime has no memory pool that churn
+ * dominates the wall clock.
  *
- * Separate allocations rather than pieces carved from the scratch arena, which
- * was tried and does not work: a carved pointer is an offset into one
- * allocation, and clSetKernelArg cannot express an offset. The real path's
- * kernels take a (base, index) pair for exactly that reason
- * (libxstream_ozaki_set_ptr_base), but the block-embedding kernels take plain pointers, so
- * carving made every launch fail and the call fell back to host embedding
- * without saying so. Reuse gets the same saving and needs no kernel change.
+ * Separate allocations rather than pieces carved from the scratch arena: a carved pointer is an
+ * offset into one allocation, and clSetKernelArg cannot express an offset. The real path's
+ * kernels take a (base, index) pair for exactly that reason (libxstream_ozaki_set_ptr_base),
+ * but the block-embedding kernels take plain pointers, so carving would fail every launch and
+ * the call would fall back to host embedding without saying so. Reuse gets the same saving and
+ * needs no kernel change.
  */
 typedef struct libxstream_ozaki_zwork_t {
   void* ptr[6];
@@ -114,23 +112,20 @@ typedef struct libxstream_ozaki_zwork_t {
 
 
 /**
- * Device scratch arena for the transient buffers of one call: the residue
- * planes, the device copy of C, and the operand uploads. They are carved from
- * one allocation that outlives the call instead of being created and destroyed
- * per call, which on a device without a memory pool is what dominates the wall
- * clock - 402 MB of create/destroy per call at n=4096, measured as 29 of 34 ms
- * on a GH200, where libxstream's pool does not exist because it is gated on USM.
+ * Device scratch arena for the transient buffers of one call: the residue planes, the device
+ * copy of C, and the operand uploads. They are carved from one allocation that outlives the
+ * call instead of being created and destroyed per call, which on a device without a memory pool
+ * is what dominates the wall clock (libxstream's pool is gated on USM).
  *
- * Per context, because that is what a BLAS interceptor can use: it holds one
- * context for the process and has no way to be handed memory by the
- * application. A caller that does own device memory can install it instead
- * (libxstream_ozaki_scratch_set), in which case the arena is never grown or freed here.
+ * Per context, because that is what a BLAS interceptor can use: it holds one context for the
+ * process and has no way to be handed memory by the application. A caller that does own device
+ * memory can install it instead (libxstream_ozaki_scratch_set), in which case the arena is
+ * never grown or freed here.
  *
- * The arena is claimed for the duration of a call, so a second call on the same
- * context does not wait for it - it falls back to per-call allocation. That is
- * the same property a cuBLAS handle's workspace has, and it keeps the footprint
- * one arena rather than one per thread; a caller that wants concurrency without
- * the fallback should use a context per thread.
+ * The arena is claimed for the duration of a call, so a second call on the same context does
+ * not wait for it: it falls back to per-call allocation. That is the same property a cuBLAS
+ * handle's workspace has, and it keeps the footprint one arena rather than one per thread; a
+ * caller that wants concurrency without the fallback should use a context per thread.
  */
 typedef struct libxstream_ozaki_scratch_t {
   void* ptr; /* arena base, NULL until first use */
@@ -251,22 +246,19 @@ struct libxstream_ozaki_t {
   int crt_wgs_big; /* the same ceiling for Scheme 2's promoted pair (0 = wgs_max) */
   size_t max_wgs; /* work-group size bound (halved under 256-GRF) */
   /**
-   *  register tiling: sub-tiles per sub-group (compiled into kernel).
-   * crt_rtm may differ from rtm when adaptive (kind=3) uses HIER+GRF128
-   * for CRT while Scheme 1 uses GRF256.
-   * crt_rtn likewise: the two schemes prefer opposite aspect ratios under MMA
-   * (Scheme 1 peaks at RTN=2 and loses 26% at RTN=4; Scheme 2 keeps gaining up
-   * to RTN=8), so the column tiling is per-scheme rather than shared.
+   * register tiling: sub-tiles per sub-group (compiled into kernel). crt_rtm may differ from
+   * rtm when adaptive (kind=3) uses HIER+GRF128 for CRT while Scheme 1 uses GRF256. crt_rtn
+   * likewise: the two schemes prefer opposite aspect ratios under MMA (Scheme 1 peaks at RTN=2,
+   * Scheme 2 keeps gaining up to RTN=8), so the column tiling is per-scheme rather than shared.
    */
   int rtm, rtn, crt_rtm, crt_rtn;
   /**
-   * The next step of register tiling, or the same pair when there is none. More
-   * accumulators per work-item is the only way to spend a fixed work-group
-   * budget on more output per thread, and it pays by a third to a half once the
-   * problem is large enough to keep the device busy with the coarser tile
-   * granularity it implies - but costs up to 2x below that. So it is a per-call
-   * choice like the tile: see libxstream_ozaki_rtile_select, which picks between this pair
-   * and the base one and hands the result to the registry key.
+   * The next step of register tiling, or the same pair when there is none. More accumulators
+   * per work-item is the only way to spend a fixed work-group budget on more output per thread,
+   * and it pays once the problem is large enough to keep the device busy with the coarser tile
+   * granularity it implies, but loses below that. So it is a per-call choice like the tile: see
+   * libxstream_ozaki_rtile_select, which picks between this pair and the base one and hands the
+   * result to the registry key.
    */
   int rtm_big, rtn_big, crt_rtm_big, crt_rtn_big;
   int crt_grf256; /* the 4x4 CRT specialization alone builds with 256 GRF (see libxstream_ozaki_init) */
@@ -299,8 +291,8 @@ struct libxstream_ozaki_t {
   /* Warp-group MMA with B staged by bulk copies (LIBXSTREAM_OZAKI_WGMMA_BULK: 1, 2 also without the barrier per round). */
   int wgmma_bulk;
   /**
-   * Deferred MMA wait in the K-loop: -1 selects it for the full tile only, where
-   * it measured a gain; 0 and 1 force it off or on for every specialization.
+   * Deferred MMA wait in the K-loop: -1 selects it for the full tile only, where it pays; 0 and
+   * 1 force it off or on for every specialization.
    */
   int wgmma_defer;
   /* B staging depth of the deferred-wait loop, 2 or 3 (LIBXSTREAM_OZAKI_WGMMA_STAGES). */
@@ -334,10 +326,9 @@ struct libxstream_ozaki_t {
   int use_sym; /* symmetric residues |r| <= m/2 (needs the u8 table) */
   int use_bf16; /* Sch.2 carrier is bf16 rather than int8 (WIP: splice only) */
   /**
-   * Registers per thread the spliced fused GEMM is capped to, 0 for the default,
-   * overriding the cap the resident tile derives (see libxstream_ozaki_wgmma_resident). As a
-   * blanket setting it loses: on the 128x256 tile the registers ARE the
-   * accumulators, so 168 cost 63% and 128 cost 17 times the runtime.
+   * Registers per thread the spliced fused GEMM is capped to, 0 for the default, overriding the
+   * cap the resident tile derives (see libxstream_ozaki_wgmma_resident). As a blanket setting
+   * it loses: on the 128x256 tile the registers ARE the accumulators, so a cap spills them.
    */
   int maxnreg;
   /**
@@ -355,12 +346,11 @@ struct libxstream_ozaki_t {
    */
   double wgmma_reside_mkt;
   /**
-   * Compile-time specializations of the CRT GEMM, each 0 for the kernel's own
-   * default. bounds=0 drops the output-range tests, which is valid only where the
-   * shape is a whole number of tiles; alpha_one and first assert the epilogue's two
-   * common arguments. All three measured neutral on Hopper, where the kernel is
-   * bandwidth- and issue-bound rather than instruction-bound, so they are opt-in
-   * for a part or a shape where that balance differs.
+   * Compile-time specializations of the CRT GEMM, each 0 for the kernel's own default. bounds=0
+   * drops the output-range tests, which is valid only where the shape is a whole number of
+   * tiles; alpha_one and first assert the epilogue's two common arguments. All three are
+   * neutral where the kernel is bandwidth- and issue-bound rather than instruction-bound, so
+   * they are opt-in for a part or a shape where that balance differs.
    */
   int nobounds, alpha_one, first_only;
   double xover; /* Scheme-1/2 crossover weight: reconstruction cost per Garner op vs int8 MAC */
@@ -513,13 +503,11 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const
 LIBXSTREAM_API_INTERN int libxstream_ozaki_wgmma_resident(const libxstream_ozaki_t* ctx, int tm, int tn);
 
 /**
- * Register tiling for one call (crt: 0 = Scheme 1, 1 = Scheme 2), as an (m, n)
- * pair of sub-tiles per sub-group rather than an output tile. Takes the larger
- * of the context's two pairs when the problem still yields one tile per compute
- * unit at that granularity, since promoting halves the tile count; measured on
- * PVC as +14 to +36% from n=1024 up and up to 2x slower below n=768. The result
- * must be fed to libxstream_ozaki_tile_select and to the kernel getter, which key their
- * specializations on it.
+ * Register tiling for one call (crt: 0 = Scheme 1, 1 = Scheme 2), as an (m, n) pair of
+ * sub-tiles per sub-group rather than an output tile. Takes the larger of the context's two
+ * pairs when the problem still yields one tile per compute unit at that granularity, since
+ * promoting halves the tile count and loses below that. The result must be fed to
+ * libxstream_ozaki_tile_select and to the kernel getter, which key their specializations on it.
  */
 LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_rtile_select(const libxstream_ozaki_t* ctx, int M, int N, int crt);
 
@@ -554,10 +542,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_wgmma_probe(const libxstream_ozaki_t*
  * ordinary shared-memory stores, and wgmma reads them through the async proxy,
  * which the work-group barrier does not order against (wgmma.fence orders
  * register access, not memory). Without it the kernel is correct only while at
- * most one work-group per SM is resident - measured exact up to 114 work-groups
- * on a 114-SM part and wrong beyond, which is the kind of bug that looks like a
- * size threshold. It comes from its own marker because both fences order a whole
- * round's issues, so the kernel decides how often to pay for them.
+ * most one work-group per SM is resident, so it fails only once the grid exceeds
+ * the SM count, which is the kind of bug that looks like a size threshold. It
+ * comes from its own marker because both fences order a whole round's issues,
+ * so the kernel decides how often to pay for them.
  *
  * A positive maxnreg states the register budget of the entry (.maxnreg).
  * Returns the patched text (libxs_free by the caller) or NULL, in which case the

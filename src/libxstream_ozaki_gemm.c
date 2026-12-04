@@ -412,24 +412,20 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_amd_probe(void)
 
 
 /**
- * Staging depth (KU) of the warp-group specialization for one tile, with the
- * deferred wait and the stage count that go with it. Per specialization rather
- * than per context because depth costs shared memory, which decides whether a
- * second work-group stays resident: with A in registers at 1024x1024x4096, half
- * depth measured 0.68 ms against 0.78 at full, while at M=N=4096 full depth leads
- * even at K=1024. A narrowed tile stages proportionally fewer bytes per round, so
- * it affords the depth back within the footprint the probe validated. The deferred
- * wait pays only with two warp groups over 256 columns (without it: 128x128 +5%,
- * 64x256 +11%, 64x128 +20%), structurally, since a forced-narrow request is still
- * narrow. Three stages take half the depth to keep the two-stage footprint.
+ * Staging depth (KU) of the warp-group specialization for one tile, with the deferred wait and
+ * the stage count that go with it. Per specialization rather than per context because depth
+ * costs shared memory, which decides whether a second work-group stays resident: where the tile
+ * grid does not fill the device half depth wins, while at a larger M*N full depth leads even at
+ * short K. A narrowed tile stages proportionally fewer bytes per round, so it affords the depth
+ * back within the footprint the probe validated. The deferred wait pays only with two warp
+ * groups over 256 columns, structurally, since a forced-narrow request is still narrow. Three
+ * stages take half the depth to keep the two-stage footprint.
  *
  * The resident tile (libxstream_ozaki_wgmma_resident) keeps two stages, no deferred wait and
- * half the ring, and all three were measured there rather than inherited from the
- * rule above, which was calibrated at one work-group per unit: with the second
- * work-group hiding latency, depth is what pays. Three stages lose 4..12% whether
- * they cost depth (KU 4) or a larger ring (KU 8 in 96 KB), and KU 4 at two stages
- * loses 7..10%. Enabling the deferred wait for 128x128 would change the resident
- * tile too, so it needs that measurement again.
+ * half the ring, each chosen for that tile rather than inherited from the rule above, which
+ * assumes one work-group per unit: with the second work-group hiding latency, depth is what
+ * pays, and three stages lose whether they cost depth or a larger ring. Enabling the deferred
+ * wait for 128x128 would change the resident tile too, so it needs that comparison again.
  *
  * libxstream_ozaki_enqueue pads K to this depth: the K-loop has no tail, so a K_pad that is not
  * a multiple of KU * BK would read past the residue planes.
@@ -443,12 +439,12 @@ static int libxstream_ozaki_wgmma_depth(const libxstream_ozaki_t* ctx, int tm, i
   const int wku = (tm < ctx->tm_req && 4 <= wku_n) ? (wku_n / 2) : wku_n;
   const int wide = (128 == tm && 256 == tn);
   /**
-   * Tensor-memory MMA budgets differently: the accumulators (TN columns) and STAGES
-   * stages of A (WKU*BK/4 columns each) share 512 columns per SM, the B ring shares the
-   * SM's shared memory, and nothing is held in registers across the K-loop. Four stages
-   * (the depth the warp-group path measured best at for int8), as deep as both fit, and
-   * within 256 columns where the tile is 128 wide, so that two work-groups fit an SM.
-   * The spare buffers come with the deferred wait the warp-group macros pair them with.
+   * Tensor-memory MMA budgets differently: the accumulators (TN columns) and STAGES stages of A
+   * (WKU*BK/4 columns each) share 512 columns per SM, the B ring shares the SM's shared memory,
+   * and nothing is held in registers across the K-loop. Four stages (the warp-group path's int8
+   * depth), as deep as both fit, and within 256 columns where the tile is 128 wide, so that two
+   * work-groups fit an SM. The spare buffers come with the deferred wait the warp-group macros
+   * pair them with.
    */
   const int stg_tc = (2 <= ctx->wgmma_stages) ? ctx->wgmma_stages : 4;
   const int dfr = (0 != ctx->tcgen05) ? ((2 < stg_tc) ? 1 : 0)
@@ -625,37 +621,32 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
   }
 
   /**
-   * Adaptive scheme selection (kind==3): stateless per-call comparison of the
-   * two bottlenecks - Scheme-1 pairs*K int8 MACs vs Scheme-2 P*K MACs plus
-   * O(P^2) Garner reconstruction. Dividing by K:
+   * Adaptive scheme selection (kind==3): stateless per-call comparison of the two bottlenecks,
+   * Scheme-1 pairs*K int8 MACs vs Scheme-2 P*K MACs plus O(P^2) Garner reconstruction. Dividing
+   * by K:
+   *
    *   pairs < P + xover * P^2 / K
-   * The reconstruction term vanishes as K grows (amortized) and dominates at
-   * small K, so the rule is a threshold in K alone: xover * P^2 / (pairs - P).
    *
-   * Mind what `pairs` is: with the default flags it is 64 and not the 36 of the
-   * triangle, because SYMMETRIZE counts each off-diagonal pair twice (both operand
-   * orders are needed), which for 8 slices is the full square. Reading it as 36
-   * understates the fp64 threshold by 2.4x - the boundary at the previous
-   * xover=128 was K<683, not the K<1638 recorded elsewhere.
+   * The reconstruction term vanishes as K grows (amortized) and dominates at small K, so the
+   * rule is a threshold in K alone: xover * P^2 / (pairs - P).
    *
-   * The pair count uses the static cutoff 2*(nslices-1)-oztrim, which
-   * depends only on (nslices, oztrim) and is knowable on every call with no
-   * cross-call state - required for correctness under LD_PRELOAD with mixed
-   * matrix sizes. This is deliberately pessimistic for Scheme 1: occupancy may
-   * trim further at run time (dynamic cutoff), so a chosen Scheme 1 can only be
-   * faster than estimated, while Scheme 2 stays untrimmed (oztrim_crt forced to
-   * 0 at init) and thus favored when accuracy matters. Trim is a Scheme-1-only
-   * knob here; trimmed Scheme 2 needs explicit kind==2. kind==1 or kind==2
-   * force that scheme.
+   * Mind what `pairs` is: with the default flags it is 64 and not the 36 of the triangle,
+   * because SYMMETRIZE counts each off-diagonal pair twice (both operand orders are needed),
+   * which for 8 slices is the full square. Reading it as 36 understates the fp64 threshold.
    *
-   * In fp32 the comparison does not apply on Intel: four slices yield at most 16
-   * pairs against nine moduli, a ratio of 1.8 rather than the 4 seen in fp64 (64
-   * vs 16), and Scheme 1 recovers that from its shorter K-loop and cheaper
-   * epilogue. Measured on Xe DPAS, Scheme 1 leads for every shape tried, from
-   * n=512 up to K=16384 where Scheme 2 comes closest (12135 vs 11350 GFLOPS/s),
-   * so counting GEMMs mispredicts there and Scheme 1 is selected outright; fp32
-   * CRT stays reachable through kind==2. NVIDIA is handled separately below, and
-   * for the opposite reason.
+   * The pair count uses the static cutoff 2*(nslices-1)-oztrim, which depends only on (nslices,
+   * oztrim) and is knowable on every call with no cross-call state, as required for correctness
+   * under LD_PRELOAD with mixed matrix sizes. This is deliberately pessimistic for Scheme 1:
+   * occupancy may trim further at run time (dynamic cutoff), so a chosen Scheme 1 can only be
+   * faster than estimated, while Scheme 2 stays untrimmed (oztrim_crt forced to 0 at init) and
+   * thus favored when accuracy matters. Trim is a Scheme-1-only knob here; trimmed Scheme 2
+   * needs explicit kind==2. kind==1 or kind==2 force that scheme.
+   *
+   * In fp32 the comparison does not apply on Intel: four slices yield at most 16 pairs against
+   * nine moduli, a ratio of 1.8 rather than the 4 seen in fp64 (64 vs 16), and Scheme 1
+   * recovers that from its shorter K-loop and cheaper epilogue at every shape, so counting
+   * GEMMs mispredicts there and Scheme 1 is selected outright; fp32 CRT stays reachable through
+   * kind==2. NVIDIA is handled separately below, and for the opposite reason.
    */
   { const int sq = ctx->ozflags & (LIBXSTREAM_OZAKI_TRIANGULAR | LIBXSTREAM_OZAKI_SYMMETRIZE);
     if (2 == ctx->kind) {
@@ -666,29 +657,20 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     }
     else if (0 != ctx->nv) {
       /**
-       * On NVIDIA the comparison no longer describes the device: every Scheme-2
-       * improvement of the warp-group work (wgmma, the unfused reconstruction, the
-       * blocked B layout) landed on that path and none of it on Scheme 1, whose
-       * pair loop still carries a per-pair epilogue. Measured on an H100 at
-       * m=n=4096, Scheme 2 against Scheme 1: 36x at K=4096 (7.6 vs 270 ms), 16x at
-       * K=256, 12x at n=1024, 2.3x at n=256, and 13.9x in fp32 (4.8 vs 66) - so
-       * Scheme 2 wins at every shape and both precisions, with comparable accuracy
-       * (fp32 linf_rel ~1e-06 either way). Counting GEMMs would pick Scheme 1 below
-       * K of about 683 (see the pair count above) and always in fp32, which costs up
-       * to 14x.
+       * On NVIDIA the comparison no longer describes the device: every Scheme-2 improvement of
+       * the warp-group work (wgmma, the unfused reconstruction, the blocked B layout) landed on
+       * that path and none of it on Scheme 1, whose pair loop still carries a per-pair
+       * epilogue. Scheme 2 wins at every shape and both precisions, with comparable accuracy,
+       * whereas counting GEMMs would pick Scheme 1 at short K and always in fp32.
        *
-       * The gate is the vendor and not the matrix engine, which is measured rather
-       * than assumed: forcing the level with LIBXSTREAM_NV at m=n=2048 gives Scheme
-       * 2 ahead by 5.8x on dp4a (7.9 vs 46.0 ms), 14.6x on mma.sync and 23.7x with
-       * warp-group MMA, and 3.8x/9.8x at K=256. So wgmma is not the cause - the
-       * unfused reconstruction applies at every level.
+       * The gate is the vendor and not the matrix engine: Scheme 2 leads at every level
+       * LIBXSTREAM_NV can force, since the unfused reconstruction applies at every level, so
+       * wgmma is not the cause.
        *
-       * What these ratios measure is the state of the two implementations, not the
-       * merit of the two schemes: Scheme 1 on NVIDIA is simply untuned, with no
-       * warp-group path, no unfused epilogue and tile defaults inherited from Intel,
-       * which is also why it is insensitive to the engine (34.3 ms at nv=3 against
-       * 34.1 at nv=4). Deliberately out of scope. Revisit the selection if Scheme 1
-       * ever gets the same treatment.
+       * This reflects the state of the two implementations, not the merit of the two schemes:
+       * Scheme 1 on NVIDIA is untuned, with no warp-group path, no unfused epilogue and tile
+       * defaults inherited from Intel, which is also why it is insensitive to the engine.
+       * Revisit the selection if Scheme 1 ever gets the same treatment.
        */
       use_scheme1 = 0;
     }
@@ -1104,16 +1086,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
         &d_expb_g, &cache_hit_a, &cache_hit_b);
     }
     /**
-     * Claim the scratch arena for this call, sized to what this call carves and
-     * not to the upper bound libxstream_ozaki_scratch_size reports: a cache hit removes an
-     * operand upload and panelling shrinks the residue planes.
+     * Claim the scratch arena for this call, sized to what this call carves and not to the
+     * upper bound libxstream_ozaki_scratch_size reports: a cache hit removes an operand upload
+     * and panelling shrinks the residue planes.
      *
-     * The residue planes of the operands are carved too, but only where caching
-     * them is not requested: a cached plane outlives the call, which is the one
-     * thing an arena reset per call cannot express. They are the largest pieces
-     * of the call - nmoduli bytes per operand element, 536 MB of 1.19 GB at
-     * n=4096 with 16 moduli - so leaving them out is what kept a GH200 at 45 ms
-     * per call against 5.6 ms of kernel time.
+     * The residue planes of the operands are carved too, but only where caching them is not
+     * requested: a cached plane outlives the call, which is the one thing an arena reset per
+     * call cannot express. They are the largest pieces of the call (nmoduli bytes per operand
+     * element), so leaving them to per-call allocation would keep most of the churn.
      */
     { size_t need = 0;
       if (0 == dev) { /* a/b/c are host matrices, hence staged on the device */
@@ -1239,13 +1219,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       /**
        * Prologue: zero and preprocess A once for the whole K-group.
        *
-       * The residue planes only need zeroing where preprocess_a leaves them alone,
-       * which is the row padding: it writes every byte of every plane for rows below
-       * M, padding columns included. Where M is already a tile multiple there is no
-       * padding and the memset is pure cost - 268 MB and 0.166 ms on the critical
-       * path at n=4096, which no per-kernel accounting shows because a fill is not a
-       * kernel. Only the exponents always need it, being written for rows below M
-       * while the epilogue reads the whole tile.
+       * The residue planes only need zeroing where preprocess_a leaves them alone, which is the
+       * row padding: it writes every byte of every plane for rows below M, padding columns
+       * included. Where M is already a tile multiple there is no padding and the memset is pure
+       * cost on the critical path, which no per-kernel accounting shows because a fill is not a
+       * kernel. Only the exponents always need it, being written for rows below M while the
+       * epilogue reads the whole tile.
        */
       if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
         result = libxstream_mem_zero(d_expa_g, 0, expa_size, stream_a);
@@ -1669,12 +1648,10 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
         else {
           /**
            * MFMA with several waves per tile and the 4x4 pair: the waves share their loads in
-           * local memory (AMD_LDS), 63.1 against 48.9 TFLOPS/s of the GEMM at n=4096 and 70.2
-           * against 54.6 at n=8192 (CDNA4, fp64). Not for the 2x2 pair of small problems, which
-           * loses (33.4 against 38.1 at n=2048). On CDNA4 the loads go straight into local memory
-           * (ctx->amd_dma): the GEMM 1.37 against 1.75 ms at n=4096, 12.0 against 13.7 at 8192,
-           * and 86.5 against 100.5 at 16384. The 4x2 pair on twice the waves shares its loads the
-           * same way (libxstream_ozaki_init), hence eight accumulators suffice.
+           * local memory (AMD_LDS). Not for the 2x2 pair of small problems, which loses. On
+           * CDNA4 the loads go straight into local memory (ctx->amd_dma). The 4x2 pair on twice
+           * the waves shares its loads the same way (libxstream_ozaki_init), hence eight
+           * accumulators suffice.
            */
           const int ntm = tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rtm), ntn = tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rtn);
           if (0 != ctx->amd_mfma && 0 != ctx->unfuse && 1 == ctx->pb && 8 <= rtm * rtn && 1 < ntm * ntn
@@ -2053,8 +2030,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx
       }
       /**
        * Re = T1 - T2 into T1's planes and Im = T3 - T1 - T2 into T3's, then both reconstructed
-       * into the rows C2 holds them in. Combining inside the reduce instead measured slower:
-       * this pass is bandwidth-bound where the reduce is bound by the reconstruction.
+       * into the rows C2 holds them in. Combining inside the reduce instead is slower: this
+       * pass is bandwidth-bound where the reduce is bound by the reconstruction.
        */
       if (EXIT_SUCCESS == result) {
         const cl_long set = (cl_long)res_set, rplane = (cl_long)nblk_gm * tm * LIBXS_UPDIV(N_len, tn) * tn;
