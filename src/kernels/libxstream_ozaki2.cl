@@ -1825,6 +1825,9 @@
       AMD_LDS_PICK(UB, dm_t_, ub_t_); \
       AMD_LDS_STAGE(ua_t_, ub_t_, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, ka_t_, LH, FA, FB); \
     } while (0)
+/* AMD_LDS_STAGE_AT for a round within the current unit (entry 0 of the tables), no picks. */
+# define AMD_LDS_STAGE_CUR(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, T, LH, FA, FB) \
+    AMD_LDS_STAGE((UA)[0], (UB)[0], K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, T, LH, FA, FB)
 # if (2 < AMD_LDS_STAGES)
 /* The barrier without barrier()'s fence, whose release would await every load, those of the rounds ahead too */
 #   define AMD_LDS_BARRIER() __asm__ volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory")
@@ -1983,31 +1986,25 @@
 # endif
 # if !(AMD_LDS_PINGPONG)
 /**
- * The rounds of the current unit (entry 0 of the tables). A round's share is staged
- * (AMD_LDS_STAGE) before the matrix instructions and in local memory after them
- * (AMD_LDS_STORE).
+ * A round at KR. Its share AMD_LDS_STAGES - 1 rounds ahead is staged (STAGE) before the matrix
+ * instructions and in local memory after them (AMD_LDS_STORE).
  */
-#   define AMD_LDS_KLOOP(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, ACC, LS, G) \
+#   define AMD_LDS_KROUND(STAGE, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, KR, ACC, LS, G, FA, FB) \
       do { \
-        const int r_l_ = (LANE) % XMX_M, kq_l_ = AMD_MM_KLANE(LANE); \
-        AMD_LDS_FRAGS(fa_l_, fb_l_); \
-        int kr_l_; \
-        for (kr_l_ = 0; kr_l_ < (K_PAD); kr_l_ += AMD_LDS_BK) { \
-          local AMD_MM_FRAG_T* const la_ = AMD_LDS_SLOT(LS, G); \
-          local AMD_MM_FRAG_T* const lb_ = la_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
-          int s_l_; \
-          AMD_LDS_STAGE_AT(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, \
-            kr_l_ + (AMD_LDS_STAGES - 1) * AMD_LDS_BK, AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), fa_l_, fb_l_); \
-          UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
-            AMD_MM_FRAG_T a_l_[RTM], b_l_[RTN]; \
-            AMD_LDS_READ(la_, lb_, s_l_, TMI, TNI, LANE, a_l_, b_l_); \
-            AMD_LDS_MMA(a_l_, b_l_, ACC); \
-          } \
-          AMD_LDS_ORDER(); \
-          AMD_LDS_STORE(AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), TMI, TNI, LANE, fa_l_, fb_l_); \
-          AMD_LDS_BARRIER(); \
-          ++(G); \
+        local AMD_MM_FRAG_T* const la_ = AMD_LDS_SLOT(LS, G); \
+        local AMD_MM_FRAG_T* const lb_ = la_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
+        int s_l_; \
+        STAGE(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, (KR) + (AMD_LDS_STAGES - 1) * AMD_LDS_BK, \
+          AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), FA, FB); \
+        UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
+          AMD_MM_FRAG_T a_l_[RTM], b_l_[RTN]; \
+          AMD_LDS_READ(la_, lb_, s_l_, TMI, TNI, LANE, a_l_, b_l_); \
+          AMD_LDS_MMA(a_l_, b_l_, ACC); \
         } \
+        AMD_LDS_ORDER(); \
+        AMD_LDS_STORE(AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), TMI, TNI, LANE, FA, FB); \
+        AMD_LDS_BARRIER(); \
+        ++(G); \
       } while (0)
 #   define AMD_LDS_PP_ENTER(SGI)
 #   define AMD_LDS_PP_LEAVE(SGI)
@@ -2030,36 +2027,57 @@
         AMD_LDS_BARRIER(); \
         __builtin_amdgcn_sched_barrier(0); \
       } while (0)
-#   define AMD_LDS_KLOOP(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, ACC, LS, G) \
+#   define AMD_LDS_KROUND(STAGE, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, KR, ACC, LS, G, FA, FB) \
       do { \
-        const int r_l_ = (LANE) % XMX_M, kq_l_ = AMD_MM_KLANE(LANE); \
-        int kr_l_; \
-        for (kr_l_ = 0; kr_l_ < (K_PAD); kr_l_ += AMD_LDS_BK) { \
-          local AMD_MM_FRAG_T* const la_ = AMD_LDS_SLOT(LS, G); \
-          local AMD_MM_FRAG_T* const lb_ = la_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
-          AMD_MM_FRAG_T a_l_[AMD_LDS_NSTEP * RTM], b_l_[AMD_LDS_NSTEP * RTN]; \
-          int s_l_; \
-          AMD_LDS_STAGE_AT(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, \
-            kr_l_ + (AMD_LDS_STAGES - 1) * AMD_LDS_BK, AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), fa_l_, fb_l_); \
-          UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
-            AMD_LDS_READ(la_, lb_, s_l_, TMI, TNI, LANE, a_l_ + s_l_ * RTM, b_l_ + s_l_ * RTN); \
-          } \
-          AMD_LDS_SYNC(); \
-          AMD_LDS_PHASE(); \
-          __builtin_amdgcn_s_setprio(1); \
-          __builtin_amdgcn_sched_barrier(0); \
-          UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
-            AMD_LDS_MMA(a_l_ + s_l_ * RTM, b_l_ + s_l_ * RTN, ACC); \
-          } \
-          __builtin_amdgcn_sched_barrier(0); \
-          __builtin_amdgcn_s_setprio(0); \
-          AMD_LDS_PHASE(); \
-          ++(G); \
+        local AMD_MM_FRAG_T* const la_ = AMD_LDS_SLOT(LS, G); \
+        local AMD_MM_FRAG_T* const lb_ = la_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
+        AMD_MM_FRAG_T a_l_[AMD_LDS_NSTEP * RTM], b_l_[AMD_LDS_NSTEP * RTN]; \
+        int s_l_; \
+        STAGE(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, (KR) + (AMD_LDS_STAGES - 1) * AMD_LDS_BK, \
+          AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), FA, FB); \
+        UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
+          AMD_LDS_READ(la_, lb_, s_l_, TMI, TNI, LANE, a_l_ + s_l_ * RTM, b_l_ + s_l_ * RTN); \
         } \
+        AMD_LDS_SYNC(); \
+        AMD_LDS_PHASE(); \
+        __builtin_amdgcn_s_setprio(1); \
+        __builtin_amdgcn_sched_barrier(0); \
+        UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
+          AMD_LDS_MMA(a_l_ + s_l_ * RTM, b_l_ + s_l_ * RTN, ACC); \
+        } \
+        __builtin_amdgcn_sched_barrier(0); \
+        __builtin_amdgcn_s_setprio(0); \
+        AMD_LDS_PHASE(); \
+        ++(G); \
       } while (0)
 #   define AMD_LDS_PP_ENTER(SGI) if ((NTM * NTN) / 2 <= (SGI)) AMD_LDS_BARRIER()
 #   define AMD_LDS_PP_LEAVE(SGI) if ((NTM * NTN) / 2 > (SGI)) AMD_LDS_BARRIER()
 # endif
+/**
+ * The rounds of the current unit. Those staging within it take its pointers; the last
+ * AMD_LDS_STAGES - 1 stage the units after it. Two loops rather than a select per round, with
+ * direct loads only: where the share passes through registers, the hoisted addresses spill.
+ */
+# if (AMD_LDS_DMA)
+#   define AMD_LDS_KMAIN(K_PAD) MAX((K_PAD) - (AMD_LDS_STAGES - 1) * AMD_LDS_BK, 0)
+# else
+#   define AMD_LDS_KMAIN(K_PAD) 0
+# endif
+# define AMD_LDS_KLOOP(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, ACC, LS, G) \
+    do { \
+      const int r_l_ = (LANE) % XMX_M, kq_l_ = AMD_MM_KLANE(LANE); \
+      const int km_l_ = AMD_LDS_KMAIN(K_PAD); \
+      AMD_LDS_FRAGS(fa_l_, fb_l_); \
+      int kr_l_; \
+      for (kr_l_ = 0; kr_l_ < km_l_; kr_l_ += AMD_LDS_BK) { \
+        AMD_LDS_KROUND(AMD_LDS_STAGE_CUR, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, kr_l_, \
+          ACC, LS, G, fa_l_, fb_l_); \
+      } \
+      for (; kr_l_ < (K_PAD); kr_l_ += AMD_LDS_BK) { \
+        AMD_LDS_KROUND(AMD_LDS_STAGE_AT, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, kr_l_, \
+          ACC, LS, G, fa_l_, fb_l_); \
+      } \
+    } while (0)
 /**
  * The tables for unit U and the AMD_LDS_STAGES - 1 units after it (NGRP apart, NUNIT in all,
  * the tile fastest); past the last unit an entry repeats the one before (staged, never read).
