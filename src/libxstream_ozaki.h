@@ -266,6 +266,7 @@ struct libxstream_ozaki_t {
    * of (modulus, tile) in turn, or the total if negative; 0 launches one work-group per tile.
    */
   int persist;
+  int pingpong; /* direct loads into local memory: half the waves a phase behind (AMD_LDS_PINGPONG) */
   /**
    * NVIDIA GPU (devinfo->nv level, 0 = not NVIDIA). Scheme selection needs it: every Scheme-2
    * improvement of this port is NVIDIA-side, so the crossover model does not describe that

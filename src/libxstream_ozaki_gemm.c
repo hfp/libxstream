@@ -1610,9 +1610,10 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
           {
             lds = (0 != ctx->amd_dma) ? 2 : 1;
           }
-          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d%s%s%s",
+          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d%s%s%s%s",
             base, tm, tn, rtm, rtn, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "", 0 != lds ? " -DAMD_LDS=1" : "",
-            (2 == lds) ? " -DAMD_LDS_DMA=1" : "");
+            (2 == lds) ? " -DAMD_LDS_DMA=1" : "",
+            (2 == lds && 0 != ctx->pingpong && 0 == (ntm * ntn) % 2) ? " -DAMD_LDS_PINGPONG=1" : "");
         }
         if (EXIT_SUCCESS == libxstream_opencl_program(
               0, libxstream_ozaki_source(2), pname, flags,
