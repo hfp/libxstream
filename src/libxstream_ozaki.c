@@ -1004,8 +1004,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       const char *const env_dma = getenv("LIBXSTREAM_OZAKI_DMA");
       ctx->amd_dma = (2 == amd_mfma && (NULL == env_dma || 0 != atoi(env_dma))) ? 1 : 0;
     }
-    { const char *const env_persist = getenv("LIBXSTREAM_OZAKI_PERSIST");
-      ctx->persist = (NULL != env_persist) ? atoi(env_persist) : 0;
+    { /* direct loads: one work-group per compute unit takes the units in turn */
+      const char *const env_persist = getenv("LIBXSTREAM_OZAKI_PERSIST");
+      ctx->persist = (NULL != env_persist) ? atoi(env_persist) : (0 != ctx->amd_dma ? 1 : 0);
     }
     { const char *const env_pingpong = getenv("LIBXSTREAM_OZAKI_PINGPONG");
       ctx->pingpong = (0 != ctx->amd_dma && NULL != env_pingpong && 0 != atoi(env_pingpong)) ? 1 : 0;

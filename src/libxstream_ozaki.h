@@ -264,6 +264,7 @@ struct libxstream_ozaki_t {
   /**
    * Operands shared in local memory (AMD_LDS): work-groups per compute unit that take the units
    * of (modulus, tile) in turn, or the total if negative; 0 launches one work-group per tile.
+   * One per compute unit by default with direct loads (amd_dma), otherwise 0.
    */
   int persist;
   int pingpong; /* direct loads into local memory: half the waves a phase behind (AMD_LDS_PINGPONG) */

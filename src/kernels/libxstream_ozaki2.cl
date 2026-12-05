@@ -1815,17 +1815,15 @@
         (R) = (j_k_ == (D)) ? (U)[j_k_] : (R); \
       } \
     } while (0)
-/* The share of the round at T (from the current unit on) into the slot LH. */
-# define AMD_LDS_STAGE_AT(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, T, LH, FA, FB) \
+/* The share of the round at T (from the current unit on) into LH; MI and NJ within the tile. */
+# define AMD_LDS_STAGE_AT(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, T, LH, FA, FB) \
     do { \
       CONSTANT const char *ua_t_, *ub_t_; \
-      int dm_t_, ka_t_, um_t_, un_t_; \
+      int dm_t_, ka_t_; \
       AMD_LDS_AHEAD(T, K_PAD, dm_t_, ka_t_); \
       AMD_LDS_PICK(UA, dm_t_, ua_t_); \
       AMD_LDS_PICK(UB, dm_t_, ub_t_); \
-      AMD_LDS_PICK(UM, dm_t_, um_t_); \
-      AMD_LDS_PICK(UN, dm_t_, un_t_); \
-      AMD_LDS_STAGE(ua_t_, ub_t_, K_PAD, N_PAD, um_t_, un_t_, TMI, TNI, LANE, R, KQ, ka_t_, LH, FA, FB); \
+      AMD_LDS_STAGE(ua_t_, ub_t_, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, ka_t_, LH, FA, FB); \
     } while (0)
 # if (2 < AMD_LDS_STAGES)
 /* The barrier without barrier()'s fence, whose release would await every load, those of the rounds ahead too */
@@ -1947,13 +1945,13 @@
 #   define AMD_LDS_ORDER()
 # endif
 /* The first AMD_LDS_STAGES - 1 rounds from the current unit on, the first in local memory. */
-# define AMD_LDS_PRIME(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, LS, G) \
+# define AMD_LDS_PRIME(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, LS, G) \
     do { \
       const int r_p_ = (LANE) % XMX_M, kq_p_ = AMD_MM_KLANE(LANE); \
       AMD_LDS_FRAGS(fa_p_, fb_p_); \
       int st_p_; \
       UNROLL_FORCE(AMD_LDS_STAGES - 1) for (st_p_ = 0; st_p_ < AMD_LDS_STAGES - 1; ++st_p_) { \
-        AMD_LDS_STAGE_AT(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, r_p_, kq_p_, st_p_ * AMD_LDS_BK, \
+        AMD_LDS_STAGE_AT(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_p_, kq_p_, st_p_ * AMD_LDS_BK, \
           AMD_LDS_SLOT(LS, (G) + st_p_), fa_p_, fb_p_); \
       } \
       AMD_LDS_STORE(AMD_LDS_SLOT(LS, G), TMI, TNI, LANE, fa_p_, fb_p_); \
@@ -1989,7 +1987,7 @@
  * (AMD_LDS_STAGE) before the matrix instructions and in local memory after them
  * (AMD_LDS_STORE).
  */
-#   define AMD_LDS_KLOOP(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, ACC, LS, G) \
+#   define AMD_LDS_KLOOP(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, ACC, LS, G) \
       do { \
         const int r_l_ = (LANE) % XMX_M, kq_l_ = AMD_MM_KLANE(LANE); \
         AMD_LDS_FRAGS(fa_l_, fb_l_); \
@@ -1998,7 +1996,7 @@
           local AMD_MM_FRAG_T* const la_ = AMD_LDS_SLOT(LS, G); \
           local AMD_MM_FRAG_T* const lb_ = la_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
           int s_l_; \
-          AMD_LDS_STAGE_AT(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, \
+          AMD_LDS_STAGE_AT(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, \
             kr_l_ + (AMD_LDS_STAGES - 1) * AMD_LDS_BK, AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), fa_l_, fb_l_); \
           UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
             AMD_MM_FRAG_T a_l_[RTM], b_l_[RTN]; \
@@ -2032,7 +2030,7 @@
         AMD_LDS_BARRIER(); \
         __builtin_amdgcn_sched_barrier(0); \
       } while (0)
-#   define AMD_LDS_KLOOP(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, ACC, LS, G) \
+#   define AMD_LDS_KLOOP(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, ACC, LS, G) \
       do { \
         const int r_l_ = (LANE) % XMX_M, kq_l_ = AMD_MM_KLANE(LANE); \
         int kr_l_; \
@@ -2041,7 +2039,7 @@
           local AMD_MM_FRAG_T* const lb_ = la_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
           AMD_MM_FRAG_T a_l_[AMD_LDS_NSTEP * RTM], b_l_[AMD_LDS_NSTEP * RTN]; \
           int s_l_; \
-          AMD_LDS_STAGE_AT(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, \
+          AMD_LDS_STAGE_AT(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, \
             kr_l_ + (AMD_LDS_STAGES - 1) * AMD_LDS_BK, AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), fa_l_, fb_l_); \
           UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
             AMD_LDS_READ(la_, lb_, s_l_, TMI, TNI, LANE, a_l_ + s_l_ * RTM, b_l_ + s_l_ * RTN); \
@@ -2065,7 +2063,8 @@
 /**
  * The tables for unit U and the AMD_LDS_STAGES - 1 units after it (NGRP apart, NUNIT in all,
  * the tile fastest); past the last unit an entry repeats the one before (staged, never read).
- * PU, IB and JB receive the modulus and the tile of unit U.
+ * PU, IB and JB receive the modulus and the tile of unit U. A tile's rows and columns start at
+ * whole blocks of the layout, hence the tile is an offset of the pointers rather than a table.
  */
 # define OZAKI_CRT_UNITS(U, NGRP, NUNIT, PU, IB, JB) \
     do { \
@@ -2076,17 +2075,16 @@
         v_u_ = (0 == d_u_ || (NUNIT) <= v_u_ + (NGRP)) ? v_u_ : (v_u_ + (NGRP)); \
         p_u_ = v_u_ / ntl_u_; \
         OZAKI_TILE_IDX(v_u_ - p_u_ * ntl_u_, M, N, ib_u_, jb_u_); \
-        amd_ua[d_u_] = as + (long)p_u_ * a_plane; \
-        amd_ub[d_u_] = bs + (long)p_u_ * b_plane; \
-        amd_um[d_u_] = ib_u_ * BM + tile_m * XMX_M * RTM; \
-        amd_un[d_u_] = jb_u_ * BN + tile_n * XMX_N * RTN; \
+        amd_ua[d_u_] = as + (long)p_u_ * a_plane + AMD_MM_IDX_A(ib_u_ * BM, 0, 0, K_pad); \
+        amd_ub[d_u_] = bs + (long)p_u_ * b_plane \
+                     + AMD_MM_IDX_B(0, 0, jb_u_ * BN, N_pad, K_pad); \
         if (0 == d_u_) { (PU) = p_u_; (IB) = ib_u_; (JB) = jb_u_; } \
       } \
     } while (0)
 # define OZAKI_CRT_KLOOP_PRIME() \
-    AMD_LDS_PRIME(amd_ua, amd_ub, amd_um, amd_un, K_pad, N_pad, tile_m, tile_n, sg_lid, amd_ls, amd_lg)
+    AMD_LDS_PRIME(amd_ua, amd_ub, amd_mi, amd_nj, K_pad, N_pad, tile_m, tile_n, sg_lid, amd_ls, amd_lg)
 # define OZAKI_CRT_KLOOP_RUN(ACC, PIDX) \
-    AMD_LDS_KLOOP(amd_ua, amd_ub, amd_um, amd_un, K_pad, N_pad, tile_m, tile_n, sg_lid, ACC, amd_ls, amd_lg)
+    AMD_LDS_KLOOP(amd_ua, amd_ub, amd_mi, amd_nj, K_pad, N_pad, tile_m, tile_n, sg_lid, ACC, amd_ls, amd_lg)
 #else
 /**
  * The same in-place fold the warp-group path needs, and simpler here: mma.sync is
@@ -3202,10 +3200,10 @@ kernel void gemm_crt_fused(
   /* The staged fragments of the rounds kept, and the rounds so far (which slot a round takes). */
   local AMD_MM_FRAG_T amd_ls[AMD_LDS_STAGES * AMD_LDS_ROUND];
   uint amd_lg = 0;
-  /* The unit and those staged after it (OZAKI_CRT_UNITS). */
+  /* The unit and those staged after it (OZAKI_CRT_UNITS), and the wave's offset in a tile. */
   CONSTANT const char* amd_ua[AMD_LDS_STAGES];
   CONSTANT const char* amd_ub[AMD_LDS_STAGES];
-  int amd_um[AMD_LDS_STAGES], amd_un[AMD_LDS_STAGES];
+  const int amd_mi = tile_m * XMX_M * RTM, amd_nj = tile_n * XMX_N * RTN;
 #endif
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
   /* Work-group tile base (staging is cooperative, unlike the per-sub-group MI/NJ). */
