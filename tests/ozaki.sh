@@ -112,6 +112,8 @@ cases() {
         local LDS42="OZAKI_TM=256 OZAKI_TN=256 LIBXSTREAM_OZAKI_RTM=4 LIBXSTREAM_OZAKI_RTN=2 LIBXSTREAM_OZAKI_WGS_MAX=512"
         echo "oz2int8_amdlds_n${N}_double|OZAKI=2 ${VAR}=${TOP} ${LDS}|${N}"
         echo "oz2int8_amdlds42_n${N}_double|OZAKI=2 ${VAR}=${TOP} ${LDS42}|${N}"
+        # three work-groups walk all units of (modulus, tile), across moduli and tiles
+        echo "oz2int8_amdldsp_n${N}_double|OZAKI=2 ${VAR}=${TOP} ${LDS42} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
         if [ 3 = "${TOP}" ]; then echo "oz2int8_amdldsreg_n${N}_double|OZAKI=2 ${VAR}=${TOP} ${LDS} LIBXSTREAM_OZAKI_DMA=0|${N}"; fi
       fi
     fi
@@ -358,6 +360,9 @@ for SPEC in ${GPUS}; do
       elif [ -n "$(value LIBXSTREAM_OZAKI_WGMMA_BULK "${SETENV}")" ] \
         && [ "$(value LIBXSTREAM_OZAKI_WGMMA_BULK "${SETENV}")" != "$(value bulk "${CONFIG}")" ]; then
         RESULT="FAIL: B not staged by bulk copies (${CONFIG#INFO OZAKI: })"
+      elif [ -n "$(value LIBXSTREAM_OZAKI_PERSIST "${SETENV}")" ] \
+        && [ "$(value LIBXSTREAM_OZAKI_PERSIST "${SETENV}")" != "$(value persist "${CONFIG}")" ]; then
+        RESULT="FAIL: not the persistent GEMM (${CONFIG#INFO OZAKI: })"
       elif [ -n "${TCGEN05}" ] && [ 1 != "$(value tcgen05 "${CONFIG}")" ]; then
         RESULT="FAIL: not the fifth generation (${CONFIG#INFO OZAKI: })"
       elif [ -n "$(value LIBXSTREAM_OZAKI_TILE_SAT "${SETENV}")" ] && ! grep -q "^INFO OZAKI: JIT crt .* tile=128x256 " "${LOG}"; then

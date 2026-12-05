@@ -52,7 +52,10 @@ static int libxstream_ozaki_enqueue_scale_beta(
   libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_scale, void* d_cg, int M, int N, int ldc, double beta);
 static int libxstream_ozaki_launch_fused(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_g, cl_kernel kern_r,
   void* d_as, void* d_bs, void* d_expa_g, void* d_expb_g, size_t expsize, void* d_cg, void* d_res, int M, int N, int k_pad,
-  int n_pad, int ldc, int m_pad, int tm, int tn, int ntm, int ntn, double alpha, int first_pair, int use_double, int reduce);
+  int n_pad, int ldc, int m_pad, int tm, int tn, int ntm, int ntn, double alpha, int first_pair, int use_double, int reduce,
+  int ngroups);
+static int libxstream_ozaki_crt_ngroups(const libxstream_ozaki_t* ctx, const libxstream_ozaki_crt_kernel_set_t* kset, int M, int N,
+  int tm, int tn);
 static int libxstream_ozaki_launch_reduce(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_r, void* d_res,
   void* d_expa_g, void* d_expb_g, void* d_cg, int M, int N, int ldc, int tm, int tn, int ntm, int ntn, double alpha,
   int first_pair, int use_double);
@@ -893,7 +896,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
             if (NULL != kern_g) {
               result = libxstream_ozaki_launch_fused(ctx, stream, kern_g, NULL /*kern_r*/, d_as, d_bs, d_expa_g, d_expb_g, elem_size, d_cg,
                 NULL /*d_res*/, M, N, k_pad, n_pad, ldc, m_pad, tm,
-                tn, ntm, ntn, alpha, first_pair, ctx->use_double, 1 /*reduce*/);
+                tn, ntm, ntn, alpha, first_pair, ctx->use_double, 1 /*reduce*/, 0 /*ngroups*/);
             }
             else result = EXIT_FAILURE;
           }
@@ -1268,7 +1271,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
           if (NULL != kset) {
             result = libxstream_ozaki_launch_fused(ctx, stream, kset->kern_fused, kset->kern_reduce, d_as, d_bs_s, d_expa_g, d_expb_s,
               sizeof(cl_int), (char*)d_cg + cp_off, d_res, M, N_len, k_pad, n_pad, ldc, m_pad, tm, tn, ntm, ntn, alpha,
-              first_tile, ctx->use_double, 1 /*reduce*/);
+              first_tile, ctx->use_double, 1 /*reduce*/, libxstream_ozaki_crt_ngroups(ctx, kset, M, N_len, tm, tn));
           }
           else result = EXIT_FAILURE;
         }
@@ -1618,6 +1621,7 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
           if (1 == ctx->wgmma) libxstream_ozaki_wgmma_program(ctx, pname, maxnreg, &program);
           if (NULL != program) {
             libxstream_opencl_kernel_query(program, "gemm_crt_fused", &newset.kern_fused);
+            newset.lds = lds;
             if (0 != ctx->unfuse) {
               /* Both or neither: a GEMM that only wrote residues would leave C stale. */
               if (EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "gemm_crt_reduce", &newset.kern_reduce)) {
@@ -1643,15 +1647,38 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
 }
 
 
+/**
+ * Work-groups of the persistent GEMM (0: one per tile). With operands shared in local memory
+ * the GEMM takes units of (modulus, tile), so fewer work-groups than tiles take several units
+ * each and more than tiles split a tile's moduli; at most one work-group per unit.
+ */
+static int libxstream_ozaki_crt_ngroups(const libxstream_ozaki_t* ctx, const libxstream_ozaki_crt_kernel_set_t* kset, int M, int N,
+  int tm, int tn)
+{
+  int result = 0;
+  if (0 != kset->lds && 0 != ctx->persist) {
+    const long nunit = (long)ctx->nmoduli * LIBXS_UPDIV(M, tm) * LIBXS_UPDIV(N, tn);
+    const long ngroups = (0 < ctx->persist) ? ((long)ctx->persist * LIBXS_MAX(ctx->nunits, 1)) : -(long)ctx->persist;
+    result = (int)LIBXS_MIN(ngroups, nunit);
+  }
+  return result;
+}
+
+
 static int libxstream_ozaki_launch_fused(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_g, cl_kernel kern_r,
   void* d_as, void* d_bs, void* d_expa_g, void* d_expb_g, size_t expsize, void* d_cg, void* d_res, int M, int N, int k_pad,
-  int n_pad, int ldc, int m_pad, int tm, int tn, int ntm, int ntn, double alpha, int first_pair, int use_double, int reduce)
+  int n_pad, int ldc, int m_pad, int tm, int tn, int ntm, int ntn, double alpha, int first_pair, int use_double, int reduce,
+  int ngroups)
 {
   int result = EXIT_SUCCESS;
   size_t local_g[2], global_g[2];
   local_g[0] = (size_t)ctx->sg;
   local_g[1] = (size_t)(ntm * ntn);
-  {
+  if (0 < ngroups) { /* the kernel walks the units itself (libxstream_ozaki_crt_ngroups) */
+    global_g[0] = (size_t)ngroups * local_g[0];
+    global_g[1] = local_g[1];
+  }
+  else {
     const int nblk_gm = LIBXS_UPDIV(M, tm);
     const int nblk_gn = LIBXS_UPDIV(N, tn);
     global_g[0] = (size_t)nblk_gm * local_g[0];
@@ -1973,7 +2000,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx
       for (i = 0; i < 3 && EXIT_SUCCESS == result; ++i) {
         result = libxstream_ozaki_launch_fused(ctx, stream, kset->kern_fused, kset->kern_reduce, (char*)d_as3 + i * as3_set,
           d_bs3_s + i * bs3_set, d_expa, d_expb_p, sizeof(cl_int), c2_p, (char*)d_res + i * res_set, M, N_len, KH, n_pad,
-          2 * M, m_pad, tm, tn, ntm, ntn, 1.0, 1, ctx->use_double, 0 /*reduce*/);
+          2 * M, m_pad, tm, tn, ntm, ntn, 1.0, 1, ctx->use_double, 0 /*reduce*/,
+          libxstream_ozaki_crt_ngroups(ctx, kset, M, N_len, tm, tn));
       }
       /**
        * Re = T1 - T2 into T1's planes and Im = T3 - T1 - T2 into T3's, then both reconstructed

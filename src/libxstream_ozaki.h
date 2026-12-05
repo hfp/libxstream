@@ -185,6 +185,7 @@ typedef struct libxstream_ozaki_crt_variant_t {
 typedef struct libxstream_ozaki_crt_kernel_set_t {
   cl_kernel kern_fused;
   cl_kernel kern_reduce;
+  int lds; /* operands shared in local memory (AMD_LDS): the GEMM takes (modulus, tile) units */
 } libxstream_ozaki_crt_kernel_set_t;
 
 /* Ozaki session state; libxstream_ozaki_init sets every tuning parameter (0 = auto) */
@@ -260,6 +261,11 @@ struct libxstream_ozaki_t {
   int amd_mfma; /* AMD matrix cores (32x32 tiles, SG=64): 1=32x32x16 (CDNA3), 2=32x32x32 (CDNA4) int8 */
   int amd_wmma; /* AMD WMMA (16x16x16 tiles, SG=32): 1=RDNA3, 2=RDNA4 int8 */
   int amd_dma; /* CDNA4: the operands shared in local memory are loaded straight into it (AMD_LDS_DMA) */
+  /**
+   * Operands shared in local memory (AMD_LDS): work-groups per compute unit that take the units
+   * of (modulus, tile) in turn, or the total if negative; 0 launches one work-group per tile.
+   */
+  int persist;
   /**
    * NVIDIA GPU (devinfo->nv level, 0 = not NVIDIA). Scheme selection needs it: every Scheme-2
    * improvement of this port is NVIDIA-side, so the crossover model does not describe that

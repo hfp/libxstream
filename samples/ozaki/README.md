@@ -112,6 +112,7 @@ the matching `OZAKI_TRIM`; it adds a device-to-host readback per call.
 | OZAKI_COMPLEX_3M                | (auto)  | Complex: 1=3M on residues, 0=4M; auto: 3M from _MIN on. Needs LIBXSTREAM_OZAKI_UNFUSE, not with OZAKI_BF16/LIBXSTREAM_OZAKI_TZDETECT |
 | LIBXSTREAM_OZAKI_COMPLEX_3M_MIN | (auto)  | Cube root of M*N*K from which auto takes 3M (1024 coherent, 4096 discrete)                                                           |
 | LIBXSTREAM_OZAKI_SWIZZLE        | 0       | Work-group rasterization width (0=launch order)                                                                                      |
+| LIBXSTREAM_OZAKI_PERSIST        | 0       | Shared-load MFMA GEMM: work-groups per compute unit taking units of (modulus, tile) in turn; negative: in all (0=one per tile)       |
 | LIBXSTREAM_OZAKI_NOBOUNDS       | 0       | Drop output range checks (whole-tile shapes only)                                                                                    |
 | LIBXSTREAM_OZAKI_ALPHA_ONE      | 0       | Specialize the GEMM for alpha=1                                                                                                      |
 | LIBXSTREAM_OZAKI_FIRST          | 0       | Specialize the GEMM for C=0+AB (first accumulation)                                                                                  |

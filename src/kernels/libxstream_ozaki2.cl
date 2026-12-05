@@ -635,16 +635,16 @@
  *
  * OZAKI_SWIZZLE walks the grid in strips OZAKI_SWIZZLE tiles wide instead, so a
  * wave covers a block rather than a column and re-reads both panels a factor
- * fewer times. Both kernels derive it from the same ids, which is what keeps the
- * blocked residue layout consistent between them.
+ * fewer times. The blocked residues are laid out by tile, so the GEMM and
+ * gemm_crt_reduce agree however each enumerates the tiles.
  */
+#define OZAKI_TILES_M(M) (((M) + BM - 1) / BM)
+#define OZAKI_TILES_N(N) (((N) + BN - 1) / BN)
+/* The tile (IB, JB) of the LIN-th work-group in launch order, or the LIN-th of a unit loop. */
 #if defined(OZAKI_SWIZZLE) && (0 < OZAKI_SWIZZLE)
-# define OZAKI_TILES_M(M) (((M) + BM - 1) / BM)
-# define OZAKI_TILES_N(N) (((N) + BN - 1) / BN)
-# define OZAKI_SWIZZLE_IDX(M, N, IB, JB) \
+# define OZAKI_TILE_IDX(LIN, M, N, IB, JB) \
     do { \
-      const int tm_sw_ = OZAKI_TILES_M(M); \
-      const int lin_sw_ = (int)get_group_id(0) + tm_sw_ * (int)get_group_id(1); \
+      const int tm_sw_ = OZAKI_TILES_M(M), lin_sw_ = (LIN); \
       const int gid_sw_ = lin_sw_ / (OZAKI_SWIZZLE * OZAKI_TILES_N(N)); \
       const int rem_sw_ = lin_sw_ % (OZAKI_SWIZZLE * OZAKI_TILES_N(N)); \
       const int lo_sw_ = gid_sw_ * (OZAKI_SWIZZLE); \
@@ -652,7 +652,15 @@
       (IB) = lo_sw_ + rem_sw_ % wid_sw_; \
       (JB) = rem_sw_ / wid_sw_; \
     } while (0)
+# define OZAKI_SWIZZLE_IDX(M, N, IB, JB) \
+    OZAKI_TILE_IDX((int)get_group_id(0) + OZAKI_TILES_M(M) * (int)get_group_id(1), M, N, IB, JB)
 #else
+# define OZAKI_TILE_IDX(LIN, M, N, IB, JB) \
+    do { \
+      const int tm_ti_ = OZAKI_TILES_M(M), lin_ti_ = (LIN); \
+      (IB) = lin_ti_ % tm_ti_; \
+      (JB) = lin_ti_ / tm_ti_; \
+    } while (0)
 # define OZAKI_SWIZZLE_IDX(M, N, IB, JB) \
     do { \
       (IB) = (int)get_group_id(0); \
@@ -1733,9 +1741,11 @@
  * matrix instructions; AMD_LDS_STAGES rounds are kept (three with direct loads, else two), and the barrier at
  * the end of a round separates the readers of one from its next writers. The loop body has no branch:
  * the compiler waits for every pending load where control flow joins, which would undo
- * the overlap. The rounds run on across the moduli (G counts them): the last rounds of one
- * modulus stage the first of the next, whose loads overlap the epilogue between them, and
- * AMD_LDS_PRIME stages the first rounds once per tile.
+ * the overlap. The rounds run on across the units of (modulus, tile) a work-group takes (G
+ * counts them): the last rounds of one unit stage the first of the next, whose loads overlap
+ * the epilogue between them, and AMD_LDS_PRIME stages the first rounds once. A unit is its
+ * operands' bases and its rows and columns, in tables (OZAKI_CRT_UNITS) of the unit and the
+ * AMD_LDS_STAGES - 1 after it.
  */
 # if !defined(AMD_MFMA) || !(AMD_MFMA) || !defined(OZAKI_UNFUSE) || !(OZAKI_UNFUSE) || (1 != PB)
 #   error AMD_LDS needs AMD_MFMA, OZAKI_UNFUSE, and PB=1.
@@ -1784,11 +1794,10 @@
 # endif
 # define AMD_LDS_SLOT(LS, G) ((LS) + ((G) % AMD_LDS_STAGES) * AMD_LDS_ROUND)
 /**
- * K offset T, counted from the start of modulus PIDX, lies DM moduli ahead at KA (T stays below
- * AMD_LDS_STAGES times K_PAD). Past the last modulus DM stays at the last one, and the round
- * staged there is never read. A select rather than a branch, as everywhere in the loop body.
+ * K offset T, counted from the start of the current unit, lies DM units ahead at KA (T stays
+ * below AMD_LDS_STAGES times K_PAD). Selects rather than branches, as everywhere in the loop.
  */
-# define AMD_LDS_AHEAD(T, K_PAD, PIDX, DM, KA) \
+# define AMD_LDS_AHEAD(T, K_PAD, DM, KA) \
     do { \
       int j_a_; \
       (DM) = 0; \
@@ -1796,7 +1805,27 @@
         (DM) += ((T) >= j_a_ * (K_PAD)) ? 1 : 0; \
       } \
       (KA) = (T) - (DM) * (K_PAD); \
-      (DM) = ((PIDX) + (DM) < NMODULI) ? (DM) : (NMODULI - 1 - (PIDX)); \
+    } while (0)
+/* Entry D of a unit table: indexed by constants only, so the table stays in registers. */
+# define AMD_LDS_PICK(U, D, R) \
+    do { \
+      int j_k_; \
+      (R) = (U)[0]; \
+      UNROLL_FORCE(AMD_LDS_STAGES - 1) for (j_k_ = 1; j_k_ < AMD_LDS_STAGES; ++j_k_) { \
+        (R) = (j_k_ == (D)) ? (U)[j_k_] : (R); \
+      } \
+    } while (0)
+/* The share of the round at T (from the current unit on) into the slot LH. */
+# define AMD_LDS_STAGE_AT(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, T, LH, FA, FB) \
+    do { \
+      CONSTANT const char *ua_t_, *ub_t_; \
+      int dm_t_, ka_t_, um_t_, un_t_; \
+      AMD_LDS_AHEAD(T, K_PAD, dm_t_, ka_t_); \
+      AMD_LDS_PICK(UA, dm_t_, ua_t_); \
+      AMD_LDS_PICK(UB, dm_t_, ub_t_); \
+      AMD_LDS_PICK(UM, dm_t_, um_t_); \
+      AMD_LDS_PICK(UN, dm_t_, un_t_); \
+      AMD_LDS_STAGE(ua_t_, ub_t_, K_PAD, N_PAD, um_t_, un_t_, TMI, TNI, LANE, R, KQ, ka_t_, LH, FA, FB); \
     } while (0)
 # if (2 < AMD_LDS_STAGES)
 /* The barrier without barrier()'s fence, whose release would await every load, those of the rounds ahead too */
@@ -1917,27 +1946,25 @@
 # else
 #   define AMD_LDS_ORDER()
 # endif
-/* The first AMD_LDS_STAGES - 1 rounds from modulus AS and BS on, the first in local memory. */
-# define AMD_LDS_PRIME(AS, BS, AP, BP, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, LS, G) \
+/* The first AMD_LDS_STAGES - 1 rounds from the current unit on, the first in local memory. */
+# define AMD_LDS_PRIME(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, LS, G) \
     do { \
       const int r_p_ = (LANE) % XMX_M, kq_p_ = AMD_MM_KLANE(LANE); \
       AMD_LDS_FRAGS(fa_p_, fb_p_); \
       int st_p_; \
       UNROLL_FORCE(AMD_LDS_STAGES - 1) for (st_p_ = 0; st_p_ < AMD_LDS_STAGES - 1; ++st_p_) { \
-        int dm_p_, ka_p_; \
-        AMD_LDS_AHEAD(st_p_ * AMD_LDS_BK, K_PAD, 0, dm_p_, ka_p_); \
-        AMD_LDS_STAGE((AS) + (long)dm_p_ * (AP), (BS) + (long)dm_p_ * (BP), K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, \
-          r_p_, kq_p_, ka_p_, AMD_LDS_SLOT(LS, (G) + st_p_), fa_p_, fb_p_); \
+        AMD_LDS_STAGE_AT(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, r_p_, kq_p_, st_p_ * AMD_LDS_BK, \
+          AMD_LDS_SLOT(LS, (G) + st_p_), fa_p_, fb_p_); \
       } \
       AMD_LDS_STORE(AMD_LDS_SLOT(LS, G), TMI, TNI, LANE, fa_p_, fb_p_); \
       AMD_LDS_BARRIER(); \
     } while (0)
 /**
- * The rounds of modulus PIDX (AS and BS; AP and BP step to the next modulus). A round's share
- * is staged (AMD_LDS_STAGE) before the matrix instructions and in local memory after them
+ * The rounds of the current unit (entry 0 of the tables). A round's share is staged
+ * (AMD_LDS_STAGE) before the matrix instructions and in local memory after them
  * (AMD_LDS_STORE).
  */
-# define AMD_LDS_KLOOP(AS, BS, AP, BP, PIDX, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, ACC, LS, G) \
+# define AMD_LDS_KLOOP(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, ACC, LS, G) \
     do { \
       const int r_l_ = (LANE) % XMX_M, kq_l_ = AMD_MM_KLANE(LANE); \
       AMD_LDS_FRAGS(fa_l_, fb_l_); \
@@ -1945,10 +1972,9 @@
       for (kr_l_ = 0; kr_l_ < (K_PAD); kr_l_ += AMD_LDS_BK) { \
         local AMD_MM_FRAG_T* const la_ = AMD_LDS_SLOT(LS, G); \
         local AMD_MM_FRAG_T* const lb_ = la_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
-        int s_l_, rm_l_, rn_l_, dm_l_, ka_l_; \
-        AMD_LDS_AHEAD(kr_l_ + (AMD_LDS_STAGES - 1) * AMD_LDS_BK, K_PAD, PIDX, dm_l_, ka_l_); \
-        AMD_LDS_STAGE((AS) + (long)dm_l_ * (AP), (BS) + (long)dm_l_ * (BP), K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, \
-          r_l_, kq_l_, ka_l_, AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), fa_l_, fb_l_); \
+        int s_l_, rm_l_, rn_l_; \
+        AMD_LDS_STAGE_AT(UA, UB, UM, UN, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, \
+          kr_l_ + (AMD_LDS_STAGES - 1) * AMD_LDS_BK, AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), fa_l_, fb_l_); \
         UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
           AMD_MM_FRAG_T a_l_[RTM], b_l_[RTN]; \
           UNROLL_FORCE(RTM) for (rm_l_ = 0; rm_l_ < RTM; ++rm_l_) { \
@@ -1969,11 +1995,31 @@
         ++(G); \
       } \
     } while (0)
+/**
+ * The tables for unit U and the AMD_LDS_STAGES - 1 units after it (NGRP apart, NUNIT in all,
+ * the tile fastest); past the last unit an entry repeats the one before (staged, never read).
+ * PU, IB and JB receive the modulus and the tile of unit U.
+ */
+# define OZAKI_CRT_UNITS(U, NGRP, NUNIT, PU, IB, JB) \
+    do { \
+      const int ntl_u_ = OZAKI_TILES_M(M) * OZAKI_TILES_N(N); \
+      int d_u_, v_u_ = (U); \
+      UNROLL_FORCE(AMD_LDS_STAGES) for (d_u_ = 0; d_u_ < AMD_LDS_STAGES; ++d_u_) { \
+        int p_u_, ib_u_, jb_u_; \
+        v_u_ = (0 == d_u_ || (NUNIT) <= v_u_ + (NGRP)) ? v_u_ : (v_u_ + (NGRP)); \
+        p_u_ = v_u_ / ntl_u_; \
+        OZAKI_TILE_IDX(v_u_ - p_u_ * ntl_u_, M, N, ib_u_, jb_u_); \
+        amd_ua[d_u_] = as + (long)p_u_ * a_plane; \
+        amd_ub[d_u_] = bs + (long)p_u_ * b_plane; \
+        amd_um[d_u_] = ib_u_ * BM + tile_m * XMX_M * RTM; \
+        amd_un[d_u_] = jb_u_ * BN + tile_n * XMX_N * RTN; \
+        if (0 == d_u_) { (PU) = p_u_; (IB) = ib_u_; (JB) = jb_u_; } \
+      } \
+    } while (0)
 # define OZAKI_CRT_KLOOP_PRIME() \
-    AMD_LDS_PRIME(as, bs, a_plane, b_plane, K_pad, N_pad, mi_base, nj_base, tile_m, tile_n, sg_lid, amd_ls, amd_lg)
+    AMD_LDS_PRIME(amd_ua, amd_ub, amd_um, amd_un, K_pad, N_pad, tile_m, tile_n, sg_lid, amd_ls, amd_lg)
 # define OZAKI_CRT_KLOOP_RUN(ACC, PIDX) \
-    AMD_LDS_KLOOP(as + (long)(PIDX) * a_plane, bs + (long)(PIDX) * b_plane, a_plane, b_plane, PIDX, K_pad, N_pad, \
-      mi_base, nj_base, tile_m, tile_n, sg_lid, ACC, amd_ls, amd_lg)
+    AMD_LDS_KLOOP(amd_ua, amd_ub, amd_um, amd_un, K_pad, N_pad, tile_m, tile_n, sg_lid, ACC, amd_ls, amd_lg)
 #else
 /**
  * The same in-place fold the warp-group path needs, and simpler here: mma.sync is
@@ -3076,6 +3122,10 @@ kernel void gemm_crt_fused(
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
   (void)nj_base; /* the staging tile base is nb_base, per work-group rather than sub-group */
 #endif
+#if defined(AMD_LDS) && (AMD_LDS)
+  (void)mi_base; /* a unit's rows and columns come from OZAKI_CRT_UNITS */
+  (void)nj_base;
+#endif
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA) && defined(OZAKI_TCGEN05) && (OZAKI_TCGEN05)
   (void)mi_base; /* the rows are the work-group's (A by rows into tensor memory), not the sub-group's */
 #endif
@@ -3085,6 +3135,10 @@ kernel void gemm_crt_fused(
   /* The staged fragments of the rounds kept, and the rounds so far (which slot a round takes). */
   local AMD_MM_FRAG_T amd_ls[AMD_LDS_STAGES * AMD_LDS_ROUND];
   uint amd_lg = 0;
+  /* The unit and those staged after it (OZAKI_CRT_UNITS). */
+  CONSTANT const char* amd_ua[AMD_LDS_STAGES];
+  CONSTANT const char* amd_ub[AMD_LDS_STAGES];
+  int amd_um[AMD_LDS_STAGES], amd_un[AMD_LDS_STAGES];
 #endif
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
   /* Work-group tile base (staging is cooperative, unlike the per-sub-group MI/NJ). */
@@ -3127,22 +3181,42 @@ kernel void gemm_crt_fused(
    * No group values are kept, so the 2 KB per-work-item frame the fused epilogue
    * needs never exists - which is the whole reason for the second kernel.
    */
+#if defined(AMD_LDS) && (AMD_LDS)
+  /**
+   * Units of (modulus, tile), the tile running fastest: a work-group takes every NGRP-th unit
+   * from its own on. A grid of one work-group per tile makes that its tile's moduli in order; a
+   * smaller grid (persistent) spreads the units over fewer work-groups.
+   */
+  { const int ngrp = (int)(get_num_groups(0) * get_num_groups(1));
+    const int nunit = NMODULI * OZAKI_TILES_M(M) * OZAKI_TILES_N(N);
+    const long rplane = OZAKI_RES_PLANE(M, N);
+    int u = (int)get_group_id(0) + (int)get_num_groups(0) * (int)get_group_id(1), pu, ibu, jbu;
+    OZAKI_CRT_UNITS(u, ngrp, nunit, pu, ibu, jbu);
+    OZAKI_CRT_KLOOP_PRIME();
+    for (; u < nunit; u += ngrp) {
+      OZAKI_ACC_DECL(acc);
+      OZAKI_CRT_UNITS(u, ngrp, nunit, pu, ibu, jbu);
+      OZAKI_ACC_ZERO_ALL(acc);
+      OZAKI_CRT_KLOOP_RUN(acc, pu);
+      OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pu,
+        res_base + res_index + OZAKI_RES_BASE(ibu, jbu, N, sg_id, sg_lid) + (long)pu * rplane);
+    }
+#if (2 < AMD_LDS_STAGES)
+    __asm__ volatile("s_waitcnt vmcnt(0)" ::: "memory"); /* the rounds staged past the last */
+#endif
+  }
+#else
   { SINT pidx_base;
     global uchar* const res = res_base + res_index + OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid);
     const long rplane = OZAKI_RES_PLANE(M, N);
-#if defined(AMD_LDS) && (AMD_LDS)
-    OZAKI_CRT_KLOOP_PRIME();
-#endif
     UNROLL_OUTER(1) for (pidx_base = 0; pidx_base < NMODULI; ++pidx_base) {
       OZAKI_ACC_DECL(acc);
       OZAKI_ACC_ZERO_ALL(acc);
       OZAKI_CRT_KLOOP_RUN(acc, pidx_base);
       OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pidx_base, res + (long)pidx_base * rplane);
     }
-#if defined(AMD_LDS) && (AMD_LDS) && (2 < AMD_LDS_STAGES)
-    __asm__ volatile("s_waitcnt vmcnt(0)" ::: "memory"); /* the rounds the last one staged ahead */
-#endif
   }
+#endif
 #elif OZAKI_HIER
   /* One group of HIER_GS moduli at a time into group_res; level 1 folds each into gval_all. */
 #define GRP_RES_STRIDE (RTM * RTN * HIER_GS * XMX_FRAG)
