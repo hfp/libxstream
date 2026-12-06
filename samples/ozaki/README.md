@@ -174,8 +174,8 @@ The complex variables take effect through the LIBXS interceptor
 | LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1)                                            |
 | LIBXSTREAM_OZAKI_BVNNI            | 1       | Sch.2: pre-interleave B so each operand is one aligned uint. Not with wgmma or LIBXSTREAM_OZAKI_BKMAJOR         |
 | LIBXSTREAM_OZAKI_BKMAJOR          | 0       | Sch.2 without wgmma: transpose B to [N][K] instead (see below)                                                  |
-| LIBXSTREAM_OZAKI_BKLANE           | 0       | Sch.2: lanes of the B preparation along K, where B's layout runs along K (not plain, not blocked)               |
-| LIBXSTREAM_OZAKI_CRT_RUN          | (auto)  | Sch.2 int8: residues per store of the operand preparation, 1 or 4 (auto: 4 on Intel, otherwise 1)               |
+| LIBXSTREAM_OZAKI_BKLANE           | (auto)  | Sch.2: lanes of the B preparation along K, where B's layout runs along K (not plain, not blocked); auto: MFMA   |
+| LIBXSTREAM_OZAKI_CRT_RUN          | (auto)  | Sch.2 int8: residues per store of the operand preparation, 1 or 4 (auto: 4 on Intel and MFMA, otherwise 1)      |
 | LIBXSTREAM_OZAKI_CRT_AHEAD        | 0       | Sch.2: the operand preparation reads a run's elements before it decomposes them                                 |
 | LIBXSTREAM_OZAKI_DMA              | 1       | Sch.2 MFMA on CDNA4: operands shared in local memory load straight into it (0=through registers)                |
 
@@ -246,6 +246,9 @@ environment). WMMA starts from 4x2 and takes
 4x4 once the tile grid fills the device. With MFMA, A and B are stored
 in blocks that match the instruction's operands: `LIBXSTREAM_OZAKI_ABLOCK`,
 `LIBXSTREAM_OZAKI_BVNNI` and `LIBXSTREAM_OZAKI_BKMAJOR` do not apply.
+The preparation of A and B stores four residues at a time and runs B's
+lanes along K (`LIBXSTREAM_OZAKI_CRT_RUN=1` stores one at a time,
+`LIBXSTREAM_OZAKI_BKLANE=0` runs the lanes along N).
 
 ### Hardware Control
 

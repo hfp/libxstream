@@ -1832,8 +1832,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       { /* Operand preparation: B's lanes along K where its layout runs along K (bkrun), run width, read-ahead */
         const char *const env_bklane = getenv("LIBXSTREAM_OZAKI_BKLANE"), *const env_run = getenv("LIBXSTREAM_OZAKI_CRT_RUN");
         const char *const env_ahead = getenv("LIBXSTREAM_OZAKI_CRT_AHEAD");
-        const int crt_run = (NULL != env_run) ? atoi(env_run) : 0;
-        if (0 != bkrun && NULL != env_bklane && 0 != atoi(env_bklane)) {
+        /* MFMA: B's lanes along K, runs of four: whole lines stored, not scattered bytes */
+        const int bklane = (NULL != env_bklane) ? atoi(env_bklane) : (0 != ctx->amd_mfma ? 1 : 0);
+        const int crt_run = (NULL != env_run) ? atoi(env_run) : (0 != ctx->amd_mfma ? 4 : 0);
+        if (0 != bkrun && 0 != bklane) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_BKLANE=1"));
         }
         if (1 == crt_run || 4 == crt_run) {
