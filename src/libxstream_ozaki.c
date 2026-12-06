@@ -1113,8 +1113,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     env = getenv("LIBXSTREAM_OZAKI_KU");
     ku_req = (NULL != env && 0 < atoi(env)) ? atoi(env) : 0;
     {
-      /* dp4a benefits from a deeper K-unroll, but only at RTN>1 (see below). */
-      const int ku_default = (0 == devinfo->intel && 0 == ctx->nv_mma && 2 <= nv && 0 != gpu && 0 != crt) ? 4 : 2;
+      /* deeper K-unroll: dp4a at RTN>1 (see below), direct loads in rounds of four blocks */
+      const int ku_default = (0 != crt && ((0 == devinfo->intel && 0 == ctx->nv_mma && 2 <= nv && 0 != gpu) || 0 != ctx->amd_dma))
+                           ? 4 : 2;
       int ku = (0 != ku_req) ? ku_req : ku_default;
       if (0 != ctx->nv_mma && ku > 1) ku = 1;
       ctx->ku = ku;

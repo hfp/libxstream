@@ -1738,10 +1738,10 @@
  * column band, and reads all of both from local memory. A lane writes and reads its own
  * slot of a fragment, so no slot has two writers. A round's fragments are loaded before
  * the round ahead of it is computed and stored afterwards, so the loads overlap the
- * matrix instructions; AMD_LDS_STAGES rounds are kept (three with direct loads, else two), and the barrier at
- * the end of a round separates the readers of one from its next writers. The loop body has no branch:
- * the compiler waits for every pending load where control flow joins, which would undo
- * the overlap. The rounds run on across the units of (modulus, tile) a work-group takes (G
+ * matrix instructions; AMD_LDS_STAGES rounds are kept, and the barrier at the end of a round
+ * separates the readers of one from its next writers. The loop body has no branch: the
+ * compiler waits for every pending load where control flow joins, which would undo the
+ * overlap. The rounds run on across the units of (modulus, tile) a work-group takes (G
  * counts them): the last rounds of one unit stage the first of the next, whose loads overlap
  * the epilogue between them, and AMD_LDS_PRIME stages the first rounds once. A unit is its
  * operands' bases and its rows and columns, in tables (OZAKI_CRT_UNITS) of the unit and the
@@ -1753,9 +1753,18 @@
 # if (0 != (RTM % NTN)) || (0 != (RTN % NTM))
 #   error AMD_LDS shares a band evenly: RTM a multiple of NTN, RTN a multiple of NTM.
 # endif
+/* Loads straight from global into local memory: the wave awaits them instead of a store */
+# if !defined(AMD_LDS_DMA)
+#   define AMD_LDS_DMA 0
+# endif
+# if (AMD_LDS_DMA) && ((2 > AMD_MFMA) || !defined(AMD_FRAG) || !(AMD_FRAG))
+#   error AMD_LDS_DMA needs fragments of 16 bytes that are contiguous (AMD_MFMA=2, AMD_FRAG).
+# endif
 /* BK blocks of K per round: a longer round has fewer barriers and gives its loads more time */
 # if !defined(AMD_LDS_KU)
-#   if (0 == (KU % 2))
+#   if (AMD_LDS_DMA) && (0 == (KU % 4))
+#     define AMD_LDS_KU 4
+#   elif (0 == (KU % 2))
 #     define AMD_LDS_KU 2
 #   else
 #     define AMD_LDS_KU 1
@@ -1771,19 +1780,13 @@
 # define AMD_LDS_ROUND (AMD_LDS_NSTEP * (AMD_LDS_NA + AMD_LDS_NB) * SG)
 # define AMD_LDS_NFA DIVUP(RTM, NTN)
 # define AMD_LDS_NFB DIVUP(RTN, NTM)
-/* Loads that go from global straight into local memory: no store of the wave, the loads are awaited instead */
-# if !defined(AMD_LDS_DMA)
-#   define AMD_LDS_DMA 0
-# endif
-# if (AMD_LDS_DMA) && ((2 > AMD_MFMA) || !defined(AMD_FRAG) || !(AMD_FRAG))
-#   error AMD_LDS_DMA needs fragments of 16 bytes that are contiguous (AMD_MFMA=2, AMD_FRAG).
-# endif
 /**
  * Rounds in local memory: beyond two, the loads run further ahead, which only the direct loads
- * can (the wave awaits them itself); three with direct loads, never slower than two.
+ * can (the wave awaits them itself). Three with direct loads in rounds of two blocks, else two:
+ * two rounds of four blocks take the local memory of four rounds of two and beat three of two.
  */
 # if !defined(AMD_LDS_STAGES)
-#   if (AMD_LDS_DMA)
+#   if (AMD_LDS_DMA) && (4 > AMD_LDS_KU)
 #     define AMD_LDS_STAGES 3
 #   else
 #     define AMD_LDS_STAGES 2
