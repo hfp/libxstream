@@ -532,16 +532,16 @@
   } while (0)
 
 /**
- * Cache the exponent scales a work-item needs for one sub-tile: XMX_FRAG row
- * exponents (one per fragment element) and OZAKI_FRAG_NCOL column exponents
+ * Cache the exponent scales a work-item needs for NMS fragment elements of a sub-tile
+ * from MS0 on: one row exponent per element and OZAKI_FRAG_NCOL column exponents
  * (one per distinct column the fragment touches - 1 for DPAS/dp4a, 2 for MMA).
  */
-#define OZAKI_CRT_EXP_CACHE(EXPA, EXPB, N, MI, NJ, LANE, EA_C, EB_C) \
+#define OZAKI_CRT_EXP_CACHE(EXPA, EXPB, N, MI, NJ, LANE, MS0, NMS, EA_C, EB_C) \
   do { \
     int fe_; \
-    UNROLL_FORCE(XMX_FRAG) for (fe_ = 0; fe_ < XMX_FRAG; ++fe_) \
+    UNROLL_FORCE(NMS) for (fe_ = 0; fe_ < (NMS); ++fe_) \
     { \
-      (EA_C)[fe_] = (EXPA)[(MI) + OZAKI_FRAG_ROW(fe_, (LANE))]; \
+      (EA_C)[fe_] = (EXPA)[(MI) + OZAKI_FRAG_ROW((MS0) + fe_, (LANE))]; \
     } \
     UNROLL_FORCE(OZAKI_FRAG_NCOL) for (fe_ = 0; fe_ < OZAKI_FRAG_NCOL; ++fe_) \
     { \
@@ -602,22 +602,25 @@
 
 /* Reconstruct, scale and store one sub-tile of C from SRC [OZAKI_CRT_NSRC * XMX_FRAG]. */
 #define OZAKI_CRT_STORE(SRC, EXPA, EXPB, C_PTR, M, N, MI, NJ, LANE, LDC, ALPHA, FIRST) \
+  OZAKI_CRT_STORE_FRAGS(SRC, 0, XMX_FRAG, EXPA, EXPB, C_PTR, M, N, MI, NJ, LANE, LDC, ALPHA, FIRST)
+/* NMS (a constant) fragments of a sub-tile from MS0 on, from SRC [OZAKI_CRT_NSRC * NMS]. */
+#define OZAKI_CRT_STORE_FRAGS(SRC, MS0, NMS, EXPA, EXPB, C_PTR, M, N, MI, NJ, LANE, LDC, ALPHA, FIRST) \
   do { \
-    short ea_c_[XMX_FRAG], eb_c_[OZAKI_FRAG_NCOL]; \
+    short ea_c_[NMS], eb_c_[OZAKI_FRAG_NCOL]; \
     int ms_; \
-    OZAKI_CRT_EXP_CACHE(EXPA, EXPB, N, MI, NJ, LANE, ea_c_, eb_c_); \
-    UNROLL_FORCE(XMX_FRAG) for (ms_ = 0; ms_ < XMX_FRAG; ++ms_) \
+    OZAKI_CRT_EXP_CACHE(EXPA, EXPB, N, MI, NJ, LANE, MS0, NMS, ea_c_, eb_c_); \
+    UNROLL_FORCE(NMS) for (ms_ = 0; ms_ < (NMS); ++ms_) \
     { \
-      const int rm_ = (MI) + OZAKI_FRAG_ROW(ms_, (LANE)); \
-      const int col_ = (NJ) + OZAKI_FRAG_COL(OZAKI_FRAG_COLIDX(ms_), (LANE)); \
+      const int rm_ = (MI) + OZAKI_FRAG_ROW((MS0) + ms_, (LANE)); \
+      const int col_ = (NJ) + OZAKI_FRAG_COL(OZAKI_FRAG_COLIDX((MS0) + ms_), (LANE)); \
       if (OZAKI_IN_BOUNDS(rm_, (M), col_, (N))) { \
-        const int sh_ = (int)ea_c_[ms_] + (int)eb_c_[OZAKI_FRAG_COLIDX(ms_)] - (2 * BIAS_PLUS_MANT); \
+        const int sh_ = (int)ea_c_[ms_] + (int)eb_c_[OZAKI_FRAG_COLIDX((MS0) + ms_)] - (2 * BIAS_PLUS_MANT); \
         real_t cv_ = OZAKI_IS_FIRST(FIRST) ? ZERO : (C_PTR)[(long)col_ * (LDC) + rm_]; \
         uint r_[OZAKI_CRT_NSRC]; \
         SINT pg_; \
         UNROLL_FORCE(OZAKI_CRT_NSRC) for (pg_ = 0; pg_ < OZAKI_CRT_NSRC; ++pg_) \
         { \
-          r_[pg_] = (SRC)[(int)pg_ * XMX_FRAG + ms_]; \
+          r_[pg_] = (SRC)[(int)pg_ * (NMS) + ms_]; \
         } \
         OZAKI_CRT_EPILOGUE(r_, (ALPHA), sh_, &cv_); \
         (C_PTR)[(long)col_ * (LDC) + rm_] = cv_; \
@@ -3394,11 +3397,20 @@ kernel void gemm_crt_fused(
  * A tile's sub-groups may span several work-groups (OZAKI_RED_NWG): with MFMA at most four
  * share one, since a larger work-group lowers the registers a wave may hold and the
  * reconstruction then spills. libxstream_ozaki_launch_reduce applies the same rule.
+ *
+ * A sub-tile's fragment elements are reconstructed OZAKI_RED_RUN at a time: with MFMA the
+ * four rows a lane holds in one column, so a quarter of the residues is live at once and
+ * more waves fit a SIMD, else all of them.
  */
 #if defined(AMD_MFMA) && (AMD_MFMA) && (4 < (NTM * NTN)) && (0 == ((NTM * NTN) % 4))
 # define OZAKI_RED_NSG 4
 #else
 # define OZAKI_RED_NSG (NTM * NTN)
+#endif
+#if defined(AMD_MFMA) && (AMD_MFMA)
+# define OZAKI_RED_RUN 4
+#else
+# define OZAKI_RED_RUN XMX_FRAG
 #endif
 #define OZAKI_RED_NWG ((NTM * NTN) / OZAKI_RED_NSG)
 __attribute__((reqd_work_group_size(SG, OZAKI_RED_NSG, 1))) REQD_SG
@@ -3425,23 +3437,27 @@ kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [NMODULI
   for (s = (int)get_global_id(2); s < RTM * RTN; s += nsplit) {
     const int rm = s / RTN, rn = s % RTN;
     const long rbase = OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid) + OZAKI_RES_OFF(rm, rn, 0);
-    uint gval_all[HIER_NGROUPS * XMX_FRAG];
-    int gidx;
-    UNROLL_FORCE(HIER_NGROUPS) for (gidx = 0; gidx < HIER_NGROUPS; ++gidx) {
-      int ms;
-      UNROLL_FORCE(XMX_FRAG) for (ms = 0; ms < XMX_FRAG; ++ms) {
-        const long off = rbase + (long)ms * SG;
-        uint r[HIER_GS];
-        int pg;
-        UNROLL_FORCE(HIER_GS) for (pg = 0; pg < HIER_GS; ++pg) {
-          const int pidx = gidx * HIER_GS + pg;
-          r[pg] = (pidx < NMODULI) ? (uint)res[off + (long)pidx * rplane] : 0u;
+    const int mi = ib_idx * BM + (tile_m * RTM + rm) * XMX_M, nj = jb_idx * BN + (tile_n * RTN + rn) * XMX_N;
+    int ms0;
+    /* Not unrolled: a chunk's loads are not to be issued ahead with the next chunk's. */
+    UNROLL_FORCE(1) for (ms0 = 0; ms0 < XMX_FRAG; ms0 += OZAKI_RED_RUN) {
+      uint gval_all[HIER_NGROUPS * OZAKI_RED_RUN];
+      int gidx;
+      UNROLL_FORCE(HIER_NGROUPS) for (gidx = 0; gidx < HIER_NGROUPS; ++gidx) {
+        int ms;
+        UNROLL_FORCE(OZAKI_RED_RUN) for (ms = 0; ms < OZAKI_RED_RUN; ++ms) {
+          const long off = rbase + (long)(ms0 + ms) * SG;
+          uint r[HIER_GS];
+          int pg;
+          UNROLL_FORCE(HIER_GS) for (pg = 0; pg < HIER_GS; ++pg) {
+            const int pidx = gidx * HIER_GS + pg;
+            r[pg] = (pidx < NMODULI) ? (uint)res[off + (long)pidx * rplane] : 0u;
+          }
+          gval_all[gidx * OZAKI_RED_RUN + ms] = OZAKI_L1_RECONSTRUCT(r, gidx);
         }
-        gval_all[gidx * XMX_FRAG + ms] = OZAKI_L1_RECONSTRUCT(r, gidx);
       }
+      OZAKI_CRT_STORE_FRAGS(gval_all, ms0, OZAKI_RED_RUN, expa, expb, c, M, N, mi, nj, sg_lid, ldc, alpha, first);
     }
-    OZAKI_CRT_STORE(gval_all, expa, expb, c, M, N, ib_idx * BM + (tile_m * RTM + rm) * XMX_M,
-      jb_idx * BN + (tile_n * RTN + rn) * XMX_N, sg_lid, ldc, alpha, first);
   }
 }
 #endif /* OZAKI_UNFUSE */
