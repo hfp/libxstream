@@ -1738,21 +1738,23 @@ static int libxstream_ozaki_launch_reduce(libxstream_ozaki_t* ctx, libxstream_st
    * Reconstruction pass: the GEMM's geometry, with the register tile's sub-tiles
    * spread over a third dimension until the work-groups reach twice the compute
    * units (the memory-bound pass wants them, and a large problem has them already).
-   * Enqueued on the same stream, which is what orders it after the GEMM; it carries
-   * no flop count because the GEMM launch accounts for it.
+   * With MFMA a work-group holds at most four of a tile's sub-groups, as the kernel
+   * states (OZAKI_RED_NSG). Enqueued on the same stream, which is what orders it after
+   * the GEMM; it carries no flop count because the GEMM launch accounts for it.
    */
   {
     const size_t elsize = use_double ? sizeof(double) : sizeof(float);
     const int nsub = (tm / (ntm * LIBXSTREAM_OZAKI_XMX_M(ctx))) * (tn / (ntn * LIBXSTREAM_OZAKI_XMX_N(ctx)));
-    const int ntiles = LIBXS_UPDIV(M, tm) * LIBXS_UPDIV(N, tn);
-    const int nsplit = (0 < ctx->nunits) ? LIBXS_MIN(nsub, LIBXS_UPDIV(2 * ctx->nunits, ntiles)) : nsub;
+    const int nsg = ntm * ntn, nsg_wg = (0 != ctx->amd_mfma && 4 < nsg && 0 == (nsg % 4)) ? 4 : nsg;
+    const int nwg = LIBXS_UPDIV(M, tm) * LIBXS_UPDIV(N, tn) * (nsg / nsg_wg);
+    const int nsplit = (0 < ctx->nunits) ? LIBXS_MIN(nsub, LIBXS_UPDIV(2 * ctx->nunits, nwg)) : nsub;
     size_t local_r[3], global_r[3];
     cl_int i = 0;
     local_r[0] = (size_t)ctx->sg;
-    local_r[1] = (size_t)(ntm * ntn);
+    local_r[1] = (size_t)nsg_wg;
     local_r[2] = 1;
     global_r[0] = (size_t)LIBXS_UPDIV(M, tm) * local_r[0];
-    global_r[1] = (size_t)LIBXS_UPDIV(N, tn) * local_r[1];
+    global_r[1] = (size_t)LIBXS_UPDIV(N, tn) * nsg;
     global_r[2] = (size_t)LIBXS_MAX(nsplit, 1);
     if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_r, &i, d_res, 1 /*char*/, 1 /*long*/);
     if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_r, &i, d_expa_g, sizeof(cl_int), 0 /*int*/);

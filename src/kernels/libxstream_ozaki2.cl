@@ -3390,8 +3390,18 @@ kernel void gemm_crt_fused(
  * the reconstruction stays in registers. Moduli past NMODULI in a partial group
  * contribute zero, as the fused path's cleared group_res does, which keeps the two
  * bit-identical and keeps this from reading past the last plane.
+ *
+ * A tile's sub-groups may span several work-groups (OZAKI_RED_NWG): with MFMA at most four
+ * share one, since a larger work-group lowers the registers a wave may hold and the
+ * reconstruction then spills. libxstream_ozaki_launch_reduce applies the same rule.
  */
-__attribute__((reqd_work_group_size(SG, NTM* NTN, 1))) REQD_SG
+#if defined(AMD_MFMA) && (AMD_MFMA) && (4 < (NTM * NTN)) && (0 == ((NTM * NTN) % 4))
+# define OZAKI_RED_NSG 4
+#else
+# define OZAKI_RED_NSG (NTM * NTN)
+#endif
+#define OZAKI_RED_NWG ((NTM * NTN) / OZAKI_RED_NSG)
+__attribute__((reqd_work_group_size(SG, OZAKI_RED_NSG, 1))) REQD_SG
 kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [NMODULI * tiles * BM * BN] */ long res_index,
   CONSTANT const int* restrict expa_base, int expa_index, CONSTANT const int* restrict expb_base, int expb_index,
   global real_t* restrict c_base, int c_index, int M, int N, int ldc, real_t alpha, int first)
@@ -3401,13 +3411,17 @@ kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [NMODULI
   CONSTANT const int* restrict expb = expb_base + expb_index;
   global real_t* restrict c = c_base + c_index;
   const int sg_lid = (int)SGLID();
-  const int sg_id = (int)SGID();
+  const int sg_id = ((int)get_group_id(1) % OZAKI_RED_NWG) * OZAKI_RED_NSG + (int)SGID();
   const int tile_m = sg_id / NTN;
   const int tile_n = sg_id % NTN;
   const int nsplit = (int)get_global_size(2);
   const long rplane = OZAKI_RES_PLANE(M, N);
   int ib_idx, jb_idx, s;
+#if (1 < OZAKI_RED_NWG)
+  OZAKI_TILE_IDX((int)get_group_id(0) + OZAKI_TILES_M(M) * ((int)get_group_id(1) / OZAKI_RED_NWG), M, N, ib_idx, jb_idx);
+#else
   OZAKI_SWIZZLE_IDX(M, N, ib_idx, jb_idx);
+#endif
   for (s = (int)get_global_id(2); s < RTM * RTN; s += nsplit) {
     const int rm = s / RTN, rn = s % RTN;
     const long rbase = OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid) + OZAKI_RES_OFF(rm, rn, 0);
