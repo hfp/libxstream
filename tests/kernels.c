@@ -208,8 +208,9 @@
 /**
  * GRID as grid_opencl.c composes it, for lmax = 2 and 8x4x4 tiles: collocation of the plain density
  * (GRID_FUNC_AB) in an orthorhombic and a general cell, with the centred model and its window, with the
- * single-precision tails, and pruned (centred, orthorhombic); integration without and with forces and virial (whose window takes the moments of
- * w' too), for a general cell, and of tau. The kernels include CP2K's src/grid/common, which KERNELS_CP2K
+ * single-precision tails, pruned (centred, orthorhombic), and with border masks (CP2K's rules); integration
+ * without and with forces and virial (whose window takes the moments of w' too), with border masks, for a
+ * general cell, and of tau. The kernels include CP2K's src/grid/common, which KERNELS_CP2K
  * (CP2K's root) brings in; without it they are stated as not attempted.
  */
 #define KERNELS_GRID_COMMON "-I" LIBXSTREAM_SRCDIR "/libxstream"
@@ -316,12 +317,17 @@ static const kernels_file_t kernel_files[] = {
     KERNELS_GRID_COLLOCATE " -DGRID_ORTHO=1 -DFP32=1 -DCENTRED=0 -DWINDOW=0" KERNELS_GRID_PLAIN, 0, 0, 1 },
   { LIBXSTREAM_SRCDIR "/samples/grid/kernels/collocate.cl", "prune",
     KERNELS_GRID_COLLOCATE " -DGRID_ORTHO=1 -DFP32=0 -DCENTRED=1 -DWINDOW=0 -DPRUNE=1" KERNELS_GRID_PLAIN, 0, 0, 1 },
+  { LIBXSTREAM_SRCDIR "/samples/grid/kernels/collocate.cl", "border",
+    KERNELS_GRID_COLLOCATE " -DGRID_ORTHO=1 -DFP32=0 -DCENTRED=0 -DWINDOW=0 -DBORDER=1" KERNELS_GRID_PLAIN, 0, 0, 1 },
   { LIBXSTREAM_SRCDIR "/samples/grid/kernels/integrate.cl", "hab",
     KERNELS_GRID_INTEGRATE KERNELS_GRID_HAB " -DGRID_ORTHO=1 -DCENTRED=0 -DWINDOW=0" KERNELS_GRID_PLAIN, 0, 0, 1 },
   { LIBXSTREAM_SRCDIR "/samples/grid/kernels/integrate.cl", "forces",
     KERNELS_GRID_INTEGRATE KERNELS_GRID_FV " -DGRID_ORTHO=1 -DCENTRED=0 -DWINDOW=0" KERNELS_GRID_PLAIN, 0, 0, 1 },
   { LIBXSTREAM_SRCDIR "/samples/grid/kernels/integrate.cl", "window",
     KERNELS_GRID_INTEGRATE KERNELS_GRID_FV " -DGRID_ORTHO=1 -DCENTRED=1 -DWINDOW=1" KERNELS_GRID_PLAIN, 0, 0, 1 },
+  { LIBXSTREAM_SRCDIR "/samples/grid/kernels/integrate.cl", "border",
+    KERNELS_GRID_INTEGRATE KERNELS_GRID_FV " -DGRID_ORTHO=1 -DCENTRED=0 -DWINDOW=0 -DBORDER=1" KERNELS_GRID_PLAIN,
+    0, 0, 1 },
   { LIBXSTREAM_SRCDIR "/samples/grid/kernels/integrate.cl", "general",
     KERNELS_GRID_INTEGRATE KERNELS_GRID_FV " -DGRID_ORTHO=0 -DCENTRED=1 -DWINDOW=1" KERNELS_GRID_PLAIN, 0, 0, 1 },
   { LIBXSTREAM_SRCDIR "/samples/grid/kernels/integrate.cl", "tau",

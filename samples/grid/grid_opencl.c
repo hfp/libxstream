@@ -12,7 +12,6 @@
 #include <libxs/libxs_pack.h>
 #include <offload/offload_library.h>
 #include <grid/gpu/grid_gpu_task_list.h>
-#include <grid/cpu/grid_cpu_task_list.h>
 #include <grid/common/grid_sphere_cache.h>
 #include <grid_kernels.h>
 #include <assert.h>
@@ -54,6 +53,7 @@ typedef struct {
   int engine, rows; /* integrate only */
   int fp32, centred, window, sg;
   int prune; /* collocate (orthorhombic) only */
+  int border; /* the task list has tasks with a border mask */
 } grid_opencl_key_t;
 
 typedef struct {
@@ -82,18 +82,18 @@ typedef struct {
 typedef struct {
   int npts[3], ntiles[3], tile_base; /* local grid (distributed grids: halo included) */
   int per[4], sh[4]; /* period (npts_global) and index of the local point 0 in it (kernel arguments int4) */
+  int bw[4]; /* border_width: points a border mask leaves out per flagged side (kernel argument int4) */
   double dhi[16]; /* inverse of dh (kernel argument double16) */
   int unit_base, nunits, red_base, nred; /* collocate: chunks of the tile lists, tiles of several chunks */
   double dh[16]; /* plain doubles: cl_double16 is over-aligned for calloc'ed memory (aligned moves fault) */
 } grid_opencl_level_t;
 
 typedef struct {
-  grid_cpu_task_list* cpu; /* border tasks (CPU backend), NULL otherwise */
   int tile[3];
   libxstream_stream_t *stream, *copy; /* kernels, and the transfers overlapping them */
   libxstream_event_t** event; /* per level: grid computed or uploaded; the last one: pab uploaded or hab computed */
   grid_opencl_level_t* levels;
-  int ntasks, nlevels, natoms, ortho, lmax, delegate, nsegs;
+  int ntasks, nlevels, natoms, ortho, border, lmax, nsegs;
   int *lab, *cinfo; /* host: la_max and lb_max per task, coefficient offset and lp per task */
   int *level_start, *seg_atoms; /* host: tasks per level, atoms (and whether the same) per segment */
   double* fv; /* host: forces per atom and the virial (from the device) */
@@ -159,16 +159,16 @@ static int grid_opencl_pmod(const int a, const int n)
 
 
 /**
- * Squared distance to the nearest covered point of each tile (-1: not covered), h = 0 if unknown. The local grid
- * holds n points from the index o of the periodic grid (period p): points elsewhere belong to no tile.
+ * Squared distance to the nearest covered point of each tile (-1: not covered), h = 0 if unknown. The task's local
+ * points are [b0, b1) (local grid less a border), the local point 0 is the index o of the periodic grid (period p).
  */
 static void grid_opencl_reach(const int lo, const int hi, const double s, const int cell, const int c, const double h,
-  const int n, const int p, const int o, const int size, const int ntiles, double* d2)
+  const int b0, const int b1, const int p, const int o, const int size, const int ntiles, double* d2)
 {
   int u, t, g = grid_opencl_pmod(lo - o, p);
   for (t = 0; t < ntiles; ++t) d2[t] = -1.0;
   for (u = lo; u <= hi; ++u) { /* distance to rp, or to the cell [c, c + 1] holding rp (cell model) */
-    if (g < n) {
+    if (b0 <= g && g < b1) {
       const double d = (0 == cell ? (u - s) : (double)LIBXS_MAX(0, LIBXS_MAX(c - u, u - c - 1))) * h, dd = d * d;
       t = g / size;
       if (0 > d2[t] || dd < d2[t]) d2[t] = dd;
@@ -360,7 +360,8 @@ static void grid_opencl_init(void)
 
 
 /* Code versions are built once per key and kept: CP2K recreates task lists every step. */
-static const grid_opencl_kernels_t* grid_opencl_kernels(const int kind, const int ortho, const int lmax, const int tile[3])
+static const grid_opencl_kernels_t* grid_opencl_kernels(
+  const int kind, const int ortho, const int border, const int lmax, const int tile[3])
 {
   libxs_registry_t* const registry = grid_opencl_config.registry;
   static int warned = 0;
@@ -376,6 +377,7 @@ static const grid_opencl_kernels_t* grid_opencl_kernels(const int kind, const in
   key.window = grid_opencl_config.window;
   key.sg = grid_opencl_config.sg;
   key.prune = (0 <= kind && 0 != ortho && 0 <= grid_opencl_config.prune ? 1 : 0);
+  key.border = (0 != border ? 1 : 0);
   if (0 > kind) {
     key.engine = grid_opencl_config.engine;
     key.rows = grid_opencl_config.rows;
@@ -395,9 +397,9 @@ static const grid_opencl_kernels_t* grid_opencl_kernels(const int kind, const in
       const int l1 = lmax + imax(ld.la_max_diff, ld.lb_max_diff);
       snprintf(params, sizeof(params),
         "-DGRID_FUNC=%i -DGRID_ORTHO=%i -DNPAB=%i -DNCAB=%i -DLMAX1=%i -DLP1=%i -DTX=%i -DTY=%i -DTZ=%i -DFP32=%i "
-        "-DCENTRED=%i -DWINDOW=%i -DPRUNE=%i -DINTEL=%i -DSG=%i",
+        "-DCENTRED=%i -DWINDOW=%i -DPRUNE=%i -DBORDER=%i -DINTEL=%i -DSG=%i",
         kind, ortho, ncoset(lmax), ncoset(l1), l1 + 1, 2 * l1 + 1, tile[0], tile[1], tile[2], key.fp32, key.centred,
-        key.window, key.prune, (int)(0 != libxstream_opencl_config.device.intel), key.sg);
+        key.window, key.prune, key.border, (int)(0 != libxstream_opencl_config.device.intel), key.sg);
     }
     else {
       const int flags = -1 - kind;
@@ -410,9 +412,10 @@ static const grid_opencl_kernels_t* grid_opencl_kernels(const int kind, const in
       kernels.engine = engine;
       snprintf(params, sizeof(params),
         "-DGRID_ORTHO=%i -DFORCES=%i -DVIRIAL=%i -DTAU=%i -DNPAB=%i -DNCA=%i -DNCB=%i -DLMAX1A=%i -DLMAX1B=%i "
-        "-DLP1=%i -DENGINE=%i -DROWS=%i -DCENTRED=%i -DWINDOW=%i -DINTEL=%i -DSG=%i",
+        "-DLP1=%i -DENGINE=%i -DROWS=%i -DCENTRED=%i -DWINDOW=%i -DBORDER=%i -DINTEL=%i -DSG=%i",
         ortho, 1 & flags, (2 & flags) >> 1, (4 & flags) >> 2, ncoset(lmax), ncoset(la), ncoset(lb), la + 1, lb + 1,
-        lp1, engine, key.rows, key.centred, key.window, (int)(0 != libxstream_opencl_config.device.intel), key.sg);
+        lp1, engine, key.rows, key.centred, key.window, key.border, (int)(0 != libxstream_opencl_config.device.intel),
+        key.sg);
     }
     ok = libxstream_opencl_program(0 /*source*/, source, 0 <= kind ? "grid_collocate" : "grid_integrate", params,
       NULL /*options*/, NULL /*try*/, NULL /*try_ok*/, NULL /*exts*/, 0, &program); /* built once for all kernels */
@@ -518,6 +521,7 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
   int *level_task = NULL, *seg_key = NULL, *seg_start = NULL, *hoff = NULL, *gofs = NULL;
   double *tdbl = NULL, *geo = NULL, *sphi = NULL, *d2 = NULL, *ldh = NULL;
   int i, k, level, ntiles = 0, maxtiles = 0, nsphi = 0;
+  LIBXS_UNUSED(nblocks); /* the blocks are addressed by block_offsets */
   assert(NULL != ptr && NULL != tl);
   if (NULL != *ptr) grid_gpu_free_task_list(*ptr);
   grid_opencl_check(libxstream_init(), "initialization");
@@ -536,6 +540,7 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
       lv->per[k] = npts_global[3 * level + k];
       lv->sh[k] = grid_opencl_pmod(shift_local[3 * level + k], lv->per[k]);
       lv->npts[k] = npts_local[3 * level + k];
+      lv->bw[k] = border_width[3 * level + k];
       assert(lv->npts[k] <= lv->per[k]);
       lv->ntiles[k] = (lv->npts[k] + tl->tile[k] - 1) / tl->tile[k];
       maxtiles = imax(maxtiles, lv->ntiles[k]);
@@ -548,201 +553,191 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
     ntiles += lv->ntiles[0] * lv->ntiles[1] * lv->ntiles[2];
   }
   for (i = 0; i < ntasks; ++i) {
-    if (0 != border_mask_list[i]) tl->delegate = 1;
-  }
-  if (0 != tl->delegate) { /* the CPU backend's task list only for what the device does not handle */
-    if (0 != grid_opencl_config.window) { /* the CPU backend has no window: energy and forces would not match */
-      fprintf(stderr, "ERROR GRID/OpenCL: GRID_WINDOW needs tasks without border masks\n");
-      abort();
-    }
-    grid_cpu_create_task_list(ortho, ntasks, nlevels, natoms, nkinds, nblocks, block_offsets,
-      (const double(*)[3])atom_positions, atom_kinds, basis_sets, level_list, iatom_list, jatom_list, iset_list,
-      jset_list, ipgf_list, jpgf_list, border_mask_list, block_num_list, radius_list, (const double(*)[3])rab_list,
-      (const int(*)[3])npts_global, (const int(*)[3])npts_local, (const int(*)[3])shift_local,
-      (const int(*)[3])border_width, (const double(*)[3][3])dh, (const double(*)[3][3])dh_inv, &tl->cpu);
+    if (0 != border_mask_list[i]) tl->border = 1;
   }
   tl->stream = NULL;
-  if (0 == tl->delegate) {
-    tl->lab = (int*)malloc(sizeof(int) * 2 * (0 < ntasks ? ntasks : 1));
-    tl->cinfo = (int*)grid_opencl_host_malloc(sizeof(int) * 2 * (0 < ntasks ? ntasks : 1), 0);
-    tint = (int*)grid_opencl_host_malloc(sizeof(int) * GRID_OPENCL_NI * (0 < ntasks ? ntasks : 1), 0);
-    box = (int*)grid_opencl_host_malloc(sizeof(int) * GRID_OPENCL_NB * (0 < ntasks ? ntasks : 1), 0);
-    tdbl = (double*)grid_opencl_host_malloc(sizeof(double) * GRID_OPENCL_ND * (0 < ntasks ? ntasks : 1), 0);
-    geo = (double*)grid_opencl_host_malloc(sizeof(double) * GRID_OPENCL_NG * (0 < ntasks ? ntasks : 1), 0);
-    tile_start = (int*)grid_opencl_scratch(sizeof(int) * (ntiles + 1), 1 /*zero*/);
-    sphi_offset = (int*)grid_opencl_scratch(sizeof(int) * (0 < nkinds ? nkinds : 1), 0);
-    d2 = (double*)grid_opencl_scratch(sizeof(double) * 3 * (0 < maxtiles ? maxtiles : 1), 0);
-    assert(NULL != tl->lab);
-    for (k = 0; k < nkinds; ++k) {
-      sphi_offset[k] = nsphi;
-      nsphi += basis_sets[k]->nsgf * basis_sets[k]->maxco;
-    }
-    sphi = (double*)grid_opencl_host_malloc(sizeof(double) * (0 < nsphi ? nsphi : 1), 0);
-    for (k = 0; k < nkinds; ++k) {
-      memcpy(sphi + sphi_offset[k], basis_sets[k]->sphi, sizeof(double) * basis_sets[k]->nsgf * basis_sets[k]->maxco);
-    }
+  tl->lab = (int*)malloc(sizeof(int) * 2 * (0 < ntasks ? ntasks : 1));
+  tl->cinfo = (int*)grid_opencl_host_malloc(sizeof(int) * 2 * (0 < ntasks ? ntasks : 1), 0);
+  tint = (int*)grid_opencl_host_malloc(sizeof(int) * GRID_OPENCL_NI * (0 < ntasks ? ntasks : 1), 0);
+  box = (int*)grid_opencl_host_malloc(sizeof(int) * GRID_OPENCL_NB * (0 < ntasks ? ntasks : 1), 0);
+  tdbl = (double*)grid_opencl_host_malloc(sizeof(double) * GRID_OPENCL_ND * (0 < ntasks ? ntasks : 1), 0);
+  geo = (double*)grid_opencl_host_malloc(sizeof(double) * GRID_OPENCL_NG * (0 < ntasks ? ntasks : 1), 0);
+  tile_start = (int*)grid_opencl_scratch(sizeof(int) * (ntiles + 1), 1 /*zero*/);
+  sphi_offset = (int*)grid_opencl_scratch(sizeof(int) * (0 < nkinds ? nkinds : 1), 0);
+  d2 = (double*)grid_opencl_scratch(sizeof(double) * 3 * (0 < maxtiles ? maxtiles : 1), 0);
+  assert(NULL != tl->lab);
+  for (k = 0; k < nkinds; ++k) {
+    sphi_offset[k] = nsphi;
+    nsphi += basis_sets[k]->nsgf * basis_sets[k]->maxco;
+  }
+  sphi = (double*)grid_opencl_host_malloc(sizeof(double) * (0 < nsphi ? nsphi : 1), 0);
+  for (k = 0; k < nkinds; ++k) {
+    memcpy(sphi + sphi_offset[k], basis_sets[k]->sphi, sizeof(double) * basis_sets[k]->nsgf * basis_sets[k]->maxco);
+  }
 #if defined(_OPENMP)
 #  pragma omp parallel for private(k)
 #endif
-    for (i = 0; i < ntasks; ++i) { /* records of the tasks (independent) */
-      const int iatom = iatom_list[i] - 1, jatom = jatom_list[i] - 1;
-      const int iset = iset_list[i] - 1, jset = jset_list[i] - 1;
-      const int ipgf = ipgf_list[i] - 1, jpgf = jpgf_list[i] - 1;
-      const int ikind = atom_kinds[iatom] - 1, jkind = atom_kinds[jatom] - 1;
-      const grid_basis_set *const ib = basis_sets[ikind], *const jb = basis_sets[jkind];
-      const int la_max = ib->lmax[iset], lb_max = jb->lmax[jset];
-      const int sgfa = ib->first_sgf[iset] - 1, sgfb = jb->first_sgf[jset] - 1;
-      const int block_offset = block_offsets[block_num_list[i] - 1];
-      const double zeta = ib->zet[iset * ib->maxpgf + ipgf], zetb = jb->zet[jset * jb->maxpgf + jpgf];
-      const double zetp = zeta + zetb, f = zetb / zetp;
-      const double *const ra = atom_positions + 3 * iatom, *const rab = rab_list + 3 * i;
-      const double rab2 = rab[0] * rab[0] + rab[1] * rab[1] + rab[2] * rab[2];
-      const double* const di = dh_inv + 9 * (level_list[i] - 1);
-      const double* const dl0 = dh + 9 * (level_list[i] - 1);
-      const int cell = (0 != ortho && 0 == grid_opencl_config.centred);
-      /* radius of the covered points: radius + h about rp (centred), else CP2K's rules (as the CPU backend) */
-      const double rmax = (0 != grid_opencl_config.centred ? (radius_list[i] + grid_sphere_spacing(dl0))
-                           : (0 != cell ? grid_sphere_radius(grid_sphere_index(radius_list[i],
-                                            fmin(dl0[0], fmin(dl0[4], dl0[8]))), fmin(dl0[0], fmin(dl0[4], dl0[8])))
-                                        : grid_sphere_cutoff(radius_list[i], grid_sphere_spacing(dl0))));
-      int* const ti = tint + GRID_OPENCL_NI * i;
-      double* const td = tdbl + GRID_OPENCL_ND * i;
-      double* const gt = geo + GRID_OPENCL_NG * i;
-      double dh_max = 0.0;
-      tl->lab[2 * i + 0] = la_max;
-      tl->lab[2 * i + 1] = lb_max;
-      ti[0] = la_max;
-      ti[1] = ib->lmin[iset];
-      ti[2] = lb_max;
-      ti[3] = jb->lmin[jset];
-      if (iatom <= jatom) { /* transposed block */
-        ti[4] = block_offset + sgfb * ib->nsgf + sgfa;
-        ti[5] = 1;
-        ti[6] = ib->nsgf;
+  for (i = 0; i < ntasks; ++i) { /* records of the tasks (independent) */
+    const int iatom = iatom_list[i] - 1, jatom = jatom_list[i] - 1;
+    const int iset = iset_list[i] - 1, jset = jset_list[i] - 1;
+    const int ipgf = ipgf_list[i] - 1, jpgf = jpgf_list[i] - 1;
+    const int ikind = atom_kinds[iatom] - 1, jkind = atom_kinds[jatom] - 1;
+    const grid_basis_set *const ib = basis_sets[ikind], *const jb = basis_sets[jkind];
+    const int la_max = ib->lmax[iset], lb_max = jb->lmax[jset];
+    const int sgfa = ib->first_sgf[iset] - 1, sgfb = jb->first_sgf[jset] - 1;
+    const int block_offset = block_offsets[block_num_list[i] - 1];
+    const double zeta = ib->zet[iset * ib->maxpgf + ipgf], zetb = jb->zet[jset * jb->maxpgf + jpgf];
+    const double zetp = zeta + zetb, f = zetb / zetp;
+    const double *const ra = atom_positions + 3 * iatom, *const rab = rab_list + 3 * i;
+    const double rab2 = rab[0] * rab[0] + rab[1] * rab[1] + rab[2] * rab[2];
+    const double* const di = dh_inv + 9 * (level_list[i] - 1);
+    const double* const dl0 = dh + 9 * (level_list[i] - 1);
+    /* CP2K's rules: orthorhombic tasks without a border mask about the cell of rp, else about rp (as REF) */
+    const int cell = (0 != ortho && 0 == grid_opencl_config.centred && 0 == border_mask_list[i]);
+    /* radius of the covered points: radius + h about rp (centred), else CP2K's rules (as the CPU backend) */
+    const double rmax = (0 != grid_opencl_config.centred ? (radius_list[i] + grid_sphere_spacing(dl0))
+                         : (0 != cell ? grid_sphere_radius(grid_sphere_index(radius_list[i],
+                                          fmin(dl0[0], fmin(dl0[4], dl0[8]))), fmin(dl0[0], fmin(dl0[4], dl0[8])))
+                                      : grid_sphere_cutoff(radius_list[i], grid_sphere_spacing(dl0))));
+    int* const ti = tint + GRID_OPENCL_NI * i;
+    double* const td = tdbl + GRID_OPENCL_ND * i;
+    double* const gt = geo + GRID_OPENCL_NG * i;
+    double dh_max = 0.0;
+    tl->lab[2 * i + 0] = la_max;
+    tl->lab[2 * i + 1] = lb_max;
+    ti[0] = la_max;
+    ti[1] = ib->lmin[iset];
+    ti[2] = lb_max;
+    ti[3] = jb->lmin[jset];
+    if (iatom <= jatom) { /* transposed block */
+      ti[4] = block_offset + sgfb * ib->nsgf + sgfa;
+      ti[5] = 1;
+      ti[6] = ib->nsgf;
+    }
+    else {
+      ti[4] = block_offset + sgfa * jb->nsgf + sgfb;
+      ti[5] = jb->nsgf;
+      ti[6] = 1;
+    }
+    ti[7] = ib->nsgf_set[iset];
+    ti[8] = jb->nsgf_set[jset];
+    ti[9] = sphi_offset[ikind] + sgfa * ib->maxco + ipgf * ncoset(la_max);
+    ti[10] = ib->maxco;
+    ti[11] = sphi_offset[jkind] + sgfb * jb->maxco + jpgf * ncoset(lb_max);
+    ti[12] = jb->maxco;
+    ti[13] = (iatom == jatom ? 1 : 0);
+    ti[14] = level_list[i] - 1;
+    for (k = 0; k < 3; ++k) {
+      td[k] = ra[k];
+      td[3 + k] = ra[k] + rab[k];
+      td[6 + k] = ra[k] + f * rab[k];
+      td[12 + k] = rab[k];
+      td[15 + k] = dh[9 * (level_list[i] - 1) + 4 * k]; /* spacing along the axis (orthorhombic) */
+    }
+    td[9] = zeta;
+    td[10] = zetb;
+    td[11] = (iatom == jatom ? 1.0 : 2.0) * exp(-zeta * f * rab2);
+    for (k = 0; k < 3; ++k) {
+      const double s = td[6] * di[k] + td[7] * di[3 + k] + td[8] * di[6 + k];
+      int* const bt = box + GRID_OPENCL_NB * i;
+      gt[k] = s;
+      if (0 != cell) { /* the cell holding rp (cubecenter), REF's cube bounds */
+        const int c = (int)floor(s), kstart = (int)ceil(-1e-8 - rmax * di[4 * k]);
+        bt[k] = c + kstart;
+        bt[3 + k] = c + 1 - kstart;
+        bt[6 + k] = c;
       }
       else {
-        ti[4] = block_offset + sgfa * jb->nsgf + sgfb;
-        ti[5] = jb->nsgf;
-        ti[6] = 1;
+        const double e = rmax * sqrt(di[k] * di[k] + di[3 + k] * di[3 + k] + di[6 + k] * di[6 + k]);
+        bt[k] = (int)ceil(s - e);
+        bt[3 + k] = (int)floor(s + e);
+        bt[6 + k] = (0 != ortho ? (int)floor(s) : 0); /* orthorhombic: the cell of rp, for the distances */
       }
-      ti[7] = ib->nsgf_set[iset];
-      ti[8] = jb->nsgf_set[jset];
-      ti[9] = sphi_offset[ikind] + sgfa * ib->maxco + ipgf * ncoset(la_max);
-      ti[10] = ib->maxco;
-      ti[11] = sphi_offset[jkind] + sgfb * jb->maxco + jpgf * ncoset(lb_max);
-      ti[12] = jb->maxco;
-      ti[13] = (iatom == jatom ? 1 : 0);
-      ti[14] = level_list[i] - 1;
-      for (k = 0; k < 3; ++k) {
-        td[k] = ra[k];
-        td[3 + k] = ra[k] + rab[k];
-        td[6 + k] = ra[k] + f * rab[k];
-        td[12 + k] = rab[k];
-        td[15 + k] = dh[9 * (level_list[i] - 1) + 4 * k]; /* spacing along the axis (orthorhombic) */
-      }
-      td[9] = zeta;
-      td[10] = zetb;
-      td[11] = (iatom == jatom ? 1.0 : 2.0) * exp(-zeta * f * rab2);
-      for (k = 0; k < 3; ++k) {
-        const double s = td[6] * di[k] + td[7] * di[3 + k] + td[8] * di[6 + k];
-        int* const bt = box + GRID_OPENCL_NB * i;
-        gt[k] = s;
-        if (0 != cell) { /* the cell holding rp (cubecenter), REF's cube bounds */
-          const int c = (int)floor(s), kstart = (int)ceil(-1e-8 - rmax * di[4 * k]);
-          bt[k] = c + kstart;
-          bt[3 + k] = c + 1 - kstart;
-          bt[6 + k] = c;
-        }
-        else {
-          const double e = rmax * sqrt(di[k] * di[k] + di[3 + k] * di[3 + k] + di[6 + k] * di[6 + k]);
-          bt[k] = (int)ceil(s - e);
-          bt[3 + k] = (int)floor(s + e);
-          bt[6 + k] = (0 != ortho ? (int)floor(s) : 0); /* orthorhombic: the cell of rp, for the distances */
-        }
-      }
-      gt[3] = zetp;
-      gt[4] = rmax * rmax;
-      gt[6] = rmax;
-      /* window: 1 within the radius, 0 at rmax (the margin of the centred model holds values below eps) */
-      gt[7] = (0 != grid_opencl_config.window ? 1.0 / (rmax * rmax - radius_list[i] * radius_list[i]) : 0.0);
-      for (k = 0; k < 3; ++k) { /* orthorhombic: offset of rp from its cell, distances are (u - c) h - offset (as REF) */
-        const int* const bt = box + GRID_OPENCL_NB * i;
-        gt[8 + k] = (0 != ortho ? (td[6 + k] - (double)bt[6 + k] * td[15 + k]) : 0.0);
-      }
-      /* Gaussian at most 2^(24-m) of its value at the radius: single precision errs below the truncation */
-      gt[5] = LIBXS_MAX(radius_list[i] * radius_list[i] - (24 - grid_opencl_config.fp32) * log(2.0) / zetp, 0.0);
-
-      /* pruning threshold: 2^-m of the eps that CP2K's radius implies (unit coefficients, see grid_opencl_eps) */
-      gt[11] = (0 != ortho && 0 <= grid_opencl_config.prune
-                  ? ldexp(grid_opencl_eps(la_max, lb_max, ra, td + 3, td + 6, zetp, exp(-zeta * f * rab2),
-                            radius_list[i]), -grid_opencl_config.prune)
-                  : 0.0);
-      for (k = 0; k < 9; ++k) dh_max = fmax(dh_max, fabs(dh[9 * (level_list[i] - 1) + k]));
-      if (2.0 * radius_list[i] < dh_max) gt[4] = 0.0; /* as CPU: skip a task narrower than the grid */
     }
-    for (i = 0; i < ntasks; ++i) tl->lmax = imax(tl->lmax, imax(tl->lab[2 * i], tl->lab[2 * i + 1]));
-    { /* tile lists in task order (deterministic sum): chunks of consecutive tasks count per tile, then fill at
-       * offsets ordered by tile and chunk, i.e., by task (independent of the number of threads) */
+    box[GRID_OPENCL_NB * i + 9] = border_mask_list[i];
+    gt[3] = zetp;
+    gt[4] = rmax * rmax;
+    gt[6] = rmax;
+    /* window: 1 within the radius, 0 at rmax (the margin of the centred model holds values below eps) */
+    gt[7] = (0 != grid_opencl_config.window ? 1.0 / (rmax * rmax - radius_list[i] * radius_list[i]) : 0.0);
+    for (k = 0; k < 3; ++k) { /* orthorhombic: offset of rp from its cell, distances are (u - c) h - offset (as REF) */
+      const int* const bt = box + GRID_OPENCL_NB * i;
+      gt[8 + k] = (0 != ortho ? (td[6 + k] - (double)bt[6 + k] * td[15 + k]) : 0.0);
+    }
+    /* Gaussian at most 2^(24-m) of its value at the radius: single precision errs below the truncation */
+    gt[5] = LIBXS_MAX(radius_list[i] * radius_list[i] - (24 - grid_opencl_config.fp32) * log(2.0) / zetp, 0.0);
+
+    /* pruning threshold: 2^-m of the eps that CP2K's radius implies (unit coefficients, see grid_opencl_eps) */
+    gt[11] = (0 != ortho && 0 <= grid_opencl_config.prune
+                ? ldexp(grid_opencl_eps(la_max, lb_max, ra, td + 3, td + 6, zetp, exp(-zeta * f * rab2),
+                          radius_list[i]), -grid_opencl_config.prune)
+                : 0.0);
+    for (k = 0; k < 9; ++k) dh_max = fmax(dh_max, fabs(dh[9 * (level_list[i] - 1) + k]));
+    if (2.0 * radius_list[i] < dh_max) gt[4] = 0.0; /* as CPU: skip a task narrower than the grid */
+  }
+  for (i = 0; i < ntasks; ++i) tl->lmax = imax(tl->lmax, imax(tl->lab[2 * i], tl->lab[2 * i + 1]));
+  { /* tile lists in task order (deterministic sum): chunks of consecutive tasks count per tile, then fill at
+     * offsets ordered by tile and chunk, i.e., by task (independent of the number of threads) */
 #if defined(_OPENMP)
-      const int nchunks = LIBXS_MAX(1, LIBXS_MIN(4 * omp_get_max_threads(), ntasks));
+    const int nchunks = LIBXS_MAX(1, LIBXS_MIN(4 * omp_get_max_threads(), ntasks));
 #else
-      const int nchunks = 1;
+    const int nchunks = 1;
 #endif
-      int* const cnt = (int*)grid_opencl_scratch(sizeof(int) * ((size_t)nchunks * ntiles + 1), 1 /*zero*/);
-      double* const d2c = (double*)grid_opencl_scratch(
-        sizeof(double) * 3 * (0 < maxtiles ? maxtiles : 1) * nchunks, 0);
-      int pass;
-      for (pass = 0; pass < 2; ++pass) {
-        int ch;
-        if (0 != pass) {
-          int n = 0, t;
-          for (t = 0; t < ntiles; ++t) {
-            tile_start[t] = n;
-            for (ch = 0; ch < nchunks; ++ch) {
-              const int c = cnt[(size_t)ch * ntiles + t];
-              cnt[(size_t)ch * ntiles + t] = n;
-              n += c;
-            }
+    int* const cnt = (int*)grid_opencl_scratch(sizeof(int) * ((size_t)nchunks * ntiles + 1), 1 /*zero*/);
+    double* const d2c = (double*)grid_opencl_scratch(
+      sizeof(double) * 3 * (0 < maxtiles ? maxtiles : 1) * nchunks, 0);
+    int pass;
+    for (pass = 0; pass < 2; ++pass) {
+      int ch;
+      if (0 != pass) {
+        int n = 0, t;
+        for (t = 0; t < ntiles; ++t) {
+          tile_start[t] = n;
+          for (ch = 0; ch < nchunks; ++ch) {
+            const int c = cnt[(size_t)ch * ntiles + t];
+            cnt[(size_t)ch * ntiles + t] = n;
+            n += c;
           }
-          tile_start[ntiles] = n;
-          tile_task = (int*)grid_opencl_scratch(sizeof(int) * (0 < n ? n : 1), 0);
         }
+        tile_start[ntiles] = n;
+        tile_task = (int*)grid_opencl_scratch(sizeof(int) * (0 < n ? n : 1), 0);
+      }
 #if defined(_OPENMP)
 #  pragma omp parallel for schedule(dynamic)
 #endif
-        for (ch = 0; ch < nchunks; ++ch) {
-          int* const pos = cnt + (size_t)ch * ntiles;
-          double* const dc = d2c + (size_t)3 * (0 < maxtiles ? maxtiles : 1) * ch;
-          const int i1 = (int)(((int64_t)ntasks * (ch + 1)) / nchunks);
-          int ii;
-          for (ii = (int)(((int64_t)ntasks * ch) / nchunks); ii < i1; ++ii) {
-            const grid_opencl_level_t* const lv = &tl->levels[level_list[ii] - 1];
-            const double* const dl = dh + 9 * (level_list[ii] - 1);
-            const double* const gt = geo + GRID_OPENCL_NG * ii;
-            const int* const bt = box + GRID_OPENCL_NB * ii;
-            int j;
-            if (0 < gt[4]) {
-              const int cell = (0 != tl->ortho && 0 == grid_opencl_config.centred);
-              const double lim = gt[6] + 1E-6 * fmin(fabs(dl[0]), fmin(fabs(dl[4]), fabs(dl[8]))); /* superset */
-              const double lim2 = lim * lim;
-              int t0, t1, t2;
-              for (j = 0; j < 3; ++j) {
-                grid_opencl_reach(bt[j], bt[3 + j], gt[j], cell, bt[6 + j], 0 != tl->ortho ? fabs(dl[4 * j]) : 0.0,
-                  lv->npts[j], lv->per[j], lv->sh[j], tl->tile[j], lv->ntiles[j], dc + j * maxtiles);
-              }
-              for (t2 = 0; t2 < lv->ntiles[2]; ++t2) {
-                const double z2 = dc[2 * maxtiles + t2];
-                for (t1 = 0; t1 < lv->ntiles[1] && 0 <= z2 && z2 <= lim2; ++t1) {
-                  const double y2 = dc[maxtiles + t1];
-                  for (t0 = 0; t0 < lv->ntiles[0] && 0 <= y2 && z2 + y2 <= lim2; ++t0) {
-                    const double x2 = dc[t0];
-                    if (0 <= x2 && z2 + y2 + x2 <= lim2) {
-                      const int t = lv->tile_base + (t2 * lv->ntiles[1] + t1) * lv->ntiles[0] + t0;
-                      if (0 == pass) ++pos[t];
-                      else { /* complement: all points of the tile are in the tail (single precision) */
-                        const int tail = (0 <= grid_opencl_config.fp32 && 0 != tl->ortho && gt[5] <= z2 + y2 + x2);
-                        tile_task[pos[t]++] = (0 == tail ? ii : ~ii);
-                      }
+      for (ch = 0; ch < nchunks; ++ch) {
+        int* const pos = cnt + (size_t)ch * ntiles;
+        double* const dc = d2c + (size_t)3 * (0 < maxtiles ? maxtiles : 1) * ch;
+        const int i1 = (int)(((int64_t)ntasks * (ch + 1)) / nchunks);
+        int ii;
+        for (ii = (int)(((int64_t)ntasks * ch) / nchunks); ii < i1; ++ii) {
+          const grid_opencl_level_t* const lv = &tl->levels[level_list[ii] - 1];
+          const double* const dl = dh + 9 * (level_list[ii] - 1);
+          const double* const gt = geo + GRID_OPENCL_NG * ii;
+          const int* const bt = box + GRID_OPENCL_NB * ii;
+          int j;
+          if (0 < gt[4]) {
+            const int cell = (0 != tl->ortho && 0 == grid_opencl_config.centred && 0 == bt[9]);
+            const double lim = gt[6] + 1E-6 * fmin(fabs(dl[0]), fmin(fabs(dl[4]), fabs(dl[8]))); /* superset */
+            const double lim2 = lim * lim;
+            int t0, t1, t2;
+            for (j = 0; j < 3; ++j) {
+              grid_opencl_reach(bt[j], bt[3 + j], gt[j], cell, bt[6 + j], 0 != tl->ortho ? fabs(dl[4 * j]) : 0.0,
+                grid_border_lo(bt[9], j, lv->bw[j]), grid_border_end(bt[9], j, lv->npts[j], lv->bw[j]), lv->per[j],
+                lv->sh[j], tl->tile[j], lv->ntiles[j], dc + j * maxtiles);
+            }
+            for (t2 = 0; t2 < lv->ntiles[2]; ++t2) {
+              const double z2 = dc[2 * maxtiles + t2];
+              for (t1 = 0; t1 < lv->ntiles[1] && 0 <= z2 && z2 <= lim2; ++t1) {
+                const double y2 = dc[maxtiles + t1];
+                for (t0 = 0; t0 < lv->ntiles[0] && 0 <= y2 && z2 + y2 <= lim2; ++t0) {
+                  const double x2 = dc[t0];
+                  if (0 <= x2 && z2 + y2 + x2 <= lim2) {
+                    const int t = lv->tile_base + (t2 * lv->ntiles[1] + t1) * lv->ntiles[0] + t0;
+                    if (0 == pass) ++pos[t];
+                    else { /* complement: all points of the tile are in the tail (single precision) */
+                      const int tail = (0 <= grid_opencl_config.fp32 && 0 != tl->ortho && gt[5] <= z2 + y2 + x2);
+                      tile_task[pos[t]++] = (0 == tail ? ii : ~ii);
                     }
                   }
                 }
@@ -751,216 +746,216 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
           }
         }
       }
-      libxs_free(d2c);
-      libxs_free(cnt);
     }
-    level_task = (int*)grid_opencl_host_malloc(sizeof(int) * (0 < ntasks ? ntasks : 1), 0);
-    seg_key = (int*)grid_opencl_host_malloc(sizeof(int) * 4 * (0 < ntasks ? ntasks : 1), 0);
-    seg_start = (int*)grid_opencl_host_malloc(sizeof(int) * (ntasks + 1), 0);
-    tl->level_start = (int*)calloc(nlevels + 1, sizeof(int));
-    assert(NULL != tl->level_start);
-    for (i = 0; i < ntasks; ++i) ++tl->level_start[level_list[i]];
-    for (level = 0; level < nlevels; ++level) tl->level_start[level + 1] += tl->level_start[level];
-    for (level = 0, k = 0; level < nlevels; ++level) {
-      for (i = 0; i < ntasks; ++i) {
-        if (level_list[i] - 1 == level) level_task[k++] = i;
-      }
-    }
+    libxs_free(d2c);
+    libxs_free(cnt);
+  }
+  level_task = (int*)grid_opencl_host_malloc(sizeof(int) * (0 < ntasks ? ntasks : 1), 0);
+  seg_key = (int*)grid_opencl_host_malloc(sizeof(int) * 4 * (0 < ntasks ? ntasks : 1), 0);
+  seg_start = (int*)grid_opencl_host_malloc(sizeof(int) * (ntasks + 1), 0);
+  tl->level_start = (int*)calloc(nlevels + 1, sizeof(int));
+  assert(NULL != tl->level_start);
+  for (i = 0; i < ntasks; ++i) ++tl->level_start[level_list[i]];
+  for (level = 0; level < nlevels; ++level) tl->level_start[level + 1] += tl->level_start[level];
+  for (level = 0, k = 0; level < nlevels; ++level) {
     for (i = 0; i < ntasks; ++i) {
-      seg_key[4 * i + 0] = block_num_list[i];
-      seg_key[4 * i + 1] = iset_list[i];
-      seg_key[4 * i + 2] = jset_list[i];
-      seg_key[4 * i + 3] = i;
+      if (level_list[i] - 1 == level) level_task[k++] = i;
     }
-    qsort(seg_key, ntasks, 4 * sizeof(int), grid_opencl_cmp);
-    for (i = 0; i < ntasks; ++i) {
-      if (0 == i || 0 != memcmp(seg_key + 4 * i, seg_key + 4 * (i - 1), 3 * sizeof(int))) seg_start[tl->nsegs++] = i;
-    }
-    for (i = 0; i < ntasks; ++i) seg_key[i] = seg_key[4 * i + 3]; /* tasks in segment order */
-    seg_start[tl->nsegs] = ntasks;
-    tl->seg_atoms = (int*)grid_opencl_host_malloc(sizeof(int) * 3 * (0 < tl->nsegs ? tl->nsegs : 1), 0);
-    /* forces per atom and the virial */
-    tl->fv = (double*)grid_opencl_host_malloc(sizeof(double) * (3 * (size_t)natoms + 9), 0);
+  }
+  for (i = 0; i < ntasks; ++i) {
+    seg_key[4 * i + 0] = block_num_list[i];
+    seg_key[4 * i + 1] = iset_list[i];
+    seg_key[4 * i + 2] = jset_list[i];
+    seg_key[4 * i + 3] = i;
+  }
+  qsort(seg_key, ntasks, 4 * sizeof(int), grid_opencl_cmp);
+  for (i = 0; i < ntasks; ++i) {
+    if (0 == i || 0 != memcmp(seg_key + 4 * i, seg_key + 4 * (i - 1), 3 * sizeof(int))) seg_start[tl->nsegs++] = i;
+  }
+  for (i = 0; i < ntasks; ++i) seg_key[i] = seg_key[4 * i + 3]; /* tasks in segment order */
+  seg_start[tl->nsegs] = ntasks;
+  tl->seg_atoms = (int*)grid_opencl_host_malloc(sizeof(int) * 3 * (0 < tl->nsegs ? tl->nsegs : 1), 0);
+  /* forces per atom and the virial */
+  tl->fv = (double*)grid_opencl_host_malloc(sizeof(double) * (3 * (size_t)natoms + 9), 0);
+  for (i = 0; i < tl->nsegs; ++i) {
+    const int t = seg_key[seg_start[i]];
+    tl->seg_atoms[3 * i + 0] = iatom_list[t] - 1;
+    tl->seg_atoms[3 * i + 1] = jatom_list[t] - 1;
+    tl->seg_atoms[3 * i + 2] = (iatom_list[t] == jatom_list[t] ? 1 : 0);
+  }
+  grid_opencl_check(libxstream_stream_create(&tl->stream, "GRID", LIBXSTREAM_STREAM_DEFAULT), "stream");
+  grid_opencl_check(libxstream_stream_create(&tl->copy, "GRID", LIBXSTREAM_STREAM_DEFAULT), "stream");
+  tl->event = (libxstream_event_t**)malloc(sizeof(libxstream_event_t*) * (nlevels + 1));
+  assert(NULL != tl->event);
+  for (level = 0; level <= nlevels; ++level) grid_opencl_check(libxstream_event_create(&tl->event[level]), "event");
+  tl->level_task_dev = (int*)grid_opencl_upload(tl->stream, level_task, sizeof(int) * ntasks);
+  tl->seg_start_dev = (int*)grid_opencl_upload(tl->stream, seg_start, sizeof(int) * (tl->nsegs + 1));
+  tl->seg_task_dev = (int*)grid_opencl_upload(tl->stream, seg_key, sizeof(int) * ntasks);
+  tl->fv_dev = grid_opencl_malloc(sizeof(double) * 24 * (0 < tl->nsegs ? tl->nsegs : 1));
+  { /* segments of each atom in ascending order, as the host summed them */
+    int* const atom_start = (int*)grid_opencl_host_malloc(sizeof(int) * (natoms + 1), 1 /*zero*/);
+    int *atom_seg = NULL, a;
     for (i = 0; i < tl->nsegs; ++i) {
-      const int t = seg_key[seg_start[i]];
-      tl->seg_atoms[3 * i + 0] = iatom_list[t] - 1;
-      tl->seg_atoms[3 * i + 1] = jatom_list[t] - 1;
-      tl->seg_atoms[3 * i + 2] = (iatom_list[t] == jatom_list[t] ? 1 : 0);
+      ++atom_start[tl->seg_atoms[3 * i + 0] + 1];
+      if (0 == tl->seg_atoms[3 * i + 2]) ++atom_start[tl->seg_atoms[3 * i + 1] + 1];
     }
-    grid_opencl_check(libxstream_stream_create(&tl->stream, "GRID", LIBXSTREAM_STREAM_DEFAULT), "stream");
-    grid_opencl_check(libxstream_stream_create(&tl->copy, "GRID", LIBXSTREAM_STREAM_DEFAULT), "stream");
-    tl->event = (libxstream_event_t**)malloc(sizeof(libxstream_event_t*) * (nlevels + 1));
-    assert(NULL != tl->event);
-    for (level = 0; level <= nlevels; ++level) grid_opencl_check(libxstream_event_create(&tl->event[level]), "event");
-    tl->level_task_dev = (int*)grid_opencl_upload(tl->stream, level_task, sizeof(int) * ntasks);
-    tl->seg_start_dev = (int*)grid_opencl_upload(tl->stream, seg_start, sizeof(int) * (tl->nsegs + 1));
-    tl->seg_task_dev = (int*)grid_opencl_upload(tl->stream, seg_key, sizeof(int) * ntasks);
-    tl->fv_dev = grid_opencl_malloc(sizeof(double) * 24 * (0 < tl->nsegs ? tl->nsegs : 1));
-    { /* segments of each atom in ascending order, as the host summed them */
-      int* const atom_start = (int*)grid_opencl_host_malloc(sizeof(int) * (natoms + 1), 1 /*zero*/);
-      int *atom_seg = NULL, a;
+    for (a = 0; a < natoms; ++a) atom_start[a + 1] += atom_start[a];
+    atom_seg = (int*)grid_opencl_host_malloc(sizeof(int) * atom_start[natoms], 0);
+    { int* const pos = (int*)grid_opencl_scratch(sizeof(int) * (0 < natoms ? natoms : 1), 0);
+      memcpy(pos, atom_start, sizeof(int) * natoms);
       for (i = 0; i < tl->nsegs; ++i) {
-        ++atom_start[tl->seg_atoms[3 * i + 0] + 1];
-        if (0 == tl->seg_atoms[3 * i + 2]) ++atom_start[tl->seg_atoms[3 * i + 1] + 1];
+        atom_seg[pos[tl->seg_atoms[3 * i + 0]]++] = i;
+        if (0 == tl->seg_atoms[3 * i + 2]) atom_seg[pos[tl->seg_atoms[3 * i + 1]]++] = i;
       }
-      for (a = 0; a < natoms; ++a) atom_start[a + 1] += atom_start[a];
-      atom_seg = (int*)grid_opencl_host_malloc(sizeof(int) * atom_start[natoms], 0);
-      { int* const pos = (int*)grid_opencl_scratch(sizeof(int) * (0 < natoms ? natoms : 1), 0);
-        memcpy(pos, atom_start, sizeof(int) * natoms);
-        for (i = 0; i < tl->nsegs; ++i) {
-          atom_seg[pos[tl->seg_atoms[3 * i + 0]]++] = i;
-          if (0 == tl->seg_atoms[3 * i + 2]) atom_seg[pos[tl->seg_atoms[3 * i + 1]]++] = i;
-        }
-        libxs_free(pos);
-      }
-      tl->atom_start_dev = (int*)grid_opencl_upload(tl->stream, atom_start, sizeof(int) * (natoms + 1));
-      tl->atom_seg_dev = (int*)grid_opencl_upload(tl->stream, atom_seg, sizeof(int) * atom_start[natoms]);
-      tl->seg_atoms_dev = (int*)grid_opencl_upload(tl->stream, tl->seg_atoms, sizeof(int) * 3 * tl->nsegs);
-      tl->fvat_dev = (double*)grid_opencl_malloc(sizeof(double) * (3 * (size_t)natoms + 9));
-      /* the host lists are freed right away */
-      grid_opencl_check(libxstream_stream_sync(tl->stream), "synchronization");
-      grid_opencl_host_free(atom_seg);
-      grid_opencl_host_free(atom_start);
+      libxs_free(pos);
     }
-    tl->queue_dev = grid_opencl_malloc(sizeof(int));
-    /* dh per level for the per-task kernels */
-    ldh = (double*)grid_opencl_host_malloc(sizeof(double) * 16 * (0 < nlevels ? nlevels : 1), 0);
-    hoff = (int*)grid_opencl_host_malloc(sizeof(int) * (0 < ntasks ? ntasks : 1), 0);
-    gofs = (int*)grid_opencl_host_malloc(sizeof(int) * (0 < ntasks ? ntasks : 1), 0);
-    for (level = 0; level < nlevels; ++level) memcpy(ldh + 16 * level, tl->levels[level].dh, sizeof(double) * 16);
-    tl->ldh_dev = (double*)grid_opencl_upload(tl->stream, ldh, sizeof(double) * 16 * nlevels);
-    for (i = 0; i < ntasks; ++i) { /* offsets of the primitive hab per task */
-      hoff[i] = (int)tl->nhab;
-      tl->nhab += (size_t)ncoset(tl->lab[2 * i]) * ncoset(tl->lab[2 * i + 1]);
+    tl->atom_start_dev = (int*)grid_opencl_upload(tl->stream, atom_start, sizeof(int) * (natoms + 1));
+    tl->atom_seg_dev = (int*)grid_opencl_upload(tl->stream, atom_seg, sizeof(int) * atom_start[natoms]);
+    tl->seg_atoms_dev = (int*)grid_opencl_upload(tl->stream, tl->seg_atoms, sizeof(int) * 3 * tl->nsegs);
+    tl->fvat_dev = (double*)grid_opencl_malloc(sizeof(double) * (3 * (size_t)natoms + 9));
+    /* the host lists are freed right away */
+    grid_opencl_check(libxstream_stream_sync(tl->stream), "synchronization");
+    grid_opencl_host_free(atom_seg);
+    grid_opencl_host_free(atom_start);
+  }
+  tl->queue_dev = grid_opencl_malloc(sizeof(int));
+  /* dh per level for the per-task kernels */
+  ldh = (double*)grid_opencl_host_malloc(sizeof(double) * 16 * (0 < nlevels ? nlevels : 1), 0);
+  hoff = (int*)grid_opencl_host_malloc(sizeof(int) * (0 < ntasks ? ntasks : 1), 0);
+  gofs = (int*)grid_opencl_host_malloc(sizeof(int) * (0 < ntasks ? ntasks : 1), 0);
+  for (level = 0; level < nlevels; ++level) memcpy(ldh + 16 * level, tl->levels[level].dh, sizeof(double) * 16);
+  tl->ldh_dev = (double*)grid_opencl_upload(tl->stream, ldh, sizeof(double) * 16 * nlevels);
+  for (i = 0; i < ntasks; ++i) { /* offsets of the primitive hab per task */
+    hoff[i] = (int)tl->nhab;
+    tl->nhab += (size_t)ncoset(tl->lab[2 * i]) * ncoset(tl->lab[2 * i + 1]);
+  }
+  tl->hoff_dev = (int*)grid_opencl_upload(tl->stream, hoff, sizeof(int) * ntasks);
+  { /* offsets of the Gaussian tables */
+    size_t ngauss = 0;
+    for (i = 0; i < ntasks; ++i) {
+      const int* const bt = box + GRID_OPENCL_NB * i;
+      gofs[i] = (int)ngauss;
+      if (0 != tl->ortho) ngauss += (size_t)(bt[3] - bt[0] + 1) + (bt[4] - bt[1] + 1) + (bt[5] - bt[2] + 1);
     }
-    tl->hoff_dev = (int*)grid_opencl_upload(tl->stream, hoff, sizeof(int) * ntasks);
-    { /* offsets of the Gaussian tables */
-      size_t ngauss = 0;
-      for (i = 0; i < ntasks; ++i) {
-        const int* const bt = box + GRID_OPENCL_NB * i;
-        gofs[i] = (int)ngauss;
-        if (0 != tl->ortho) ngauss += (size_t)(bt[3] - bt[0] + 1) + (bt[4] - bt[1] + 1) + (bt[5] - bt[2] + 1);
-      }
-      tl->gofs_dev = (int*)grid_opencl_upload(tl->stream, gofs, sizeof(int) * ntasks);
-      tl->gauss_dev = grid_opencl_malloc(sizeof(double) * (0 < ngauss ? ngauss : 1));
-    }
-    tl->tint_dev = (int*)grid_opencl_upload(tl->stream, tint, sizeof(int) * GRID_OPENCL_NI * ntasks);
-    tl->tdbl_dev = (double*)grid_opencl_upload(tl->stream, tdbl, sizeof(double) * GRID_OPENCL_ND * ntasks);
-    tl->geo_dev = (double*)grid_opencl_upload(tl->stream, geo, sizeof(double) * GRID_OPENCL_NG * ntasks);
-    tl->box_dev = (int*)grid_opencl_upload(tl->stream, box, sizeof(int) * GRID_OPENCL_NB * ntasks);
-    tl->sphi_dev = (double*)grid_opencl_upload(tl->stream, sphi, sizeof(double) * nsphi);
-    { /* tile lists packed: per tile the gaps of the entries (ascending), the first as is */
-      const int npairs = tile_start[ntiles];
-      unsigned int* const gaps = (unsigned int*)grid_opencl_scratch(sizeof(unsigned int) * npairs, 0);
-      size_t nwords = 0;
-      int maxbits = 1, t;
-      while (0 != ((2u * (unsigned int)ntasks + 1u) >> maxbits)) ++maxbits;
+    tl->gofs_dev = (int*)grid_opencl_upload(tl->stream, gofs, sizeof(int) * ntasks);
+    tl->gauss_dev = grid_opencl_malloc(sizeof(double) * (0 < ngauss ? ngauss : 1));
+  }
+  tl->tint_dev = (int*)grid_opencl_upload(tl->stream, tint, sizeof(int) * GRID_OPENCL_NI * ntasks);
+  tl->tdbl_dev = (double*)grid_opencl_upload(tl->stream, tdbl, sizeof(double) * GRID_OPENCL_ND * ntasks);
+  tl->geo_dev = (double*)grid_opencl_upload(tl->stream, geo, sizeof(double) * GRID_OPENCL_NG * ntasks);
+  tl->box_dev = (int*)grid_opencl_upload(tl->stream, box, sizeof(int) * GRID_OPENCL_NB * ntasks);
+  tl->sphi_dev = (double*)grid_opencl_upload(tl->stream, sphi, sizeof(double) * nsphi);
+  { /* tile lists packed: per tile the gaps of the entries (ascending), the first as is */
+    const int npairs = tile_start[ntiles];
+    unsigned int* const gaps = (unsigned int*)grid_opencl_scratch(sizeof(unsigned int) * npairs, 0);
+    size_t nwords = 0;
+    int maxbits = 1, t;
+    while (0 != ((2u * (unsigned int)ntasks + 1u) >> maxbits)) ++maxbits;
 #if defined(_OPENMP)
 #     pragma omp parallel for private(k) schedule(dynamic, 64)
 #endif
-      for (t = 0; t < ntiles; ++t) {
-        unsigned int prev = 0;
-        for (k = tile_start[t]; k < tile_start[t + 1]; ++k) {
-          const unsigned int v = grid_opencl_entry(tile_task[k]);
-          gaps[k] = v - prev;
-          prev = v;
-        }
+    for (t = 0; t < ntiles; ++t) {
+      unsigned int prev = 0;
+      for (k = tile_start[t]; k < tile_start[t + 1]; ++k) {
+        const unsigned int v = grid_opencl_entry(tile_task[k]);
+        gaps[k] = v - prev;
+        prev = v;
       }
-      if (0 < npairs) {
-        tile_packed = (uint64_t*)grid_opencl_host_malloc(
-          sizeof(uint64_t) * libxs_vpack_bound((size_t)npairs, maxbits), 0);
-        nwords = libxs_vpack(tile_packed, gaps, LIBXS_DATATYPE_U32, (size_t)npairs, maxbits, 1 /*level*/);
-        assert(0 < nwords && 8 == ((const unsigned char*)tile_packed)[0]);
-      }
-      tl->tile_nhead = (1 + (npairs + 7) / 8 + 7) / 8; /* header words: a byte of the group size, a width per group */
-      tl->tile_pack_dev = (uint64_t*)grid_opencl_upload(tl->stream, tile_packed, sizeof(uint64_t) * nwords);
-      if (2 <= libxstream_opencl_config.verbosity || 0 > libxstream_opencl_config.verbosity) {
-        fprintf(stderr, "INFO GRID/OpenCL: tile lists of %i entries packed into %.1f MB (%.1f MB as 32-bit)\n", npairs,
-          8.0 * nwords / 1E6, 4.0 * npairs / 1E6);
-      }
-      libxs_free(gaps);
     }
-    { /* units: chunks of the tile lists such that each level fills the device (coarse levels have few tiles) */
-      const int target = 4 * grid_opencl_config.slots * grid_opencl_config.nunits;
-      int *unit_tile = NULL, *unit_start = NULL, *unit_slot = NULL, *red_tile = NULL, *red_slot = NULL, *red_n = NULL;
-      int *unit_prev = NULL, nunit = 0, nred = 0, nslot = 0, pass, t;
-      uint64_t* unit_pos = NULL;
-      for (pass = 0; pass < 2; ++pass) {
-        size_t group = 0; /* groups passed (positions: units start in ascending order) */
-        uint64_t bitpos = 0;
-        nunit = nred = nslot = 0;
-        for (level = 0; level < nlevels; ++level) {
-          grid_opencl_level_t* const lv = &tl->levels[level];
-          const int nt = lv->ntiles[0] * lv->ntiles[1] * lv->ntiles[2];
-          const int npairs = tile_start[lv->tile_base + nt] - tile_start[lv->tile_base];
-          const int chunk = imax(32, (npairs + target - 1) / target);
-          if (0 != pass) {
-            lv->unit_base = nunit;
-            lv->red_base = nred;
+    if (0 < npairs) {
+      tile_packed = (uint64_t*)grid_opencl_host_malloc(
+        sizeof(uint64_t) * libxs_vpack_bound((size_t)npairs, maxbits), 0);
+      nwords = libxs_vpack(tile_packed, gaps, LIBXS_DATATYPE_U32, (size_t)npairs, maxbits, 1 /*level*/);
+      assert(0 < nwords && 8 == ((const unsigned char*)tile_packed)[0]);
+    }
+    tl->tile_nhead = (1 + (npairs + 7) / 8 + 7) / 8; /* header words: a byte of the group size, a width per group */
+    tl->tile_pack_dev = (uint64_t*)grid_opencl_upload(tl->stream, tile_packed, sizeof(uint64_t) * nwords);
+    if (2 <= libxstream_opencl_config.verbosity || 0 > libxstream_opencl_config.verbosity) {
+      fprintf(stderr, "INFO GRID/OpenCL: tile lists of %i entries packed into %.1f MB (%.1f MB as 32-bit)\n", npairs,
+        8.0 * nwords / 1E6, 4.0 * npairs / 1E6);
+    }
+    libxs_free(gaps);
+  }
+  { /* units: chunks of the tile lists such that each level fills the device (coarse levels have few tiles) */
+    const int target = 4 * grid_opencl_config.slots * grid_opencl_config.nunits;
+    int *unit_tile = NULL, *unit_start = NULL, *unit_slot = NULL, *red_tile = NULL, *red_slot = NULL, *red_n = NULL;
+    int *unit_prev = NULL, nunit = 0, nred = 0, nslot = 0, pass, t;
+    uint64_t* unit_pos = NULL;
+    for (pass = 0; pass < 2; ++pass) {
+      size_t group = 0; /* groups passed (positions: units start in ascending order) */
+      uint64_t bitpos = 0;
+      nunit = nred = nslot = 0;
+      for (level = 0; level < nlevels; ++level) {
+        grid_opencl_level_t* const lv = &tl->levels[level];
+        const int nt = lv->ntiles[0] * lv->ntiles[1] * lv->ntiles[2];
+        const int npairs = tile_start[lv->tile_base + nt] - tile_start[lv->tile_base];
+        const int chunk = imax(32, (npairs + target - 1) / target);
+        if (0 != pass) {
+          lv->unit_base = nunit;
+          lv->red_base = nred;
+        }
+        for (t = 0; t < nt; ++t) {
+          const int b = tile_start[lv->tile_base + t], n = tile_start[lv->tile_base + t + 1] - b;
+          const int nch = imax(1, (n + chunk - 1) / chunk);
+          int c;
+          if (1 < nch && 0 != pass) {
+            red_tile[nred] = t;
+            red_slot[nred] = nslot;
+            red_n[nred] = nch;
           }
-          for (t = 0; t < nt; ++t) {
-            const int b = tile_start[lv->tile_base + t], n = tile_start[lv->tile_base + t + 1] - b;
-            const int nch = imax(1, (n + chunk - 1) / chunk);
-            int c;
-            if (1 < nch && 0 != pass) {
-              red_tile[nred] = t;
-              red_slot[nred] = nslot;
-              red_n[nred] = nch;
-            }
-            for (c = 0; c < nch; ++c, ++nunit) {
-              if (0 != pass) {
-                const int s = b + (int)(((int64_t)n * c) / nch);
-                for (; group < (size_t)s / 8; ++group) bitpos += ((const unsigned char*)tile_packed)[1 + group];
-                unit_tile[nunit] = t;
-                unit_start[nunit] = s;
-                unit_slot[nunit] = (1 < nch ? (nslot + c) : -1);
-                unit_pos[nunit] = bitpos;
-                unit_prev[nunit] = (b < s ? (int)grid_opencl_entry(tile_task[s - 1]) : 0);
-              }
-            }
-            if (1 < nch) {
-              ++nred;
-              nslot += nch;
+          for (c = 0; c < nch; ++c, ++nunit) {
+            if (0 != pass) {
+              const int s = b + (int)(((int64_t)n * c) / nch);
+              for (; group < (size_t)s / 8; ++group) bitpos += ((const unsigned char*)tile_packed)[1 + group];
+              unit_tile[nunit] = t;
+              unit_start[nunit] = s;
+              unit_slot[nunit] = (1 < nch ? (nslot + c) : -1);
+              unit_pos[nunit] = bitpos;
+              unit_prev[nunit] = (b < s ? (int)grid_opencl_entry(tile_task[s - 1]) : 0);
             }
           }
-          if (0 != pass) {
-            lv->nunits = nunit - lv->unit_base;
-            lv->nred = nred - lv->red_base;
+          if (1 < nch) {
+            ++nred;
+            nslot += nch;
           }
         }
-        if (0 == pass) {
-          unit_tile = (int*)grid_opencl_host_malloc(sizeof(int) * (nunit + 1), 0);
-          unit_start = (int*)grid_opencl_host_malloc(sizeof(int) * (nunit + 1), 0);
-          unit_slot = (int*)grid_opencl_host_malloc(sizeof(int) * (nunit + 1), 0);
-          unit_pos = (uint64_t*)grid_opencl_host_malloc(sizeof(uint64_t) * (nunit + 1), 0);
-          unit_prev = (int*)grid_opencl_host_malloc(sizeof(int) * (nunit + 1), 0);
-          red_tile = (int*)grid_opencl_host_malloc(sizeof(int) * (nred + 1), 0);
-          red_slot = (int*)grid_opencl_host_malloc(sizeof(int) * (nred + 1), 0);
-          red_n = (int*)grid_opencl_host_malloc(sizeof(int) * (nred + 1), 0);
+        if (0 != pass) {
+          lv->nunits = nunit - lv->unit_base;
+          lv->nred = nred - lv->red_base;
         }
       }
-      unit_start[nunit] = tile_start[ntiles];
-      tl->unit_tile_dev = (int*)grid_opencl_upload(tl->stream, unit_tile, sizeof(int) * nunit);
-      tl->unit_start_dev = (int*)grid_opencl_upload(tl->stream, unit_start, sizeof(int) * (nunit + 1));
-      tl->unit_slot_dev = (int*)grid_opencl_upload(tl->stream, unit_slot, sizeof(int) * nunit);
-      tl->unit_pos_dev = (uint64_t*)grid_opencl_upload(tl->stream, unit_pos, sizeof(uint64_t) * nunit);
-      tl->unit_prev_dev = (int*)grid_opencl_upload(tl->stream, unit_prev, sizeof(int) * nunit);
-      tl->red_tile_dev = (int*)grid_opencl_upload(tl->stream, red_tile, sizeof(int) * nred);
-      tl->red_slot_dev = (int*)grid_opencl_upload(tl->stream, red_slot, sizeof(int) * nred);
-      tl->red_n_dev = (int*)grid_opencl_upload(tl->stream, red_n, sizeof(int) * nred);
-      tl->partial_dev = (double*)grid_opencl_malloc(
-        sizeof(double) * tl->tile[0] * tl->tile[1] * tl->tile[2] * (0 < nslot ? (size_t)nslot : 1));
-      /* all uploads are done before the host arrays are freed */
-      grid_opencl_check(libxstream_stream_sync(tl->stream), "synchronization");
-      grid_opencl_host_free(unit_tile);
-      grid_opencl_host_free(unit_start);
-      grid_opencl_host_free(unit_slot);
-      grid_opencl_host_free(unit_pos);
-      grid_opencl_host_free(unit_prev);
-      grid_opencl_host_free(red_tile);
-      grid_opencl_host_free(red_slot);
-      grid_opencl_host_free(red_n);
+      if (0 == pass) {
+        unit_tile = (int*)grid_opencl_host_malloc(sizeof(int) * (nunit + 1), 0);
+        unit_start = (int*)grid_opencl_host_malloc(sizeof(int) * (nunit + 1), 0);
+        unit_slot = (int*)grid_opencl_host_malloc(sizeof(int) * (nunit + 1), 0);
+        unit_pos = (uint64_t*)grid_opencl_host_malloc(sizeof(uint64_t) * (nunit + 1), 0);
+        unit_prev = (int*)grid_opencl_host_malloc(sizeof(int) * (nunit + 1), 0);
+        red_tile = (int*)grid_opencl_host_malloc(sizeof(int) * (nred + 1), 0);
+        red_slot = (int*)grid_opencl_host_malloc(sizeof(int) * (nred + 1), 0);
+        red_n = (int*)grid_opencl_host_malloc(sizeof(int) * (nred + 1), 0);
+      }
     }
+    unit_start[nunit] = tile_start[ntiles];
+    tl->unit_tile_dev = (int*)grid_opencl_upload(tl->stream, unit_tile, sizeof(int) * nunit);
+    tl->unit_start_dev = (int*)grid_opencl_upload(tl->stream, unit_start, sizeof(int) * (nunit + 1));
+    tl->unit_slot_dev = (int*)grid_opencl_upload(tl->stream, unit_slot, sizeof(int) * nunit);
+    tl->unit_pos_dev = (uint64_t*)grid_opencl_upload(tl->stream, unit_pos, sizeof(uint64_t) * nunit);
+    tl->unit_prev_dev = (int*)grid_opencl_upload(tl->stream, unit_prev, sizeof(int) * nunit);
+    tl->red_tile_dev = (int*)grid_opencl_upload(tl->stream, red_tile, sizeof(int) * nred);
+    tl->red_slot_dev = (int*)grid_opencl_upload(tl->stream, red_slot, sizeof(int) * nred);
+    tl->red_n_dev = (int*)grid_opencl_upload(tl->stream, red_n, sizeof(int) * nred);
+    tl->partial_dev = (double*)grid_opencl_malloc(
+      sizeof(double) * tl->tile[0] * tl->tile[1] * tl->tile[2] * (0 < nslot ? (size_t)nslot : 1));
+    /* all uploads are done before the host arrays are freed */
+    grid_opencl_check(libxstream_stream_sync(tl->stream), "synchronization");
+    grid_opencl_host_free(unit_tile);
+    grid_opencl_host_free(unit_start);
+    grid_opencl_host_free(unit_slot);
+    grid_opencl_host_free(unit_pos);
+    grid_opencl_host_free(unit_prev);
+    grid_opencl_host_free(red_tile);
+    grid_opencl_host_free(red_slot);
+    grid_opencl_host_free(red_n);
   }
   grid_opencl_host_free(tint);
   grid_opencl_host_free(box);
@@ -986,7 +981,6 @@ void grid_gpu_free_task_list(grid_gpu_task_list* ptr)
 {
   grid_opencl_task_list_t* const tl = (grid_opencl_task_list_t*)ptr;
   if (NULL != tl) {
-    grid_cpu_free_task_list(tl->cpu);
     if (NULL != tl->stream) {
       int level;
       grid_opencl_check(libxstream_stream_sync(tl->stream), "synchronization");
@@ -1047,8 +1041,7 @@ void grid_gpu_collocate_task_list(const grid_gpu_task_list* ptr, const enum grid
   const offload_buffer* pab_blocks, offload_buffer** grids)
 {
   grid_opencl_task_list_t* const tl = (grid_opencl_task_list_t*)ptr;
-  const grid_opencl_kernels_t* const kernels = (0 == tl->delegate ? grid_opencl_kernels(func, tl->ortho, tl->lmax, tl->tile)
-                                                                   : NULL);
+  const grid_opencl_kernels_t* const kernels = grid_opencl_kernels(func, tl->ortho, tl->border, tl->lmax, tl->tile);
   assert(NULL != tl && tl->nlevels == nlevels);
   if (NULL != kernels && NULL != pab_blocks->device_buffer) {
     const prepare_ldiffs ld = prepare_get_ldiffs(func);
@@ -1119,6 +1112,7 @@ void grid_gpu_collocate_task_list(const grid_gpu_task_list* ptr, const enum grid
       result |= clSetKernelArg(kernels->second, 21, sizeof(cl_int), &tl->tile_nhead);
       result |= clSetKernelArg(kernels->second, 22, sizeof(cl_int4), lv->per);
       result |= clSetKernelArg(kernels->second, 23, sizeof(cl_int4), lv->sh);
+      result |= clSetKernelArg(kernels->second, 24, sizeof(cl_int4), lv->bw);
       if (0 < global[0]) {
         result |= libxstream_opencl_launch_work(stream, kernels->second, 3, NULL, global, local, 0, NULL, NULL, 0, 0);
       }
@@ -1150,9 +1144,6 @@ void grid_gpu_collocate_task_list(const grid_gpu_task_list* ptr, const enum grid
       abort();
     }
   }
-  else if (NULL != tl->cpu) {
-    grid_cpu_collocate_task_list(tl->cpu, func, nlevels, pab_blocks, grids);
-  }
   else {
     fprintf(stderr, "ERROR GRID/OpenCL: no kernels or device buffers for collocation\n");
     abort();
@@ -1166,8 +1157,8 @@ void grid_gpu_integrate_task_list(const grid_gpu_task_list* ptr, const bool comp
 {
   grid_opencl_task_list_t* const tl = (grid_opencl_task_list_t*)ptr;
   const int flags = (NULL != forces ? 1 : 0) | (NULL != virial ? 2 : 0) | (compute_tau ? 4 : 0);
-  const grid_opencl_kernels_t* const kernels = (0 == tl->delegate ? grid_opencl_kernels(-1 - flags, tl->ortho, tl->lmax, tl->tile)
-                                                                   : NULL);
+  const grid_opencl_kernels_t* const kernels = grid_opencl_kernels(
+    -1 - flags, tl->ortho, tl->border, tl->lmax, tl->tile);
   assert(NULL != tl && tl->nlevels == nlevels && NULL != hab_blocks);
   if (NULL != kernels && NULL != hab_blocks->device_buffer && (NULL == pab_blocks || NULL != pab_blocks->device_buffer)) {
     const process_ldiffs ld = process_get_ldiffs(NULL != forces, NULL != virial, compute_tau);
@@ -1228,6 +1219,7 @@ void grid_gpu_integrate_task_list(const grid_gpu_task_list* ptr, const bool comp
       result |= grid_opencl_arg(kernels->first, 16, tl->gofs_dev, NULL);
       result |= clSetKernelArg(kernels->first, 17, sizeof(cl_int4), lv->per);
       result |= clSetKernelArg(kernels->first, 18, sizeof(cl_int4), lv->sh);
+      result |= clSetKernelArg(kernels->first, 19, sizeof(cl_int4), lv->bw);
       global = (size_t)nengines * local; /* persistent engines: the queue distributes the tasks */
       if (grids[level]->host_buffer != grids[level]->device_buffer) {
         result |= libxstream_stream_wait_event(tl->stream, tl->event[level]);
@@ -1300,10 +1292,6 @@ void grid_gpu_integrate_task_list(const grid_gpu_task_list* ptr, const bool comp
     }
     if (NULL != forces) memcpy(forces, tl->fv, sizeof(double) * 3 * tl->natoms); /* summed in segment order */
     if (NULL != virial) memcpy(virial, tl->fv + 3 * tl->natoms, sizeof(double) * 9);
-  }
-  else if (NULL != tl->cpu) {
-    grid_cpu_integrate_task_list(tl->cpu, compute_tau, tl->natoms, nlevels, pab_blocks, grids, hab_blocks,
-      (double(*)[3])forces, (double(*)[3])virial);
   }
   else {
     fprintf(stderr, "ERROR GRID/OpenCL: no kernels or device buffers for integration\n");

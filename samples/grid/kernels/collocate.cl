@@ -16,6 +16,13 @@
 #include "grid_cab_cxyz.h"
 #include "grid_blocks.h"
 
+/* Whether the local point X is one of the task's: [XL, XE), the lower end only with border masks (BORDER) */
+#if BORDER
+#  define GRID_LOCAL(X, XL, XE) ((XL) <= (X) && (X) < (XE))
+#else
+#  define GRID_LOCAL(X, XL, XE) ((void)(XL), (X) < (XE))
+#endif
+
 
 static inline void cab_add(cab_store* cab, const orbital a, const orbital b, const double value)
 {
@@ -163,11 +170,12 @@ static inline double grid_point(CONSTANT const double* restrict c, const int lp,
 
 /* A row: C_xyz contracted into C_x (y and z), then the points by Horner in x times the Gaussian along x
  * (table). Inlined with a constant lp (switch), the loops unroll: the runtime loops cost more than the math.
- * The row starts at the local point x0 (local extent n0), whose index in the periodic grid is xg (period p0). */
+ * The row starts at the local point x0, whose index in the periodic grid is xg (period p0); the task's local
+ * points are [xl, xe) (local extent, less a border). */
 static inline void grid_row64(const int lp, CONSTANT const double* restrict c, const double eyz, const int2 rg,
   const double dy, const double dz, const double h0, CONSTANT const double* restrict gx, const int c0,
-  const double o0, const int x0, const int n0, const int xg, const int p0, CONSTANT const int* restrict bt,
-  const double rmax2, const double winv, double* acc)
+  const double o0, const int x0, const int xl, const int xe, const int xg, const int p0,
+  CONSTANT const int* restrict bt, const double rmax2, const double winv, double* acc)
 {
   double cx[LP1], dx;
   int lx, ly, j, u0, k = 0;
@@ -187,7 +195,7 @@ static inline void grid_row64(const int lp, CONSTANT const double* restrict c, c
   UNROLL_AUTO for (j = 0; j < TX; ++j) {
     if (0 != j && ++u0 == bt[0] + p0) u0 = bt[0];
     dx = grid_dist(u0, c0, h0, o0); /* not incremental: summed steps err, and cancellation amplifies it */
-    if (x0 + j < n0 && rg.x <= u0 && u0 <= rg.y) {
+    if (GRID_LOCAL(x0 + j, xl, xe) && rg.x <= u0 && u0 <= rg.y) {
       double p = cx[lp];
       UNROLL_AUTO for (lx = lp - 1; 0 <= lx; --lx) p = p * dx + cx[lx];
 #if WINDOW
@@ -204,8 +212,8 @@ static inline void grid_row64(const int lp, CONSTANT const double* restrict c, c
 /* As grid_row64 in single precision (tail): the error of single precision is below the truncation */
 static inline void grid_row32(const int lp, CONSTANT const double* restrict c, const double eyz, const int2 rg,
   const double dy, const double dz, const double h0, CONSTANT const double* restrict gx, const int c0,
-  const double o0, const int x0, const int n0, const int xg, const int p0, CONSTANT const int* restrict bt,
-  const double rmax2, const double winv, double* acc)
+  const double o0, const int x0, const int xl, const int xe, const int xg, const int p0,
+  CONSTANT const int* restrict bt, const double rmax2, const double winv, double* acc)
 {
   const float dyf = (float)dy, dzf = (float)dz;
   float cx[LP1];
@@ -227,7 +235,7 @@ static inline void grid_row32(const int lp, CONSTANT const double* restrict c, c
   UNROLL_AUTO for (j = 0; j < TX; ++j) {
     if (0 != j && ++u0 == bt[0] + p0) u0 = bt[0];
     dx = grid_dist(u0, c0, h0, o0); /* as grid_row64 */
-    if (x0 + j < n0 && rg.x <= u0 && u0 <= rg.y) {
+    if (GRID_LOCAL(x0 + j, xl, xe) && rg.x <= u0 && u0 <= rg.y) {
       const float dxf = (float)dx;
       float p = cx[lp];
       UNROLL_AUTO for (lx = lp - 1; 0 <= lx; --lx) p = p * dxf + cx[lx];
@@ -243,8 +251,8 @@ static inline void grid_row32(const int lp, CONSTANT const double* restrict c, c
 /* A row of a general cell: coefficients in lattice coordinates (f = u - s), contracted with f1, f2, then Horner in
  * f0 times the Gaussian along the row by recurrence (|d|^2 is quadratic in u0), restarted where the row wraps. */
 static inline void grid_row_gen(const int lp, CONSTANT const double* restrict c, const int2 rg, const double f1,
-  const double f2, const double s0, const double zetp, const double16 dh, const int x0, const int n0, const int xg,
-  const int p0, const double rmax2, const double winv, double* acc)
+  const double f2, const double s0, const double zetp, const double16 dh, const int x0, const int xl, const int xe,
+  const int xg, const int p0, const double rmax2, const double winv, double* acc)
 {
   const double a00 = dh.s0 * dh.s0 + dh.s1 * dh.s1 + dh.s2 * dh.s2, q = exp(-2.0 * zetp * a00);
   const double wx = f1 * dh.s3 + f2 * dh.s6, wy = f1 * dh.s4 + f2 * dh.s7, wz = f1 * dh.s5 + f2 * dh.s8;
@@ -272,7 +280,7 @@ static inline void grid_row_gen(const int lp, CONSTANT const double* restrict c,
         u0 = rg.x;
         have = 0;
       }
-      if (x0 + j < n0 && u0 <= rg.y) {
+      if (GRID_LOCAL(x0 + j, xl, xe) && u0 <= rg.y) {
         const double f0 = u0 - s0;
         double p = cx[lp];
         if (0 == have) {
@@ -305,7 +313,7 @@ static inline void grid_row_gen(const int lp, CONSTANT const double* restrict c,
   }
   else { /* several images per point: the Gaussian per image */
     UNROLL_AUTO for (j = 0; j < TX; ++j) {
-      if (x0 + j < n0) {
+      if (GRID_LOCAL(x0 + j, xl, xe)) {
         for (u0 = grid_image(xg + j, rg.x, p0); u0 <= rg.y; u0 += p0) {
           const double f0 = u0 - s0, dx = f0 * dh.s0 + wx, dy = f0 * dh.s1 + wy, dz = f0 * dh.s2 + wz;
           const double d2 = dx * dx + dy * dy + dz * dz;
@@ -325,22 +333,22 @@ static inline void grid_row_gen(const int lp, CONSTANT const double* restrict c,
 #if 0 == GRID_ORTHO
 #  define GRID_CASE(N) \
     case N: \
-      grid_row_gen(N, c, rg, u1 - s1, u2 - s2, s0, zetp, dh, x0, n0, x0 + sh.x, per.x, rmax2, winv, acc); \
+      grid_row_gen(N, c, rg, u1 - s1, u2 - s2, s0, zetp, dh, x0, xl, xe, x0 + sh.x, per.x, rmax2, winv, acc); \
       break;
 #elif FP32
 #  define GRID_CASE(N) \
     case N: \
       if (0 == tail) { \
-        grid_row64(N, c, eyz, rg, dy, dz, h0, gx, bt[6], gt[8], x0, n0, x0 + sh.x, per.x, bt, rmax2, winv, acc); \
+        grid_row64(N, c, eyz, rg, dy, dz, h0, gx, bt[6], gt[8], x0, xl, xe, x0 + sh.x, per.x, bt, rmax2, winv, acc); \
       } \
       else { \
-        grid_row32(N, c, eyz, rg, dy, dz, h0, gx, bt[6], gt[8], x0, n0, x0 + sh.x, per.x, bt, rmax2, winv, acc); \
+        grid_row32(N, c, eyz, rg, dy, dz, h0, gx, bt[6], gt[8], x0, xl, xe, x0 + sh.x, per.x, bt, rmax2, winv, acc); \
       } \
       break;
 #else
 #  define GRID_CASE(N) \
     case N: \
-      grid_row64(N, c, eyz, rg, dy, dz, h0, gx, bt[6], gt[8], x0, n0, x0 + sh.x, per.x, bt, rmax2, winv, acc); \
+      grid_row64(N, c, eyz, rg, dy, dz, h0, gx, bt[6], gt[8], x0, xl, xe, x0 + sh.x, per.x, bt, rmax2, winv, acc); \
       break;
 #endif
 
@@ -407,6 +415,7 @@ static inline void grid_tile_origin(const int tile, const int n0, const int n1, 
  * partial tiles which grid_collocate_reduce sums in chunk order (deterministic). Tiles cover the local grid
  * (n0, n1, n2), whose point 0 has the index sh in the periodic grid (period per, npts_global): a work-item
  * visits only images of its own points, hence a task contributes only where the local grid holds its points.
+ * A task with a border mask leaves out the border (bw) of each flagged side (BORDER: the list has such tasks).
  */
 kernel REQD_WG(1, TY, TZ) REQD_SG void grid_collocate_tile(
   const int n0, const int n1, const int n2, const double16 dh, const double16 dhi, const int unit_base,
@@ -416,7 +425,7 @@ kernel REQD_WG(1, TY, TZ) REQD_SG void grid_collocate_tile(
   CONSTANT const int* restrict cinfo, CONSTANT const double* restrict coef,
   global double* restrict grid, const int grid_offset, CONSTANT const double* restrict gauss,
   CONSTANT const int* restrict gofs, global double* restrict partial, global const ulong* restrict unit_pos,
-  global const int* restrict unit_prev, const int nhead, const int4 per, const int4 sh)
+  global const int* restrict unit_prev, const int nhead, const int4 per, const int4 sh, const int4 bw)
 {
   const int unit = unit_base + (int)get_group_id(0), ly = (int)get_local_id(1), lz = (int)get_local_id(2);
   const int slot = unit_slot[unit];
@@ -454,6 +463,13 @@ kernel REQD_WG(1, TY, TZ) REQD_SG void grid_collocate_tile(
 #endif
       const double s0 = gt[0], s1 = gt[1], s2 = gt[2], zetp = gt[3], rmax = gt[6];
       const double rmax2 = rmax * rmax, winv = gt[7];
+#if BORDER /* the task's local points: a border mask excludes the border (width bw) of a flagged side */
+      const int mask = bt[9], xl = grid_border_lo(mask, 0, bw.x), xe = grid_border_end(mask, 0, n0, bw.x);
+      const int inrow = (grid_border_lo(mask, 1, bw.y) <= g1 && g1 < grid_border_end(mask, 1, n1, bw.y) &&
+                         grid_border_lo(mask, 2, bw.z) <= g2 && g2 < grid_border_end(mask, 2, n2, bw.z));
+#else
+      const int xl = 0, xe = n0, inrow = 1;
+#endif
       int u0, u1, u2;
 #if GRID_ORTHO && PRUNE
       if (0 <= lp && 0.0 < gt[11]) { /* the tile's nearest point to rp over the task's images */
@@ -467,7 +483,7 @@ kernel REQD_WG(1, TY, TZ) REQD_SG void grid_collocate_tile(
         }
       }
 #endif
-      if (0 <= lp && (0 == GRID_ORTHO || bt[3] - bt[0] < per.x)) { /* rows (orthorhombic: along x at most one image) */
+      if (0 <= lp && 0 != inrow && (0 == GRID_ORTHO || bt[3] - bt[0] < per.x)) { /* rows (ortho: one image along x) */
 #if GRID_ORTHO
         CONSTANT const double* const gx = gauss + gofs[t]; /* table of the Gaussian */
         CONSTANT const double* const gy = gx + (bt[3] - bt[0] + 1);
@@ -476,7 +492,7 @@ kernel REQD_WG(1, TY, TZ) REQD_SG void grid_collocate_tile(
 #endif
         for (u2 = grid_image(g2 + sh.z, bt[2], per.z); u2 <= bt[5]; u2 += per.z) {
           for (u1 = grid_image(g1 + sh.y, bt[1], per.y); u1 <= bt[4]; u1 += per.y) {
-            const int2 rg = grid_row_range(u1, u2, s0, s1, s2, rmax, bt[6], bt[7], bt[8], dh, dhi);
+            const int2 rg = grid_row_range(u1, u2, s0, s1, s2, rmax, bt[6], bt[7], bt[8], bt[9], dh, dhi);
             if (rg.x <= rg.y) { /* lp is uniform per task: a case per lp unrolls the row */
 #if GRID_ORTHO
               const double dz = grid_dist(u2, bt[8], dh.s8, gt[10]), dy = grid_dist(u1, bt[7], dh.s4, gt[9]);
@@ -489,15 +505,15 @@ kernel REQD_WG(1, TY, TZ) REQD_SG void grid_collocate_tile(
           }
         }
       }
-      else if (0 <= lp) {
+      else if (0 <= lp && 0 != inrow) {
         UNROLL_AUTO for (j = 0; j < TX; ++j) {
           const int g0 = x0 + j;
-          if (g0 < n0) {
+          if (GRID_LOCAL(g0, xl, xe)) {
             for (u2 = grid_image(g2 + sh.z, bt[2], per.z); u2 <= bt[5]; u2 += per.z) {
               const double dz = grid_dist(u2, bt[8], dh.s8, gt[10]); /* orthorhombic */
               for (u1 = grid_image(g1 + sh.y, bt[1], per.y); u1 <= bt[4]; u1 += per.y) {
                 const double dy = grid_dist(u1, bt[7], dh.s4, gt[9]);
-                const int2 rg = grid_row_range(u1, u2, s0, s1, s2, rmax, bt[6], bt[7], bt[8], dh, dhi);
+                const int2 rg = grid_row_range(u1, u2, s0, s1, s2, rmax, bt[6], bt[7], bt[8], bt[9], dh, dhi);
                 for (u0 = grid_image(g0 + sh.x, bt[0], per.x); u0 <= bt[3]; u0 += per.x) {
                   const double dx = grid_dist(u0, bt[6], dh.s0, gt[8]);
                   const double r2 = dx * dx + dy * dy + dz * dz;

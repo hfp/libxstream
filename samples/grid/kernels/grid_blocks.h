@@ -76,17 +76,13 @@ static inline void grid_store_hab(global double* restrict blocks, global const d
   }
 }
 
-/**
- * Range [lo, hi] along x of the row (u1, u2) of a task (empty if lo > hi), i.e., which points the task covers.
- * Orthorhombic cells (default): points within rmax of the cell holding rp, REF's nested bounds verbatim (cell c).
- * General cells or CENTRED: points within rmax of rp, REF's quadratic of the general case verbatim
- * (squared cutoff as grid_sphere_r2max, i.e., points on the sphere are inside).
- */
-static inline int2 grid_row_range(const int u1, const int u2, const double s0, const double s1, const double s2,
-  const double rmax, const int cx, const int cy, const int cz, const double16 dh, const double16 dhi)
+#if 0 == GRID_ORTHO || 0 != CENTRED || 0 != BORDER
+/* Points of the row (u1, u2) within rmax of rp: REF's quadratic of the general case verbatim (squared cutoff as
+ * grid_sphere_r2max, i.e., points on the sphere are inside) */
+static inline int2 grid_row_quad(const int u1, const int u2, const double s0, const double s1, const double s2,
+  const double rmax, const double16 dh)
 {
   int2 r = (int2)(1, 0);
-#if 0 == GRID_ORTHO || 0 != CENTRED
   const double v0 = (0 - s0) * dh.s0 + (u1 - s1) * dh.s3 + (u2 - s2) * dh.s6;
   const double v1 = (0 - s0) * dh.s1 + (u1 - s1) * dh.s4 + (u2 - s2) * dh.s7;
   const double v2 = (0 - s0) * dh.s2 + (u1 - s1) * dh.s5 + (u2 - s2) * dh.s8;
@@ -106,7 +102,17 @@ static inline int2 grid_row_range(const int u1, const int u2, const double s0, c
     r.x = (int)ceil((-b - sqrt_d) * inv_2a);
     r.y = (int)floor((-b + sqrt_d) * inv_2a);
   }
-#else
+  return r;
+}
+#endif
+
+
+#if 0 != GRID_ORTHO && 0 == CENTRED
+/* Points of the row (u1, u2) within rmax of the cell (cx, cy, cz) holding rp: REF's nested bounds verbatim */
+static inline int2 grid_row_cell(const int u1, const int u2, const double rmax, const int cx, const int cy,
+  const int cz, const double16 dh, const double16 dhi)
+{
+  int2 r = (int2)(1, 0);
   const int k = u2 - cz, j = u1 - cy;
   const int kd = (0 >= k ? k : (1 - k)); /* pairs of opposing points share the distance to the cell */
   const double kr = kd * dh.s8, kremain = rmax * rmax - kr * kr;
@@ -118,8 +124,30 @@ static inline int2 grid_row_range(const int u1, const int u2, const double s0, c
     r.x = cx + istart;
     r.y = cx + 1 - istart;
   }
-#endif
   return r;
+}
+#endif
+
+
+/**
+ * Range [lo, hi] along x of the row (u1, u2) of a task (empty if lo > hi), i.e., which points the task covers.
+ * Orthorhombic cells (default): points within rmax of the cell holding rp (grid_row_cell), but a task with a
+ * border mask takes the general case as in REF (BORDER: the task list has such tasks). General cells or CENTRED:
+ * points within rmax of rp (grid_row_quad).
+ */
+static inline int2 grid_row_range(const int u1, const int u2, const double s0, const double s1, const double s2,
+  const double rmax, const int cx, const int cy, const int cz, const int mask, const double16 dh,
+  const double16 dhi)
+{
+#if 0 == GRID_ORTHO || 0 != CENTRED
+  (void)cx; (void)cy; (void)cz; (void)mask; (void)dhi;
+  return grid_row_quad(u1, u2, s0, s1, s2, rmax, dh);
+#elif 0 != BORDER
+  return (0 == mask ? grid_row_cell(u1, u2, rmax, cx, cy, cz, dh, dhi) : grid_row_quad(u1, u2, s0, s1, s2, rmax, dh));
+#else
+  (void)s0; (void)s1; (void)s2; (void)mask;
+  return grid_row_cell(u1, u2, rmax, cx, cy, cz, dh, dhi);
+#endif
 }
 
 
