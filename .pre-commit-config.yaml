@@ -101,11 +101,12 @@ repos:
     language: pygrep
     files: '\.(c|h|cl)$'
   # A macro whose body begins with a comma needs the space that separates the
-  # body from the name, so that one shape is exempt. A comma inside the
-  # parameter list is not: there the name is followed by "(".
+  # body from the name or its parameter list, so that one shape is exempt. A
+  # space before a comma inside the parameter list is not: the list is only
+  # recognized without one.
   - id: no-french-spacing
     name: no space before a comma or semicolon
-    entry: '^(?![ \t]*#[ \t]*define[ \t]+[A-Za-z_]\w*[ \t]+[,;]).*[\w)\]][ \t]+[,;]'
+    entry: '^(?![ \t]*#[ \t]*define[ \t]+[A-Za-z_]\w*(?:\((?:(?:\w+|\.\.\.)(?:,[ \t]*(?:\w+|\.\.\.))*)?\))?[ \t]+[,;]).*[\w)\]][ \t]+[,;]'
     language: pygrep
     files: '\.(c|h|cl)$'
   # Allows the macro definition that wraps it, and "exit (" in prose.

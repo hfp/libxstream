@@ -175,6 +175,7 @@ EXEMPT = (
     ("macro-name", "samples/stencil/stencil_cpu_instance.h"),
     ("section-order", "samples/stencil/stencil_cpu.c"),
     ("section-order", "tests/shim_ozaki2.h"),
+    ("section-order", "tests/shim_ozaki2_cert.c"),
     ("section-order", "tests/shim_ozaki2_fp32.c"),
     ("section-order", "tests/shim_ozaki2_fp32f.c"),
     ("section-order", "tests/shim_ozaki2_fp64.c"),
