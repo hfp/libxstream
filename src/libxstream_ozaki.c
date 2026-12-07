@@ -175,17 +175,15 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_lgk(int maxk)
  * is bounded by its width, its squared norm below K * 2^(2*(sig - trunc)). The comparison is
  * exact: neither factor carries more than 24 significant bits, their product fits a double,
  * and the other side is a power of two. Never more than nmoduli, which the K bound already
- * proves safe. Without a certificate, or with a zero operand, which is not worth a program
- * of its own, it is nmoduli.
+ * proves for K up to OZAKI_MAXK. With a zero operand, which is not worth a program of its
+ * own, it is nmoduli.
  */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_certified(const libxstream_ozaki_t* ctx, int cert_a, int cert_b, int k,
   int trunc, int nmoduli)
 {
   const uint32_t* const cumbits = libxstream_ozaki_u8_cumbits;
   int result = nmoduli;
-  if ((0 < cert_a || 0 < cert_b) && 0 != cert_a && 0 != cert_b && 0 < k
-    && k < (1 << (64 - 2 * LIBXSTREAM_OZAKI_CERT_BITS)))
-  {
+  if (0 != cert_a && 0 != cert_b && 0 < k && k < (1 << (64 - 2 * LIBXSTREAM_OZAKI_CERT_BITS))) {
     const int sig = ctx->use_double ? 53 : 24;
     const int width = sig - trunc, shift = LIBXS_MAX(width - LIBXSTREAM_OZAKI_CERT_BITS, 0);
     const double wide = ldexp((double)k, 2 * (width - shift));
@@ -1830,8 +1828,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
           coff = libxstream_ozaki_append(coff, sizeof(build_params),
             LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TZDETECT=1"));
         }
-        ctx->certify = (NULL != env_cert && 0 != atoi(env_cert)) ? 1 : 0;
-        if (0 != ctx->certify) {
+        ctx->certify = (NULL != env_cert && '\0' != *env_cert) ? LIBXS_CLMP(atoi(env_cert), 0, 2) : 1;
+        if (1 < ctx->certify) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params),
             LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_CERTIFY=1"));
         }

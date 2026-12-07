@@ -26,11 +26,12 @@
 # schemes, with the carriers of Scheme 2 (int8, int8 with symmetric residues,
 # and bf16 with symmetric residues, which needs warp-group MMA), at a size of
 # whole tiles and at one that is not (SIZES). CASES selects cases by an
-# extended regular expression on their names (default: all). The certified
-# modulus count (LIBXSTREAM_OZAKI_CERTIFY) runs at the top level and, under MFMA,
-# on the persistent shared-load GEMM; the sample's data certifies fewer moduli
-# than configured, and a run that does not is a failure rather than a pass that
-# never left the configured count.
+# extended regular expression on their names (default: all). The modulus count
+# certified by the norms (LIBXSTREAM_OZAKI_CERTIFY=2) runs at the top level and,
+# under MFMA, on the persistent shared-load GEMM; the sample's data certifies
+# fewer moduli than configured, and a run that does not, or not by the norms of
+# both operands, is a failure rather than a pass that never left the configured
+# count.
 #
 # What ran is asserted rather than assumed, since a kernel that fails to build
 # downgrades to another path whose result is still right. A run passes if it
@@ -108,7 +109,7 @@ cases() {
     local CERT=""
     if [ -n "${VAR}" ]; then CERT="${VAR}=${LEVEL}"; fi
     if [ "LIBXSTREAM_NV" = "${VAR}" ] && [ 4 = "${LEVEL}" ]; then CERT="${CERT} LIBXSTREAM_OZAKI_WGMMA=0"; fi
-    echo "oz2cert_${TAG}${LEVEL}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_CERTIFY=1 ${CERT}|${N}"
+    echo "oz2cert_${TAG}${LEVEL}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_CERTIFY=2 ${CERT}|${N}"
     # without a level the sample test-compiles the builtins; unsigned residues leave MFMA, not WMMA
     if [ "LIBXSTREAM_AMD" = "${VAR}" ]; then
       echo "oz2_amdprobe_n${N}_double|OZAKI=2|${N}"
@@ -123,7 +124,7 @@ cases() {
         echo "oz2int8_amdlds42_n${N}_double|OZAKI=2 ${VAR}=${TOP} ${LDS42}|${N}"
         # three work-groups walk all units of (modulus, tile), across moduli and tiles
         echo "oz2int8_amdldsp_n${N}_double|OZAKI=2 ${VAR}=${TOP} ${LDS42} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
-        echo "oz2cert_amdldsp_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_CERTIFY=1 ${VAR}=${TOP} ${LDS42} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+        echo "oz2cert_amdldsp_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_CERTIFY=2 ${VAR}=${TOP} ${LDS42} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
         if [ 3 = "${TOP}" ]; then echo "oz2int8_amdldsreg_n${N}_double|OZAKI=2 ${VAR}=${TOP} ${LDS} LIBXSTREAM_OZAKI_DMA=0|${N}"; fi
         # ping-pong (direct loads only) across the units of three work-groups
         if [ 3 = "${TOP}" ]; then
@@ -356,10 +357,10 @@ for SPEC in ${GPUS}; do
         if [ 3 = "${LEVEL}" ] && [ "0" != "$(value LIBXSTREAM_OZAKI_DMA "${SETENV}")" ]; then LDSEXP=2; fi
         LDSGOT=$(sed -n 's/^INFO OZAKI: JIT crt .* lds=\([0-9]*\) .*/\1/p' "${LOG}" 2> /dev/null | sort -u | paste -sd' ' -)
       fi
-      # the moduli the certificate left of those configured (none: it did not decide)
+      # the moduli the norms of both operands left of those configured (none: they did not decide)
       CERTIFIED=""
       if [[ "${NAME}" == oz2cert_* ]]; then
-        CERTIFIED=$(sed -n 's/^INFO OZAKI: certified \([0-9]*\) of \([0-9]*\) moduli.*/\1 \2/p' "${LOG}" 2> /dev/null | head -n1)
+        CERTIFIED=$(sed -n 's/^INFO OZAKI: certified \([0-9]*\) of \([0-9]*\) moduli.*A norms, B norms.*/\1 \2/p' "${LOG}" 2> /dev/null | head -n1)
       fi
       KEY=$(value OZAKI "${SETENV}")_${N}
       if [ "0" != "${CODE}" ]; then

@@ -81,7 +81,7 @@ Scheme 2, and in fp32 on other devices Scheme 1.
 | OZAKI_MAXK                | 32768   | Largest K one preprocessing pass covers; sizes the moduli and the K-grouping. 0 or negative=default                     |
 | LIBXSTREAM_OZAKI_FRACCRT  | (auto)  | Sch.2: 0=Garner, 1=flat fractional (not exact), 2=fractional CRT. Auto: 0 if unfused, on NV MMA or without fp64, else 2 |
 | LIBXSTREAM_OZAKI_TZDETECT | 0       | Sch.2: report the largest `OZAKI_TRIM` that stays exact for the data (reporting only)                                   |
-| LIBXSTREAM_OZAKI_CERTIFY  | 0       | Sch.2: run the GEMM on the fewest moduli the operands certify (accuracy as configured)                                  |
+| LIBXSTREAM_OZAKI_CERTIFY  | 1       | Sch.2: run the GEMM on the fewest moduli that hold the product, 1=by K, 2=by norms, 0=as configured                     |
 
 Under OZAKI=3, a positive `OZAKI_TRIM` applies to Scheme 1 only; a
 negative one applies to both schemes. There is no unbounded
@@ -96,12 +96,15 @@ only Garner (0) is available.
 `LIBXSTREAM_OZAKI_TZDETECT=1` prints per call how many moduli the data needs and
 the matching `OZAKI_TRIM`; it adds a device-to-host readback per call.
 
-`LIBXSTREAM_OZAKI_CERTIFY=1` bounds the product by the row norms of A and the
-column norms of B and runs the GEMM on the fewest moduli that hold it, never
-more than configured. Both reconstruct the same exact integer, hence the
-accuracy is the configured count's. It adds a device-to-host readback per
-panel; a cached operand is bounded by its width alone, and `OZAKI_BF16` keeps
-the configured count.
+`LIBXSTREAM_OZAKI_CERTIFY` runs the GEMM on the fewest moduli that hold the
+product, never more than configured. The configured count covers K up to
+`OZAKI_MAXK`; by default (1), a K-group shorter than that runs on what its
+length bounds, which costs nothing. With 2, the row norms of A and the column
+norms of B bound the product, which helps operands with a wide exponent range
+and adds a device-to-host readback per panel; a cached operand is bounded by
+its width alone. All reconstruct the same exact integer, hence the accuracy is
+the configured count's. `OZAKI_BF16` and warp-group MMA keep the configured
+count.
 
 ### Scheme 2 (CRT)
 

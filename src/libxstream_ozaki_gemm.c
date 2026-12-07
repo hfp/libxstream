@@ -1080,7 +1080,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       }
       if (0 != ctx->unfuse) need += LIBXS_UP2((size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (0 != ctx->tzdetect) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
-      if (0 != ctx->certify) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+      if (1 < ctx->certify) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (0 != need) claimed = libxstream_ozaki_scratch_claim(ctx, need);
     }
 
@@ -1117,7 +1117,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       if (EXIT_SUCCESS == result) result = libxstream_mem_zero(d_tz, 0, 2 * sizeof(cl_int), stream);
     }
     /* The certificates of A and of B's panel: the kernels take them whenever built for them. */
-    if (EXIT_SUCCESS == result && 0 != ctx->certify) {
+    if (EXIT_SUCCESS == result && 1 < ctx->certify) {
       result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cert, 2 * sizeof(cl_int), 0);
     }
     if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
@@ -1167,10 +1167,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       int k_pad = LIBXS_UP(K_len, ku_bk);
       const size_t a_off = ta ? ((size_t)kb_grp * elem_size) : ((size_t)kb_grp * lda * elem_size);
       const size_t b_off = tb ? ((size_t)kb_grp * ldb * elem_size) : ((size_t)kb_grp * elem_size);
-      int nmoduli = nmoduli_g; /* certified per panel, else as configured */
+      int nmoduli = nmoduli_g; /* certified by K_len or per panel, else as configured */
       cl_int cert_a = -1; /* none until read */
       int pj;
       if (k_pad < 64) k_pad = 64;
+      /* The configured count covers K up to OZAKI_MAXK, the group needs what K_len certifies. */
+      if (1 == ctx->certify && 0 == ctx->use_bf16 && 0 == ctx->wgmma) {
+        nmoduli = libxstream_ozaki_crt_certified(ctx, -1, -1, K_len, crt_var->trunc, nmoduli_g);
+      }
 
       /**
        * Ensure previous GEMM finished before helper streams zero/preprocess.

@@ -315,10 +315,11 @@ struct libxstream_ozaki_t {
    */
   int tzdetect;
   /**
-   * Certified modulus count (LIBXSTREAM_OZAKI_CERTIFY): the preprocessing bounds the product
-   * by the operands' row and column norms, and the GEMM runs on the fewest moduli that hold
-   * it, never more than configured. The operands keep the configured truncation, hence both
-   * reconstruct the same exact integer.
+   * Certified modulus count (LIBXSTREAM_OZAKI_CERTIFY): the GEMM runs on the fewest moduli
+   * that hold the product, never more than configured. 1: as bounded by a K-group's length,
+   * 2: as bounded by the operands' row and column norms (the preprocessing forms them), 0: as
+   * configured. The operands keep the configured truncation, hence all reconstruct the same
+   * exact integer.
    */
   int certify;
   int pb; /* CRT modulus batching factor (compiled into kernel) */
