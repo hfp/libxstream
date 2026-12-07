@@ -127,9 +127,9 @@
 # define FP32_BLOCK_IO_Y0 gm0
 #endif
 
-__attribute__((reqd_work_group_size(WG_X, WG_Y, 1)))
+REQD_WG(WG_X, WG_Y, 1)
 #if defined(FP32_USE_BLOCK_IO)
-__attribute__((intel_reqd_sub_group_size(16)))
+REQD_SG_N(16)
 #endif
 kernel void stencil_apply_direct(
   global const float* restrict p_grid,

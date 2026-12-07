@@ -2738,7 +2738,7 @@ inline void oz2g_hier_tree_accumulate(const uint* restrict gval, real_t alpha, i
  * written alone. Returns the trailing-zero minimum, and the lane's share of its row's squared
  * norm in sq (OZAKI_CERT_TRACK).
  */
-__attribute__((always_inline)) inline int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int conj,
+INLINE_FORCE int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int conj,
   int M, int K, int lda, int transa, global char* restrict as, long set_stride, global int* restrict expa,
   int K_pad, int M_pad, OZAKI_LOCAL_PARAM int* restrict row_max_exp, ulong* restrict sq)
 {
@@ -2839,7 +2839,7 @@ __attribute__((always_inline)) inline int oz2g_prep_a(CONSTANT const real_t* res
 
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
 /* Sums the lanes' shares per row and raises the certificate to the largest, rounded up. */
-__attribute__((always_inline)) inline void oz2g_cert_emit(ulong sq,
+INLINE_FORCE void oz2g_cert_emit(ulong sq,
   OZAKI_LOCAL_PARAM ulong* restrict row_sq, global int* restrict cert)
 {
   const int kk = (int)get_local_id(0);
@@ -2858,7 +2858,7 @@ __attribute__((always_inline)) inline void oz2g_cert_emit(ulong sq,
 
 
 /* The real operand: one part, no conjugation, one set. */
-__attribute__((reqd_work_group_size(BK_PRE, BM_PRE, 1))) REQD_SG
+REQD_WG(BK_PRE, BM_PRE, 1) REQD_SG
 kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a_index, int M, int K, int lda,
   int transa, global char* restrict as_base, /* [NMODULI * M_pad * K_pad] */ long as_index,
   global int* restrict expa_base, /* [M] per-row max exponent (int for atomic_max) */ int expa_index,
@@ -2885,7 +2885,7 @@ kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a
  * The squared-norm shares go to sq[0] where a lane walks one column, and to sq[t] for the
  * columns of its run where the rank is remapped (oz2g_cert_emit_b).
  */
-__attribute__((always_inline)) inline int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int conj,
+INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int conj,
   int N, int K, int ldb, int transb, global char* restrict bs, long set_stride, global int* restrict expb,
   int K_pad, int N_pad, OZAKI_LOCAL_PARAM int* restrict col_max_exp, ulong sq[OZAKI_CRT_RUN])
 {
@@ -3127,7 +3127,7 @@ __attribute__((always_inline)) inline int oz2g_prep_b(CONSTANT const real_t* res
  * row's; where the rank is remapped, a lane holds shares of the OZAKI_CRT_RUN columns of its
  * run, which go through local memory one run position at a time.
  */
-__attribute__((always_inline)) inline void oz2g_cert_emit_b(const ulong sq[OZAKI_CRT_RUN],
+INLINE_FORCE void oz2g_cert_emit_b(const ulong sq[OZAKI_CRT_RUN],
   OZAKI_LOCAL_PARAM ulong* restrict col_sq, global int* restrict cert)
 {
   const int nj = OZAKI_BLANE_N((int)get_local_id(0), (int)get_local_id(1));
@@ -3159,7 +3159,7 @@ __attribute__((always_inline)) inline void oz2g_cert_emit_b(const ulong sq[OZAKI
 
 
 /* The real operand: one part, no conjugation, one set. */
-__attribute__((reqd_work_group_size(BN_PRE, BK_PRE, 1))) REQD_SG
+REQD_WG(BN_PRE, BK_PRE, 1) REQD_SG
 kernel void preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b_index, int N, int K, int ldb,
   int transb, global char* restrict bs_base, /* [NMODULI * K_pad * N_pad] */ long bs_index,
   global int* restrict expb_base, /* [N] per-column max exponent (int for atomic_max) */ int expb_index,
@@ -3190,7 +3190,7 @@ kernel void preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b
  * integer sum. The sum set is a separate pass (zgemm3m_sum): taking it from the aligned
  * mantissas would widen them by a bit the extraction's reductions are not sized for.
  */
-__attribute__((reqd_work_group_size(BK_PRE, BM_PRE, 1))) REQD_SG
+REQD_WG(BK_PRE, BM_PRE, 1) REQD_SG
 kernel void preprocess_a_crt3m(CONSTANT const real_t* restrict z_base, int z_index, int M, int K, int lda, int transa,
   int conj, global char* restrict as_base, /* 2 sets of [NMODULI * M_pad * K_pad] */ long as_index, long set_stride,
   global int* restrict expa_base, int expa_index, int K_pad, int M_pad)
@@ -3204,7 +3204,7 @@ kernel void preprocess_a_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
 
 
 /* The B side of preprocess_a_crt3m, over the same three residue layouts preprocess_b_crt_dense stores. */
-__attribute__((reqd_work_group_size(BN_PRE, BK_PRE, 1))) REQD_SG
+REQD_WG(BN_PRE, BK_PRE, 1) REQD_SG
 kernel void preprocess_b_crt3m(CONSTANT const real_t* restrict z_base, int z_index, int N, int K, int ldb, int transb,
   int conj, global char* restrict bs_base, /* 2 sets of [NMODULI * K_pad * N_pad] */ long bs_index, long set_stride,
   global int* restrict expb_base, int expb_index, int K_pad, int N_pad)
@@ -3289,7 +3289,7 @@ kernel void zgemm3m_combine(global uchar* restrict res_base, long res_index, lon
  * either the residue store (OZAKI_UNFUSE, reconstructed by gemm_crt_reduce) or the
  * fused reconstruction. Work-group (SG, NTM * NTN, 1), one per output tile.
  */
-__attribute__((reqd_work_group_size(SG, NTM* NTN, 1))) REQD_SG
+REQD_WG(SG, NTM* NTN, 1) REQD_SG
 kernel void gemm_crt_fused(
   CONSTANT const char* restrict as_base, /* As: [NMODULI * M_pad * K_pad] */ long as_index,
   CONSTANT const char* restrict bs_base, /* Bs: [NMODULI * K_pad * N_pad] */ long bs_index,
@@ -3528,7 +3528,7 @@ kernel void gemm_crt_fused(
 # define OZAKI_RED_RUN XMX_FRAG
 #endif
 #define OZAKI_RED_NWG ((NTM * NTN) / OZAKI_RED_NSG)
-__attribute__((reqd_work_group_size(SG, OZAKI_RED_NSG, 1))) REQD_SG
+REQD_WG(SG, OZAKI_RED_NSG, 1) REQD_SG
 kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [NMODULI * tiles * BM * BN] */ long res_index,
   CONSTANT const int* restrict expa_base, int expa_index, CONSTANT const int* restrict expb_base, int expb_index,
   global real_t* restrict c_base, int c_index, int M, int N, int ldc, real_t alpha, int first)

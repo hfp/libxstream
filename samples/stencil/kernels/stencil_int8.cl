@@ -269,7 +269,7 @@
 
 
 #if defined(INTEL) && (2 <= INTEL)
-__attribute__((reqd_work_group_size(SG, WG_M_TILES, 1)))
+REQD_WG(SG, WG_M_TILES, 1)
 #endif
 REQD_SG kernel void stencil_apply_int8(
   global const signed char* restrict dk_x,

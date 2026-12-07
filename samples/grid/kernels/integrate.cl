@@ -223,7 +223,7 @@ static inline void grid_item(const int r, const int lp, const int n0, const int 
  * fixed way and their partial sums are combined in lane order, so the result does not depend
  * on which engine took the task: the queue decides who, never how (deterministic).
  */
-kernel __attribute__((reqd_work_group_size(ENGINE, 1, 1))) REQD_SG void grid_integrate_coef(
+kernel REQD_WG(ENGINE, 1, 1) REQD_SG void grid_integrate_coef(
   const int n0, const int n1, const int n2, const double16 dh, const double16 dhi, const int task_base,
   const int ntasks, global const int* restrict level_task, global const double* restrict geo,
   global const int* restrict box, global const int* restrict cinfo,

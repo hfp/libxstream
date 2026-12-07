@@ -76,15 +76,31 @@ kernel REQD_SG void grid_collocate_coef(const int ntasks, global const double* r
     grid_cab_alpha(la_max_cab, lb_max_cab, ra, rb, rp, alpha);
     grid_cab_to_cxyz(la_max_cab, la_min_cab, lb_max_cab, lb_min_cab, td[11], alpha, cabd, cxyz, tx, txy);
 #if GRID_ORTHO
+#  if PRUNE
+    double asum[LP1];
+    for (i = 0; i <= lp; ++i) asum[i] = 0.0;
+#  endif
     for (lx = 0; lx <= lp; ++lx) {
       for (ly = 0; ly <= lp - lx; ++ly) {
         for (lz = 0; lz <= lp - lx - ly; ++lz) {
           const double v = cxyz[(lz * lp1 + ly) * lp1 + lx];
           nonzero |= (0.0 != v);
           c[n++] = v;
+#  if PRUNE
+          asum[lx + ly + lz] += fabs(v);
+#  endif
         }
       }
     }
+#  if PRUNE
+    { /* after the coefficients: A_n (sum of |C_xyz| of degree n), then A_n times the peak of r^n exp(-zetp r^2) */
+      const double zetp = zeta + zetb;
+      for (i = 0; i <= lp; ++i) {
+        c[n + i] = asum[i];
+        c[n + lp1 + i] = (0 < i ? asum[i] * pow(0.5 * i / (zetp * M_E), 0.5 * i) : asum[i]);
+      }
+    }
+#  endif
 #else
     { /* general cells: in lattice coordinates, the rows take the orthorhombic form */
       double latt[LP1 * LP1 * LP1], px[LP1 * LP1], pxy[LP1 * LP1], pxyz[LP1 * LP1], tmp[LP1 * LP1];
@@ -324,6 +340,48 @@ static inline void grid_row_gen(const int lp, CONSTANT const double* restrict c,
 #endif
 
 
+#if GRID_ORTHO && PRUNE
+/* Smallest |u - s| over the images u (within the box [lo, hi]) of the tile's points [a, b] along an axis (<0: none) */
+static inline double grid_tile_reach(const int a, const int b, const int lo, const int hi, const int n, const double s)
+{
+  double d = -1.0;
+  int u;
+  for (u = grid_image(a, lo - (b - a), n); u <= hi; u += n) {
+    const int l = max(u, lo), r = min(u + b - a, hi);
+    if (l <= r) {
+      const double x = (s < l ? (l - s) : (r < s ? (s - r) : 0.0));
+      d = ((0 > d || x < d) ? x : d);
+    }
+  }
+  return d;
+}
+
+
+/**
+ * Whether a task's contribution to every point of the tile stays below thr: with r >= rmin the distance to rp,
+ * |sum c_abc dx^a dy^b dz^c| exp(-zetp r^2) <= sum_n A_n r^n exp(-zetp r^2) <= sum_n A_n max_{r >= rmin} r^n
+ * exp(-zetp r^2), the maximum at rmin or at the peak r^2 = n / (2 zetp) (A_n times the peak, a). Uniform per
+ * work-group: every work-item evaluates the same bound.
+ */
+static inline int grid_prune(const int lp, CONSTANT const double* restrict a, const double zetp, const double r2,
+  const double thr)
+{
+  int result = 0;
+  if (0.0 < thr) {
+    const double e = exp(-zetp * r2), r = sqrt(r2), z2 = 2.0 * zetp * r2;
+    double sum = 0.0, rn = e;
+    int i;
+    for (i = 0; i <= lp; ++i) {
+      sum += (i <= z2 ? a[i] * rn : a[lp + 1 + i]);
+      rn *= r;
+    }
+    result = (sum < thr);
+  }
+  return result;
+}
+#endif
+
+
 /* Position of a tile of the level (tiles ordered x fastest) */
 static inline void grid_tile_origin(const int tile, const int n0, const int n1, int* x0, int* y0, int* z0)
 {
@@ -339,7 +397,7 @@ static inline void grid_tile_origin(const int tile, const int n0, const int n1, 
  * and the order of the chunk fixes the sum. A tile of a single chunk writes the grid, else its chunks write
  * partial tiles which grid_collocate_reduce sums in chunk order (deterministic).
  */
-kernel __attribute__((reqd_work_group_size(1, TY, TZ))) REQD_SG void grid_collocate_tile(
+kernel REQD_WG(1, TY, TZ) REQD_SG void grid_collocate_tile(
   const int n0, const int n1, const int n2, const double16 dh, const double16 dhi, const int unit_base,
   global const int* restrict unit_tile, global const int* restrict unit_start,
   global const int* restrict unit_slot, global const ulong* restrict tile_pack,
@@ -378,10 +436,26 @@ kernel __attribute__((reqd_work_group_size(1, TY, TZ))) REQD_SG void grid_colloc
       CONSTANT const double* const gt = geo + GRID_OPENCL_NG * t;
       CONSTANT const int* const bt = box + GRID_OPENCL_NB * t;
       CONSTANT const double* const c = coef + cinfo[2 * t];
+#if GRID_ORTHO && PRUNE
+      int lp = cinfo[2 * t + 1]; /* -1: zero coefficients in this call, or the pair is pruned */
+#else
       const int lp = cinfo[2 * t + 1]; /* -1: zero coefficients in this call */
+#endif
       const double s0 = gt[0], s1 = gt[1], s2 = gt[2], zetp = gt[3], rmax = gt[6];
       const double rmax2 = rmax * rmax, winv = gt[7];
       int u0, u1, u2;
+#if GRID_ORTHO && PRUNE
+      if (0 <= lp && 0.0 < gt[11]) { /* the tile's nearest point to rp over the task's images */
+        const double rx = grid_tile_reach(x0, min(x0 + TX, n0) - 1, bt[0], bt[3], n0, s0) * fabs(dh.s0);
+        const double ry = grid_tile_reach(y0, min(y0 + TY, n1) - 1, bt[1], bt[4], n1, s1) * fabs(dh.s4);
+        const double rz = grid_tile_reach(z0, min(z0 + TZ, n2) - 1, bt[2], bt[5], n2, s2) * fabs(dh.s8);
+        if (0 <= rx && 0 <= ry && 0 <= rz &&
+            0 != grid_prune(lp, c + ncoset(lp), zetp, rx * rx + ry * ry + rz * rz, gt[11]))
+        {
+          lp = -1;
+        }
+      }
+#endif
       if (0 <= lp && (0 == GRID_ORTHO || bt[3] - bt[0] < n0)) { /* rows (orthorhombic: along x at most one image) */
 #if GRID_ORTHO
         CONSTANT const double* const gx = gauss + gofs[t]; /* table of the Gaussian */
@@ -445,7 +519,7 @@ kernel __attribute__((reqd_work_group_size(1, TY, TZ))) REQD_SG void grid_colloc
 
 
 /* Sums the partial tiles of a tile in chunk order */
-kernel __attribute__((reqd_work_group_size(1, TY, TZ))) void grid_collocate_reduce(
+kernel REQD_WG(1, TY, TZ) void grid_collocate_reduce(
   const int n0, const int n1, const int n2, const int red_base, global const int* restrict red_tile,
   global const int* restrict red_slot, global const int* restrict red_n, global const double* restrict partial,
   global double* restrict grid, const int grid_offset)

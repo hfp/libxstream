@@ -1096,7 +1096,7 @@ inline signed char ozaki_slice_digit(uint_repr_t aligned, int sign, int s)
  * is why panelling needs neither USM nor sub-buffers.
  */
 #if defined(BM_PRE)
-__attribute__((reqd_work_group_size(BM_PRE, 1, 1))) kernel void scale_beta(
+REQD_WG(BM_PRE, 1, 1) kernel void scale_beta(
   global real_t* restrict c_base, int c_index, int M, int N, int ldc, real_t beta)
 {
   global real_t* restrict c = c_base + c_index;

@@ -49,6 +49,25 @@
 # endif
 #endif
 
+/**
+ * Attributes are spelled here and nowhere else: a host build of the same source
+ * (libxstream_cpu_begin.h) states beforehand what each one means there, which is
+ * what lets it leave __attribute__ itself alone. REQD_SG_N pins an Intel sub-group
+ * size, hence a kernel asks for it only where Intel is the target (REQD_SG).
+ */
+#if !defined(REQD_WG)
+# define REQD_WG(X, Y, Z) __attribute__((reqd_work_group_size(X, Y, Z)))
+#endif
+#if !defined(REQD_SG_N)
+# define REQD_SG_N(N) __attribute__((intel_reqd_sub_group_size(N)))
+#endif
+#if !defined(INLINE_FORCE)
+# define INLINE_FORCE __attribute__((always_inline)) inline
+#endif
+#if !defined(OVERLOADABLE)
+# define OVERLOADABLE __attribute__((overloadable))
+#endif
+
 #if !defined(LU) || (-1 == LU)
 # define UNROLL_OUTER(N)
 # define UNROLL(N)
@@ -84,7 +103,7 @@
  * NVIDIA has BCST_SG but no RMAX_SG/RMIN_SG, whose shuffles lose to the fallback.
  */
 #if defined(INTEL) && (0 != INTEL) && defined(SG) && (0 < SG)
-# define REQD_SG __attribute__((intel_reqd_sub_group_size(SG)))
+# define REQD_SG REQD_SG_N(SG)
 /* XMX implies cl_intel_subgroups: a missing predefine must not drop the builtins */
 # if (2 <= INTEL) || defined(cl_intel_subgroups) || defined(cl_khr_subgroups) || \
     defined(__opencl_c_subgroups) || (200 <= LIBXSTREAM_OCLVER_C && 300 > LIBXSTREAM_OCLVER_C)
@@ -198,24 +217,24 @@ inline float bf16_to_f32(ushort v)
 
 #if defined(SG_EXACT) && !(defined(INTEL) && (0 != INTEL))
 /* volatile: a shuffle moved into a branch is reached by fewer than the 32 lanes it names */
-inline __attribute__((overloadable)) uint bcst_sg_nv(uint v, uint i)
+inline OVERLOADABLE uint bcst_sg_nv(uint v, uint i)
 {
   uint r;
   __asm__ volatile("shfl.sync.idx.b32 %0, %1, %2, 0x1f, 0xffffffff;" : "=r"(r) : "r"(v), "r"(i));
   return r;
 }
 
-inline __attribute__((overloadable)) int bcst_sg_nv(int v, uint i)
+inline OVERLOADABLE int bcst_sg_nv(int v, uint i)
 {
   return as_int(bcst_sg_nv(as_uint(v), i));
 }
 
-inline __attribute__((overloadable)) float bcst_sg_nv(float v, uint i)
+inline OVERLOADABLE float bcst_sg_nv(float v, uint i)
 {
   return as_float(bcst_sg_nv(as_uint(v), i));
 }
 
-inline __attribute__((overloadable)) double bcst_sg_nv(double v, uint i)
+inline OVERLOADABLE double bcst_sg_nv(double v, uint i)
 {
   const uint2 u = as_uint2(v);
   return as_double((uint2)(bcst_sg_nv(u.x, i), bcst_sg_nv(u.y, i)));

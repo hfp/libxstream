@@ -67,17 +67,15 @@
 #define LIBXSTREAM_CPU 1
 
 /**
- * The vector types, made before __attribute__ is neutralized below: their
- * may_alias is spelled through it, and a kernel reaching the header first would
- * have the types made without the attribute and nothing reported. The guard
- * makes the kernel's own include a no-op.
+ * The vector types, made ahead of the spellings below: they outlive the bracket,
+ * where a host launcher builds the same data, and the guard makes the kernel's
+ * own include a no-op.
  */
 #include "libxstream_vectors.h"
 
 /**
  * What the bracket admits that the host dialect would reject: a helper the kernel
- * at hand does not call (the shim neutralizes __attribute__, so the attribute
- * route to silence it is not available), a directive only an OpenCL compiler
+ * at hand does not call, a directive only an OpenCL compiler
  * knows ("#pragma OPENCL EXTENSION"), a declaration after a statement, which
  * OpenCL C has from C99 and a C89 host build does not, and a nested array given
  * a flat initializer, as a host emits its tables and an OpenCL compiler takes
@@ -118,10 +116,15 @@ LIBXS_PRAGMA_DIAG_OFF("-Wmaybe-uninitialized")
 #undef inline
 #define inline static
 
-/* Kernel attributes carry no meaning on the host. */
-#if !defined(__attribute__)
-# define __attribute__(A)
-#endif
+/**
+ * Kernel attributes (libxstream_common.h) carry no meaning on the host, except
+ * that a forced inline is still a file-local helper. __attribute__ itself is left
+ * alone: the host's headers spell their own through it.
+ */
+#define REQD_WG(X, Y, Z)
+#define REQD_SG_N(N)
+#define INLINE_FORCE inline
+#define OVERLOADABLE
 
 /* C89 and C++ have no restrict, yet the compiler may still honor the promise. */
 #if !defined(__STDC_VERSION__) || (199901L > __STDC_VERSION__)
@@ -300,7 +303,7 @@ static int libxstream_cpu_nwg[3];
  * A function rather than the assignments in the macro, because a launcher that
  * never asks for the grid would leave the state above unreferenced: the variable
  * would then draw an unused warning that a function does not, the bracket
- * exempting unused functions and the shim having neutralized __attribute__.
+ * exempting unused functions.
  */
 static void libxstream_cpu_grid(int n0, int n1, int n2)
 {

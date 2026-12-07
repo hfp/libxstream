@@ -7,12 +7,13 @@
 * Further information: https://github.com/hfp/libxstream/                     *
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
+#include "../../../libxstream/opencl/libxstream_common.h"
 
 #if !defined(SLM_PAD)
 #  define SLM_PAD 0
 #endif
 
-__attribute__((reqd_work_group_size(WG, 1, 1))) kernel void FN(
+REQD_WG(WG, 1, 1) kernel void FN(
 #if (1 < BS)
   int trs_offset, CONSTANT const int* restrict trs_stack, global T* restrict matrix,
   int stack_size, int bs)

@@ -55,8 +55,7 @@
  * type rather than to the cast, hence it is attached where the type is made:
  * to the struct itself, as GCC ignores it after the name of a typedef whose
  * struct is defined in place. The host branch runs only under
- * libxstream_cpu_begin.h, which has included LIBXS and includes this header
- * before it neutralizes __attribute__.
+ * libxstream_cpu_begin.h, which has included LIBXS (LIBXS_MAY_ALIAS).
  *
  * The host spelling of one vector type: TYPE is the OpenCL name, SCALAR the
  * component type, and N the width. The scalar array is named "s" so that a

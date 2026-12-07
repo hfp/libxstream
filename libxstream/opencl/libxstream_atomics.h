@@ -48,9 +48,9 @@
       __opencl_atomic_fetch_add((GLOBAL_VOLATILE(TF)*)A, B, memory_order_relaxed, ATOMIC_SCOPE)
 # else
 #   if defined(TF) && (!defined(ATOMIC_PROTOTYPES) || 1 < ATOMIC_PROTOTYPES)
-__attribute__((overloadable)) T atomic_fetch_add_explicit(GLOBAL_VOLATILE(TF) *, T, memory_order, memory_scope);
+OVERLOADABLE T atomic_fetch_add_explicit(GLOBAL_VOLATILE(TF) *, T, memory_order, memory_scope);
 #   else
-__attribute__((overloadable)) T atomic_add(GLOBAL_VOLATILE(T) *, T);
+OVERLOADABLE T atomic_add(GLOBAL_VOLATILE(T) *, T);
 #   endif
 # endif
 #endif
@@ -60,7 +60,7 @@ __attribute__((overloadable)) T atomic_add(GLOBAL_VOLATILE(T) *, T);
 
 #if !defined(cl_intel_global_float_atomics) || (2 == TAN /*libxstream_opencl_atomic_fp_64*/)
 # if defined(ATOMIC32_ADD64)
-__attribute__((always_inline)) inline void atomic32_add64_global(GLOBAL_VOLATILE(double) * dst, double inc)
+INLINE_FORCE void atomic32_add64_global(GLOBAL_VOLATILE(double) * dst, double inc)
 {
   *dst += inc; /* TODO */
 }
@@ -70,7 +70,7 @@ __attribute__((always_inline)) inline void atomic32_add64_global(GLOBAL_VOLATILE
 
 #if !defined(cl_intel_global_float_atomics) || (2 == TAN /*libxstream_opencl_atomic_fp_64*/)
 # if defined(CMPXCHG)
-__attribute__((always_inline)) inline void atomic_add_global_cmpxchg(GLOBAL_VOLATILE(T) * dst, T inc)
+INLINE_FORCE void atomic_add_global_cmpxchg(GLOBAL_VOLATILE(T) * dst, T inc)
 {
 #   if !defined(ATOMIC32_ADD64)
 #     if defined(TA2)
@@ -106,7 +106,7 @@ __attribute__((always_inline)) inline void atomic_add_global_cmpxchg(GLOBAL_VOLA
 
 #if !defined(cl_intel_global_float_atomics) || (2 == TAN /*libxstream_opencl_atomic_fp_64*/)
 # if defined(ATOMIC_ADD2_GLOBAL) && (1 == TAN /*libxstream_opencl_atomic_fp_32*/)
-__attribute__((always_inline)) inline void atomic_add_global_cmpxchg2(GLOBAL_VOLATILE(float) * dst, float2 inc)
+INLINE_FORCE void atomic_add_global_cmpxchg2(GLOBAL_VOLATILE(float) * dst, float2 inc)
 {
 #   if defined(TA2)
   union {
@@ -138,7 +138,7 @@ __attribute__((always_inline)) inline void atomic_add_global_cmpxchg2(GLOBAL_VOL
 
 #if !defined(cl_intel_global_float_atomics) || (2 == TAN /*libxstream_opencl_atomic_fp_64*/)
 # if defined(XCHG) || (defined(__NV_CL_C_VERSION) && !defined(CMPXCHG) && !defined(ATOMIC_PROTOTYPES))
-__attribute__((always_inline)) inline void atomic_add_global_xchg(GLOBAL_VOLATILE(T) * dst, T inc)
+INLINE_FORCE void atomic_add_global_xchg(GLOBAL_VOLATILE(T) * dst, T inc)
 {
 #   if !defined(ATOMIC32_ADD64)
 #     if (defined(__NV_CL_C_VERSION) && !defined(XCHG)) && (1 == TAN /*libxstream_opencl_atomic_fp_32*/)

@@ -26,7 +26,7 @@ kernel void mixes_stream(global T* restrict a, global const T* restrict b, globa
 
 
 /* GEMM, row-major n x n (n a multiple of TILE): tiles in local memory, one FMA per pair */
-__attribute__((reqd_work_group_size(TILE, TILE, 1))) kernel void mixes_gemm(
+REQD_WG(TILE, TILE, 1) kernel void mixes_gemm(
   global T* restrict c, global const T* restrict a, global const T* restrict b, int n)
 {
   local T la[TILE][TILE], lb[TILE][TILE];
@@ -47,7 +47,7 @@ __attribute__((reqd_work_group_size(TILE, TILE, 1))) kernel void mixes_gemm(
 
 
 /* gather: block g of c is the square of block idx[g] of a, both TILE x TILE, through local memory */
-__attribute__((reqd_work_group_size(TILE * TILE, 1, 1))) kernel void mixes_gather(
+REQD_WG(TILE * TILE, 1, 1) kernel void mixes_gather(
   global T* restrict c, global const T* restrict a, global const int* restrict idx)
 {
   local T tile[TILE * TILE];

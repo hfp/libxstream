@@ -315,9 +315,9 @@ inline void syrk_accumulate(private T (*restrict acc)[RY], local T (*restrict lx
 
 
 # if defined(SYRK_SIMD) && (0 < SYRK_SIMD) && defined(INTEL) && (0 != INTEL)
-__attribute__((intel_reqd_sub_group_size(SYRK_SIMD)))
+REQD_SG_N(SYRK_SIMD)
 # endif
-__attribute__((reqd_work_group_size(BSX, BSY, 1))) kernel void syrk_panel(global T* restrict out,
+REQD_WG(BSX, BSY, 1) kernel void syrk_panel(global T* restrict out,
   global const T* restrict a, global const T* restrict b, global const T* restrict d, int m, int w, int r0, int c0,
   int k, int lda, int ldb, int trans, int twok, int hasd, T alpha, int upper, global T* restrict part, int kslice)
 {

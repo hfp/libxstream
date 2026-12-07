@@ -7,9 +7,10 @@
 * Further information: https://github.com/hfp/libxstream/                     *
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
+#include "../../../libxstream/opencl/libxstream_common.h"
 
 /* squared Frobenius norm per block, as DBCSR computes it on the host (DDOT) */
-__attribute__((reqd_work_group_size(WG, 1, 1))) kernel void FN(global const double* restrict mat,
+REQD_WG(WG, 1, 1) kernel void FN(global const double* restrict mat,
   global const int* restrict offsets, global const int* restrict nelems, global float* restrict norms)
 {
   local double buf[WG]; /* WG is a power of two */

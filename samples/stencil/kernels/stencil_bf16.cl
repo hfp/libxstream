@@ -25,7 +25,7 @@
  *   local  = (SG, WG_M_TILES, 1)
  */
 #if defined(INTEL) && (2 <= INTEL)
-__attribute__((reqd_work_group_size(SG, WG_M_TILES, 1)))
+REQD_WG(SG, WG_M_TILES, 1)
 #endif
 REQD_SG kernel void stencil_apply(
   global const STENCIL_D_ELEM* restrict dk_x,
@@ -282,7 +282,7 @@ REQD_SG kernel void stencil_apply(
  *   local  = (SG, M_TILES, 1)
  */
 #if defined(INTEL) && (2 <= INTEL)
-__attribute__((reqd_work_group_size(SG, M_TILES, 1)))
+REQD_WG(SG, M_TILES, 1)
 #endif
 REQD_SG kernel void stencil_apply_tti(
   global const ushort* restrict dk_i,

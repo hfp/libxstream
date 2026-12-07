@@ -304,7 +304,7 @@
   } while (0)
 
 #if defined(WG) && (0 < WG)
-__attribute__((reqd_work_group_size(WG, 1, 1))) REQD_SG
+REQD_WG(WG, 1, 1) REQD_SG
 #endif
 kernel void
 dbm_multiply(double alpha, int itask, int ntasks, int size, int param_format,

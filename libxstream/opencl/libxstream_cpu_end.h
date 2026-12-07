@@ -63,4 +63,7 @@ LIBXS_PRAGMA_DIAG_POP()
 #undef UNROLL_FORCE
 #undef UNROLL_AUTO
 #undef SIMD_COLLAPSE
-#undef __attribute__
+#undef REQD_WG
+#undef REQD_SG_N
+#undef INLINE_FORCE
+#undef OVERLOADABLE
