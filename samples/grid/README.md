@@ -80,8 +80,9 @@ of 32-bit indices) and decoded by the work-groups as they walk them
 (`opencl/libxstream_pack.h`).
 Integration uses the same model: persistent engines take tasks from a queue and
 give each task lanes by its size; a task's lanes reduce its rows in a fixed order, and each block's part is owned by one work-item, hence
-no atomics either. Distributed grids and tasks with a border mask use CP2K's CPU
-backend (CP2K's rules).
+no atomics either. Distributed grids run on the device: a task contributes to the
+points the local grid holds. A task list with a border mask (some distributed
+grids) still uses CP2K's CPU backend (CP2K's rules).
 
 | Environment | Default | Description                                         |
 |-------------|---------|-----------------------------------------------------|

@@ -80,14 +80,15 @@ typedef struct {
 } grid_opencl_config_t;
 
 typedef struct {
-  int npts[3], ntiles[3], tile_base;
+  int npts[3], ntiles[3], tile_base; /* local grid (distributed grids: halo included) */
+  int per[4], sh[4]; /* period (npts_global) and index of the local point 0 in it (kernel arguments int4) */
   double dhi[16]; /* inverse of dh (kernel argument double16) */
   int unit_base, nunits, red_base, nred; /* collocate: chunks of the tile lists, tiles of several chunks */
   double dh[16]; /* plain doubles: cl_double16 is over-aligned for calloc'ed memory (aligned moves fault) */
 } grid_opencl_level_t;
 
 typedef struct {
-  grid_cpu_task_list* cpu; /* distributed grids and border tasks (CPU backend), NULL otherwise */
+  grid_cpu_task_list* cpu; /* border tasks (CPU backend), NULL otherwise */
   int tile[3];
   libxstream_stream_t *stream, *copy; /* kernels, and the transfers overlapping them */
   libxstream_event_t** event; /* per level: grid computed or uploaded; the last one: pab uploaded or hab computed */
@@ -157,17 +158,22 @@ static int grid_opencl_pmod(const int a, const int n)
 }
 
 
-/* Squared distance to the nearest covered point of each tile (-1: not covered), h = 0 if unknown. */
+/**
+ * Squared distance to the nearest covered point of each tile (-1: not covered), h = 0 if unknown. The local grid
+ * holds n points from the index o of the periodic grid (period p): points elsewhere belong to no tile.
+ */
 static void grid_opencl_reach(const int lo, const int hi, const double s, const int cell, const int c, const double h,
-  const int n, const int size, const int ntiles, double* d2)
+  const int n, const int p, const int o, const int size, const int ntiles, double* d2)
 {
-  int u, t, g = grid_opencl_pmod(lo, n);
+  int u, t, g = grid_opencl_pmod(lo - o, p);
   for (t = 0; t < ntiles; ++t) d2[t] = -1.0;
   for (u = lo; u <= hi; ++u) { /* distance to rp, or to the cell [c, c + 1] holding rp (cell model) */
-    const double d = (0 == cell ? (u - s) : (double)LIBXS_MAX(0, LIBXS_MAX(c - u, u - c - 1))) * h, dd = d * d;
-    t = g / size;
-    if (0 > d2[t] || dd < d2[t]) d2[t] = dd;
-    if (++g == n) g = 0;
+    if (g < n) {
+      const double d = (0 == cell ? (u - s) : (double)LIBXS_MAX(0, LIBXS_MAX(c - u, u - c - 1))) * h, dd = d * d;
+      t = g / size;
+      if (0 > d2[t] || dd < d2[t]) d2[t] = dd;
+    }
+    if (++g == p) g = 0;
   }
 }
 
@@ -526,13 +532,11 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
   assert(NULL != tl->levels);
   for (level = 0; level < nlevels; ++level) {
     grid_opencl_level_t* const lv = &tl->levels[level];
-    for (k = 0; k < 3; ++k) {
-      if (npts_local[3 * level + k] != npts_global[3 * level + k] || 0 != shift_local[3 * level + k] ||
-          0 != border_width[3 * level + k])
-      {
-        tl->delegate = 1; /* distributed grid */
-      }
+    for (k = 0; k < 3; ++k) { /* distributed grid: local point l is the point l + shift_local of the global grid */
+      lv->per[k] = npts_global[3 * level + k];
+      lv->sh[k] = grid_opencl_pmod(shift_local[3 * level + k], lv->per[k]);
       lv->npts[k] = npts_local[3 * level + k];
+      assert(lv->npts[k] <= lv->per[k]);
       lv->ntiles[k] = (lv->npts[k] + tl->tile[k] - 1) / tl->tile[k];
       maxtiles = imax(maxtiles, lv->ntiles[k]);
     }
@@ -548,7 +552,7 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
   }
   if (0 != tl->delegate) { /* the CPU backend's task list only for what the device does not handle */
     if (0 != grid_opencl_config.window) { /* the CPU backend has no window: energy and forces would not match */
-      fprintf(stderr, "ERROR GRID/OpenCL: GRID_WINDOW needs grids without distribution and borders\n");
+      fprintf(stderr, "ERROR GRID/OpenCL: GRID_WINDOW needs tasks without border masks\n");
       abort();
     }
     grid_cpu_create_task_list(ortho, ntasks, nlevels, natoms, nkinds, nblocks, block_offsets,
@@ -724,7 +728,7 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
               int t0, t1, t2;
               for (j = 0; j < 3; ++j) {
                 grid_opencl_reach(bt[j], bt[3 + j], gt[j], cell, bt[6 + j], 0 != tl->ortho ? fabs(dl[4 * j]) : 0.0,
-                  lv->npts[j], tl->tile[j], lv->ntiles[j], dc + j * maxtiles);
+                  lv->npts[j], lv->per[j], lv->sh[j], tl->tile[j], lv->ntiles[j], dc + j * maxtiles);
               }
               for (t2 = 0; t2 < lv->ntiles[2]; ++t2) {
                 const double z2 = dc[2 * maxtiles + t2];
@@ -1113,6 +1117,8 @@ void grid_gpu_collocate_task_list(const grid_gpu_task_list* ptr, const enum grid
       result |= grid_opencl_arg(kernels->second, 19, tl->unit_pos_dev, NULL);
       result |= grid_opencl_arg(kernels->second, 20, tl->unit_prev_dev, NULL);
       result |= clSetKernelArg(kernels->second, 21, sizeof(cl_int), &tl->tile_nhead);
+      result |= clSetKernelArg(kernels->second, 22, sizeof(cl_int4), lv->per);
+      result |= clSetKernelArg(kernels->second, 23, sizeof(cl_int4), lv->sh);
       if (0 < global[0]) {
         result |= libxstream_opencl_launch_work(stream, kernels->second, 3, NULL, global, local, 0, NULL, NULL, 0, 0);
       }
@@ -1220,6 +1226,8 @@ void grid_gpu_integrate_task_list(const grid_gpu_task_list* ptr, const bool comp
       result |= grid_opencl_arg(kernels->first, 14, tl->queue_dev, NULL);
       result |= grid_opencl_arg(kernels->first, 15, tl->gauss_dev, NULL);
       result |= grid_opencl_arg(kernels->first, 16, tl->gofs_dev, NULL);
+      result |= clSetKernelArg(kernels->first, 17, sizeof(cl_int4), lv->per);
+      result |= clSetKernelArg(kernels->first, 18, sizeof(cl_int4), lv->sh);
       global = (size_t)nengines * local; /* persistent engines: the queue distributes the tasks */
       if (grids[level]->host_buffer != grids[level]->device_buffer) {
         result |= libxstream_stream_wait_event(tl->stream, tl->event[level]);

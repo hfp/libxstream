@@ -24,7 +24,7 @@
 #define GRID_ICASE(N) \
   case N: \
     for (r = lane - myoff; r < nitems && 0 < gt[4]; r += myw) { \
-      grid_item(r, N, n0, n1, n2, dh, dhi, gt, gauss + gofs[mytask], bt, \
+      grid_item(r, N, n0, n1, n2, per, sh, dh, dhi, gt, gauss + gofs[mytask], bt, \
         grid + grid_offset, mine, mineu); \
     } \
     break;
@@ -43,6 +43,17 @@ static inline int grid_wrap(const int u, const int n)
 }
 
 
+/**
+ * First part of the row range [x, ...] that the local grid holds (local extent n, local point 0 at the index o of
+ * the periodic grid, period p): parts start at the images of o and hold n points. Not distributed (n == p): the
+ * whole range is one part.
+ */
+static inline int grid_part(const int x, const int n, const int o, const int p)
+{
+  return (n < p ? grid_image(o, x - n + 1, p) : x);
+}
+
+
 /* Width of a task (lanes): the smallest power of two with at most ROWS rows per lane */
 static inline int grid_width(const int nitems)
 {
@@ -53,10 +64,11 @@ static inline int grid_width(const int nitems)
 
 
 /* Adds a row to the partial C_xyz of a lane (general cells: in lattice coordinates). Inlined with a constant
- * lp (switch), the loops unroll and the arrays stay in registers: a runtime bound puts them on the stack. */
-static inline void grid_item(const int r, const int lp, const int n0, const int n1, const int n2,
-  const double16 dh, const double16 dhi, global const double* restrict gt, global const double* restrict gx,
-  global const int* restrict bt,
+ * lp (switch), the loops unroll and the arrays stay in registers: a runtime bound puts them on the stack.
+ * Only points the local grid holds count (n0, n1, n2; local point 0 at the index sh of the periodic grid). */
+static inline void grid_item(const int r, const int lp, const int n0, const int n1, const int n2, const int4 per,
+  const int4 sh, const double16 dh, const double16 dhi, global const double* restrict gt,
+  global const double* restrict gx, global const int* restrict bt,
   global const double* restrict grid, local double* restrict part, local float* restrict partu)
 {
   const int ny = bt[4] - bt[1] + 1;
@@ -74,14 +86,15 @@ static inline void grid_item(const int r, const int lp, const int n0, const int 
   int k, lx, ly, lz, valid = 0;
 #if GRID_ORTHO
   const int u1 = bt[1] + r % ny, u2 = bt[2] + r / ny;
+  const int g1 = grid_wrap(u1 - sh.y, per.y), g2 = grid_wrap(u2 - sh.z, per.z);
   const double h0 = dh.s0, dy = grid_dist(u1, bt[7], dh.s4, gt[9]), dz = grid_dist(u2, bt[8], dh.s8, gt[10]);
   const int2 rg = grid_row_range(u1, u2, s0, s1, s2, rmax, bt[6], bt[7], bt[8], dh, dhi);
-  if (rg.x <= rg.y) {
-    global const double* const row = grid + ((size_t)grid_wrap(u2, n2) * n1 + grid_wrap(u1, n1)) * n0;
+  if (rg.x <= rg.y && g1 < n1 && g2 < n2) { /* the row is local */
+    global const double* const row = grid + ((size_t)g2 * n1 + g1) * n0;
     global const double* const gy = gx + (bt[3] - bt[0] + 1);
     global const double* const gz = gy + (bt[4] - bt[1] + 1);
     double py = gy[u1 - bt[1]] * gz[u2 - bt[2]], pz = 1.0;
-    int u0, g = grid_wrap(rg.x, n0);
+    int u0, b;
 #if WINDOW
     const float wc = (float)((rmax * rmax - dy * dy - dz * dz) * winv), wv = (float)winv; /* t = wc - dx^2 wv */
 #endif
@@ -89,30 +102,35 @@ static inline void grid_item(const int r, const int lp, const int n0, const int 
 #if WU
     UNROLL_AUTO for (k = 0; k <= lp; ++k) mu[k] = 0.0;
 #endif
-    for (u0 = rg.x; u0 <= rg.y; ++u0) { /* the range of the row: no mask */
-      const double dx = grid_dist(u0, bt[6], h0, gt[8]); /* not incremental: summed steps err */
-      double p = row[g] * gx[u0 - bt[0]];
+    for (b = grid_part(rg.x, n0, sh.x, per.x); b <= rg.y; b += per.x) { /* local parts of the range */
+      const int lo = max(rg.x, b), hi = (n0 < per.x ? min(rg.y, b + n0 - 1) : rg.y);
+      int g = grid_wrap(lo - sh.x, per.x);
+      for (u0 = lo; u0 <= hi; ++u0) { /* no mask */
+        const double dx = grid_dist(u0, bt[6], h0, gt[8]); /* not incremental: summed steps err */
+        double p = row[g] * gx[u0 - bt[0]];
 #if WU
-      float pu; /* weight w'(r) / r */
-      const float dxf = (float)dx;
+        float pu; /* weight w'(r) / r */
+        const float dxf = (float)dx;
 #endif
 #if WINDOW
-      { const float dxw = (float)dx, wt = wc - dxw * dxw * wv;
+        { const float dxw = (float)dx, wt = wc - dxw * dxw * wv;
 #  if WU
-        pu = (float)p * (-2.0f * wv * grid_window_d(wt));
+          pu = (float)p * (-2.0f * wv * grid_window_d(wt));
 #  endif
-        p *= (double)grid_window(wt);
-      }
+          p *= (double)grid_window(wt);
+        }
 #endif
-      UNROLL_AUTO for (k = 0; k <= lp; ++k) {
-        m[k] += p;
-        p *= dx;
+        UNROLL_AUTO for (k = 0; k <= lp; ++k) {
+          m[k] += p;
+          p *= dx;
 #if WU
-        mu[k] += pu;
-        pu *= dxf;
+          mu[k] += pu;
+          pu *= dxf;
 #endif
+        }
+        if (++g == per.x) g = 0;
       }
-      if (++g == n0) g = 0;
+      if (n0 == per.x) break; /* one part */
     }
     UNROLL_AUTO for (k = 0; k <= lp; ++k) {
       ty[k] = py;
@@ -128,10 +146,11 @@ static inline void grid_item(const int r, const int lp, const int n0, const int 
   }
 #else
   const int u1 = bt[1] + r % ny, u2 = bt[2] + r / ny;
+  const int g1 = grid_wrap(u1 - sh.y, per.y), g2 = grid_wrap(u2 - sh.z, per.z);
   const int2 rg = grid_row_range(u1, u2, s0, s1, s2, rmax, bt[6], bt[7], bt[8], dh, dhi);
   (void)gx; /* no tables: the Gaussian of a general cell does not factor along the axes */
-  if (rg.x <= rg.y) { /* lattice moments along the row, the Gaussian by recurrence (|d|^2 is quadratic in u0) */
-    global const double* const row = grid + ((size_t)grid_wrap(u2, n2) * n1 + grid_wrap(u1, n1)) * n0;
+  if (rg.x <= rg.y && g1 < n1 && g2 < n2) { /* lattice moments along the row (local), the Gaussian by recurrence */
+    global const double* const row = grid + ((size_t)g2 * n1 + g1) * n0;
     const double f1 = u1 - s1, f2 = u2 - s2, a00 = dh.s0 * dh.s0 + dh.s1 * dh.s1 + dh.s2 * dh.s2;
     const double wx = f1 * dh.s3 + f2 * dh.s6, wy = f1 * dh.s4 + f2 * dh.s7, wz = f1 * dh.s5 + f2 * dh.s8;
     const double q = exp(-2.0 * zetp * a00);
@@ -140,48 +159,53 @@ static inline void grid_item(const int r, const int lp, const int n0, const int 
     const float w2 = (float)(2.0 * a00 * winv), wv = (float)winv; /* second difference of t along the row */
     float wt = 0.0f, wd = 0.0f; /* window: t along the row and its difference (quadratic in u0) */
 #endif
-    int u0, g = grid_wrap(rg.x, n0);
+    int u0, b;
     UNROLL_AUTO for (k = 0; k <= lp; ++k) m[k] = 0.0;
 #if WU
     UNROLL_AUTO for (k = 0; k <= lp; ++k) mu[k] = 0.0;
 #endif
-    for (u0 = rg.x; u0 <= rg.y; ++u0) {
-      const double f0 = u0 - s0;
-      double p;
+    for (b = grid_part(rg.x, n0, sh.x, per.x); b <= rg.y; b += per.x) { /* local parts (|d|^2 quadratic in u0) */
+      const int lo = max(rg.x, b), hi = (n0 < per.x ? min(rg.y, b + n0 - 1) : rg.y);
+      int g = grid_wrap(lo - sh.x, per.x);
+      for (u0 = lo; u0 <= hi; ++u0) {
+        const double f0 = u0 - s0;
+        double p;
 #if WU
-      float pu; /* weight w'(r) / r */
-      const float f0f = (float)f0;
+        float pu; /* weight w'(r) / r */
+        const float f0f = (float)f0;
 #endif
-      if (0 == ((u0 - rg.x) & 31)) { /* start, and restart: the recurrence drifts on long rows */
-        const double dx = f0 * dh.s0 + wx, dy = f0 * dh.s1 + wy, dz = f0 * dh.s2 + wz;
-        const double r2 = dx * dx + dy * dy + dz * dz, dr2 = 2.0 * (dx * dh.s0 + dy * dh.s1 + dz * dh.s2) + a00;
-        ex = exp(-zetp * r2);
-        rx = exp(-zetp * dr2);
+        if (0 == ((u0 - lo) & 31)) { /* start, and restart: the recurrence drifts on long rows */
+          const double dx = f0 * dh.s0 + wx, dy = f0 * dh.s1 + wy, dz = f0 * dh.s2 + wz;
+          const double r2 = dx * dx + dy * dy + dz * dz, dr2 = 2.0 * (dx * dh.s0 + dy * dh.s1 + dz * dh.s2) + a00;
+          ex = exp(-zetp * r2);
+          rx = exp(-zetp * dr2);
 #if WINDOW
-        wt = (float)((rmax * rmax - r2) * winv);
-        wd = (float)(-dr2 * winv);
+          wt = (float)((rmax * rmax - r2) * winv);
+          wd = (float)(-dr2 * winv);
 #endif
-      }
-      p = row[g] * ex;
+        }
+        p = row[g] * ex;
 #if WINDOW
 #  if WU
-      pu = (float)p * (-2.0f * wv * grid_window_d(wt));
+        pu = (float)p * (-2.0f * wv * grid_window_d(wt));
 #  endif
-      p *= (double)grid_window(wt);
-      wt += wd;
-      wd -= w2;
+        p *= (double)grid_window(wt);
+        wt += wd;
+        wd -= w2;
 #endif
-      UNROLL_AUTO for (k = 0; k <= lp; ++k) {
-        m[k] += p;
-        p *= f0;
+        UNROLL_AUTO for (k = 0; k <= lp; ++k) {
+          m[k] += p;
+          p *= f0;
 #if WU
-        mu[k] += pu;
-        pu *= f0f;
+          mu[k] += pu;
+          pu *= f0f;
 #endif
+        }
+        ex *= rx;
+        rx *= q;
+        if (++g == per.x) g = 0;
       }
-      ex *= rx;
-      rx *= q;
-      if (++g == n0) g = 0;
+      if (n0 == per.x) break; /* one part */
     }
     UNROLL_AUTO for (k = 0; k <= lp; ++k) {
       ty[k] = py;
@@ -228,7 +252,8 @@ kernel REQD_WG(ENGINE, 1, 1) REQD_SG void grid_integrate_coef(
   const int ntasks, global const int* restrict level_task, global const double* restrict geo,
   global const int* restrict box, global const int* restrict cinfo,
   global const double* restrict grid, const int grid_offset, global double* restrict coef,
-  global int* restrict queue, global const double* restrict gauss, global const int* restrict gofs)
+  global int* restrict queue, global const double* restrict gauss, global const int* restrict gofs,
+  const int4 per, const int4 sh)
 {
   local double part[ENGINE * NCOEF];
 #if WU
