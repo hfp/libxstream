@@ -160,56 +160,83 @@ static inline void grid_item(const int r, const int lp, const int n0, const int 
     const double f1 = u1 - s1, f2 = u2 - s2, a00 = dh.s0 * dh.s0 + dh.s1 * dh.s1 + dh.s2 * dh.s2;
     const double wx = f1 * dh.s3 + f2 * dh.s6, wy = f1 * dh.s4 + f2 * dh.s7, wz = f1 * dh.s5 + f2 * dh.s8;
     const double q = exp(-2.0 * zetp * a00);
-    double ex = 0.0, rx = 0.0, py = 1.0, pz = 1.0;
+    double ex = 0.0, rx = 0.0, ec = 0.0, rb = 0.0, py = 1.0, pz = 1.0; /* ec, rb: backward start (turn) */
 #if WINDOW
     const float w2 = (float)(2.0 * a00 * winv), wv = (float)winv; /* second difference of t along the row */
-    float wt = 0.0f, wd = 0.0f; /* window: t along the row and its difference (quadratic in u0) */
+    float wt = 0.0f, wd = 0.0f, wtc = 0.0f, wdb = 0.0f; /* window: t along the row and its difference */
 #endif
-    int u0, b;
+    /* the row's point closest to rp (minimum of |d|^2 along the row): a start, hence single precision */
+    const float uc = (float)s0 - (float)(dh.s0 * wx + dh.s1 * wy + dh.s2 * wz) / (float)a00;
+    int b;
     UNROLL_AUTO for (k = 0; k <= lp; ++k) m[k] = 0.0;
 #if WU
     UNROLL_AUTO for (k = 0; k <= lp; ++k) mu[k] = 0.0;
 #endif
     for (b = grid_part(rg.x, nx, sh.x + xl, per.x); b <= rg.y; b += per.x) { /* local parts (|d|^2 quadratic in u0) */
       const int lo = max(rg.x, b), hi = (nx < per.x ? min(rg.y, b + nx - 1) : rg.y);
-      int g = grid_wrap(lo - sh.x, per.x);
-      for (u0 = lo; u0 <= hi; ++u0) {
-        const double f0 = u0 - s0;
-        double p;
-#if WU
-        float pu; /* weight w'(r) / r */
-        const float f0f = (float)f0;
-#endif
-        if (0 == ((u0 - lo) & 31)) { /* start, and restart: the recurrence drifts on long rows */
-          const double dx = f0 * dh.s0 + wx, dy = f0 * dh.s1 + wy, dz = f0 * dh.s2 + wz;
-          const double r2 = dx * dx + dy * dy + dz * dz, dr2 = 2.0 * (dx * dh.s0 + dy * dh.s1 + dz * dh.s2) + a00;
-          ex = exp(-zetp * r2);
-          rx = exp(-zetp * dr2);
+      /* centre-out: c..hi, then c-1..lo; exp's error grows with its argument, which is small near rp */
+      const int c = clamp((int)floor(uc + 0.5f), lo, hi);
+      int d;
+      for (d = 0; d < 2; ++d) { /* direction: forward (du = 1), then backward from the values at c */
+        const int du = 1 - 2 * d, end = (0 == d ? (hi + 1) : (lo - 1));
+        const int gw = (0 == d ? per.x : -1), g0 = (0 == d ? 0 : (per.x - 1)); /* wrap: g == gw becomes g0 */
+        int u0 = c - d, t = 0, g = grid_wrap(c - d - sh.x, per.x);
+        if (0 != d) { /* c - 1 from the values at c */
+          ex = ec * rb;
+          rx = rb * q;
 #if WINDOW
-          wt = (float)((rmax * rmax - r2) * winv);
-          wd = (float)(-dr2 * winv);
+          wt = wtc + wdb;
+          wd = wdb - w2;
 #endif
         }
-        p = row[g] * ex;
+        for (; u0 != end; u0 += du) {
+          const double f0 = u0 - s0;
+          double p;
+#if WU
+          float pu; /* weight w'(r) / r */
+          const float f0f = (float)f0;
+#endif
+          if (0 == (t & 31) && (0 == d || 0 != t)) { /* start, and restart: the recurrence drifts on long rows */
+            const double dx = f0 * dh.s0 + wx, dy = f0 * dh.s1 + wy, dz = f0 * dh.s2 + wz;
+            const double r2 = dx * dx + dy * dy + dz * dz, dr2 = 2.0 * du * (dx * dh.s0 + dy * dh.s1 + dz * dh.s2) + a00;
+            ex = exp(-zetp * r2);
+            rx = exp(-zetp * dr2);
+#if WINDOW
+            wt = (float)((rmax * rmax - r2) * winv);
+            wd = (float)(-dr2 * winv);
+#endif
+            if (0 == t) { /* at c: the backward ratio follows, rx(c) rb(c) = q (no exp at the turn) */
+              ec = ex;
+              rb = q / rx;
+#if WINDOW
+              wtc = wt;
+              wdb = (float)((dr2 - 2.0 * a00) * winv);
+#endif
+            }
+          }
+          p = row[g] * ex;
 #if WINDOW
 #  if WU
-        pu = (float)p * (-2.0f * wv * grid_window_d(wt));
+          pu = (float)p * (-2.0f * wv * grid_window_d(wt));
 #  endif
-        p *= (double)grid_window(wt);
-        wt += wd;
-        wd -= w2;
+          p *= (double)grid_window(wt);
+          wt += wd;
+          wd -= w2;
 #endif
-        UNROLL_AUTO for (k = 0; k <= lp; ++k) {
-          m[k] += p;
-          p *= f0;
+          UNROLL_AUTO for (k = 0; k <= lp; ++k) {
+            m[k] += p;
+            p *= f0;
 #if WU
-          mu[k] += pu;
-          pu *= f0f;
+            mu[k] += pu;
+            pu *= f0f;
 #endif
+          }
+          ex *= rx;
+          rx *= q;
+          ++t;
+          g += du;
+          if (g == gw) g = g0;
         }
-        ex *= rx;
-        rx *= q;
-        if (++g == per.x) g = 0;
       }
       if (nx == per.x) break; /* one part */
     }
