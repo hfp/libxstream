@@ -53,6 +53,7 @@ typedef struct {
   int ortho, lmax, tile[3];
   int engine, rows; /* integrate only */
   int fp32, centred, window, sg;
+  int prune; /* collocate (orthorhombic) only */
 } grid_opencl_key_t;
 
 typedef struct {
@@ -70,8 +71,9 @@ typedef struct {
   int rows; /* GRID_ROWS: rows per lane before a task gets more lanes */
   int slots; /* GRID_SLOTS: engines per compute unit */
   int fp32; /* GRID_FP32: margin in bits below the truncation for single precision in the tails (<0: off) */
-  int centred; /* GRID_CENTRED: points within radius + h of rp (else CP2K's rules, as the CPU backend) */
+  int centred; /* GRID_CENTRED: points within radius + h of rp (default), 0: CP2K's rules (as the CPU backend) */
   int window; /* GRID_WINDOW: smooth window over the margin of the centred model (implies GRID_CENTRED) */
+  int prune; /* GRID_PRUNE: bits below a task's eps under which collocate skips a (tile, task) pair (<0: off) */
   int sg; /* GRID_SG: sub-group size the main kernels require (0: the compiler's choice) */
   int nunits; /* compute units */
   size_t localmem; /* local memory per work-group */
@@ -167,6 +169,47 @@ static void grid_opencl_reach(const int lo, const int hi, const double s, const 
     if (0 > d2[t] || dd < d2[t]) d2[t] = dd;
     if (++g == n) g = 0;
   }
+}
+
+
+/**
+ * Value of CP2K's radius criterion at the radius of a task (exp_radius_very_extended in ao_util.F, unit
+ * coefficients): the bound of the sum of the polynomial's terms about rp times the Gaussian. The radius is the
+ * upper end of CP2K's bisection, hence the value does not exceed CP2K's eps (EPS_RHO_RSPACE), which the
+ * task-list API does not pass.
+ */
+static double grid_opencl_eps(const int la_max, const int lb_max, const double ra[3], const double rb[3],
+  const double rp[3], const double zetp, const double prefactor, const double radius)
+{
+  double polycoef[21] = {0}, coef[21], sum = 0.0, rn = 1.0;
+  const double rad_a = sqrt((ra[0] - rp[0]) * (ra[0] - rp[0]) + (ra[1] - rp[1]) * (ra[1] - rp[1]) +
+                            (ra[2] - rp[2]) * (ra[2] - rp[2]));
+  const double rad_b = sqrt((rb[0] - rp[0]) * (rb[0] - rp[0]) + (rb[1] - rp[1]) * (rb[1] - rp[1]) +
+                            (rb[2] - rp[2]) * (rb[2] - rp[2]));
+  int lxa, lxb, i, j;
+  assert(la_max + lb_max <= 20); /* as CP2K */
+  for (lxa = 0; lxa <= la_max; ++lxa) {
+    for (lxb = 0; lxb <= lb_max; ++lxb) {
+      double bini = 1.0, s1 = 1.0;
+      for (i = 0; i <= la_max + lb_max; ++i) coef[i] = 0.0;
+      for (i = 0; i <= lxa; ++i) {
+        double binj = 1.0, s2 = 1.0;
+        for (j = 0; j <= lxb; ++j) {
+          coef[lxa + lxb - i - j] += bini * binj * s1 * s2;
+          binj = (binj * (lxb - j)) / (j + 1);
+          s2 *= rad_b;
+        }
+        bini = (bini * (lxa - i)) / (i + 1);
+        s1 *= rad_a;
+      }
+      for (i = 0; i <= lxa + lxb; ++i) polycoef[i] = fmax(polycoef[i], coef[i]);
+    }
+  }
+  for (i = 0; i <= la_max + lb_max; ++i) {
+    sum += polycoef[i] * rn;
+    rn *= radius;
+  }
+  return prefactor * sum * exp(-zetp * radius * radius);
 }
 
 
@@ -277,10 +320,13 @@ static void grid_opencl_init(void)
       grid_opencl_config.slots = (0 < slots ? slots : 8);
       { const char* const env_centred = getenv("GRID_CENTRED"), *const env_window = getenv("GRID_WINDOW");
         grid_opencl_config.window = (NULL != env_window && 0 != atoi(env_window) ? 1 : 0);
-        grid_opencl_config.centred = (NULL != env_centred && 0 != atoi(env_centred) ? 1 : grid_opencl_config.window);
+        grid_opencl_config.centred = (NULL == env_centred || 0 != atoi(env_centred) || 0 != grid_opencl_config.window);
       }
       { const char* const env_fp32 = getenv("GRID_FP32");
         grid_opencl_config.fp32 = (NULL != env_fp32 ? LIBXS_MIN(atoi(env_fp32), 24) : -1);
+      }
+      { const char* const env_prune = getenv("GRID_PRUNE");
+        grid_opencl_config.prune = (NULL != env_prune ? LIBXS_MIN(atoi(env_prune), 1000) : -1);
       }
       { /* 16 lanes where the device offers them: measured faster than the compiler's choice (SIMD32) */
         const char* const env_sg = getenv("GRID_SG");
@@ -323,6 +369,7 @@ static const grid_opencl_kernels_t* grid_opencl_kernels(const int kind, const in
   key.centred = grid_opencl_config.centred;
   key.window = grid_opencl_config.window;
   key.sg = grid_opencl_config.sg;
+  key.prune = (0 <= kind && 0 != ortho && 0 <= grid_opencl_config.prune ? 1 : 0);
   if (0 > kind) {
     key.engine = grid_opencl_config.engine;
     key.rows = grid_opencl_config.rows;
@@ -342,9 +389,9 @@ static const grid_opencl_kernels_t* grid_opencl_kernels(const int kind, const in
       const int l1 = lmax + imax(ld.la_max_diff, ld.lb_max_diff);
       snprintf(params, sizeof(params),
         "-DGRID_FUNC=%i -DGRID_ORTHO=%i -DNPAB=%i -DNCAB=%i -DLMAX1=%i -DLP1=%i -DTX=%i -DTY=%i -DTZ=%i -DFP32=%i "
-        "-DCENTRED=%i -DWINDOW=%i -DINTEL=%i -DSG=%i",
+        "-DCENTRED=%i -DWINDOW=%i -DPRUNE=%i -DINTEL=%i -DSG=%i",
         kind, ortho, ncoset(lmax), ncoset(l1), l1 + 1, 2 * l1 + 1, tile[0], tile[1], tile[2], key.fp32, key.centred,
-        key.window, (int)(0 != libxstream_opencl_config.device.intel), key.sg);
+        key.window, key.prune, (int)(0 != libxstream_opencl_config.device.intel), key.sg);
     }
     else {
       const int flags = -1 - kind;
@@ -413,11 +460,12 @@ static int grid_opencl_gauss(grid_opencl_task_list_t* tl, const grid_opencl_kern
 
 /**
  * Coefficient layout (offset and lp per task) of a kind of call, kept per task list: lp is the task's la_max plus
- * lb_max plus the call's raise dl, and a task takes nsets sets of coefficients. Computed and uploaded at the first
+ * lb_max plus the call's raise dl, and a task takes nsets sets of coefficients and extra values per degree
+ * (pruning bounds). Computed and uploaded at the first
  * call of a kind (asynchronous: the host copy is reused only after the call synchronizes).
  */
 static int* grid_opencl_cinfo(grid_opencl_task_list_t* tl, const int kind, const int dl, const int nsets,
-  size_t* ncoef)
+  const int extra, size_t* ncoef)
 {
   int* result = NULL;
   int i;
@@ -434,7 +482,7 @@ static int* grid_opencl_cinfo(grid_opencl_task_list_t* tl, const int kind, const
       const int lp = tl->lab[2 * i] + tl->lab[2 * i + 1] + dl;
       tl->cinfo[2 * i + 0] = (int)n;
       tl->cinfo[2 * i + 1] = lp;
-      n += (size_t)nsets * ncoset(lp);
+      n += (size_t)nsets * ncoset(lp) + (size_t)extra * (lp + 1);
     }
     if (NULL != tl->cinfo_dev[slot]) {
       grid_opencl_check(libxstream_stream_sync(tl->stream), "synchronization");
@@ -548,7 +596,7 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
       const double* const di = dh_inv + 9 * (level_list[i] - 1);
       const double* const dl0 = dh + 9 * (level_list[i] - 1);
       const int cell = (0 != ortho && 0 == grid_opencl_config.centred);
-      /* radius of the covered points: CP2K's rules (as the CPU backend) unless centred */
+      /* radius of the covered points: radius + h about rp (centred), else CP2K's rules (as the CPU backend) */
       const double rmax = (0 != grid_opencl_config.centred ? (radius_list[i] + grid_sphere_spacing(dl0))
                            : (0 != cell ? grid_sphere_radius(grid_sphere_index(radius_list[i],
                                             fmin(dl0[0], fmin(dl0[4], dl0[8]))), fmin(dl0[0], fmin(dl0[4], dl0[8])))
@@ -620,6 +668,11 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
       /* Gaussian at most 2^(24-m) of its value at the radius: single precision errs below the truncation */
       gt[5] = LIBXS_MAX(radius_list[i] * radius_list[i] - (24 - grid_opencl_config.fp32) * log(2.0) / zetp, 0.0);
 
+      /* pruning threshold: 2^-m of the eps that CP2K's radius implies (unit coefficients, see grid_opencl_eps) */
+      gt[11] = (0 != ortho && 0 <= grid_opencl_config.prune
+                  ? ldexp(grid_opencl_eps(la_max, lb_max, ra, td + 3, td + 6, zetp, exp(-zeta * f * rab2),
+                            radius_list[i]), -grid_opencl_config.prune)
+                  : 0.0);
       for (k = 0; k < 9; ++k) dh_max = fmax(dh_max, fabs(dh[9 * (level_list[i] - 1) + k]));
       if (2.0 * radius_list[i] < dh_max) gt[4] = 0.0; /* as CPU: skip a task narrower than the grid */
     }
@@ -1003,7 +1056,9 @@ void grid_gpu_collocate_task_list(const grid_gpu_task_list* ptr, const enum grid
     int result = EXIT_SUCCESS, i, level;
     int* cinfo_dev;
     offload_activate_chosen_device();
-    cinfo_dev = grid_opencl_cinfo(tl, (int)func, ld.la_max_diff + ld.lb_max_diff, 1, &ncoef);
+    /* pruning: per degree the sum of |C_xyz| and its product with the peak of r^n exp(-zetp r^2) */
+    const int extra = (0 != tl->ortho && 0 <= grid_opencl_config.prune ? 2 : 0);
+    cinfo_dev = grid_opencl_cinfo(tl, (int)func, ld.la_max_diff + ld.lb_max_diff, 1, extra, &ncoef);
     if (tl->ncoef < ncoef || NULL == tl->coef_dev) {
       if (NULL != tl->coef_dev) {
         result |= libxstream_stream_sync(tl->stream);
@@ -1121,7 +1176,7 @@ void grid_gpu_integrate_task_list(const grid_gpu_task_list* ptr, const bool comp
     int result = EXIT_SUCCESS, i, level;
     int* cinfo_dev;
     offload_activate_chosen_device();
-    cinfo_dev = grid_opencl_cinfo(tl, -1 - flags, ld.la_max_diff + ld.lb_max_diff, nsets, &ncoef);
+    cinfo_dev = grid_opencl_cinfo(tl, -1 - flags, ld.la_max_diff + ld.lb_max_diff, nsets, 0, &ncoef);
     if (tl->ncoef < ncoef || NULL == tl->coef_dev) {
       if (NULL != tl->coef_dev) {
         result |= libxstream_stream_sync(tl->stream);

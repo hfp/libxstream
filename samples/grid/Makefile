@@ -93,16 +93,20 @@ $(DEPDIR)/src/libxstream_syrk_kernels.h $(DEPDIR)/src/libxstream_ozaki_kernels.h
 	@$(FLOCK) $(DEPDIR) "$(MAKE) --no-print-directory kernels"
 
 # CP2K's unit test, then each sample task recorded as task list (collocate and
-# integrate) by the reference backend and replayed by every other backend
+# integrate) by the reference backend and replayed by every other backend.
+# The references follow CP2K's point set (GRID_CENTRED=0), not the default of grid_opencl.c.
 TESTBACKENDS ?= ref cpu $(if $(filter-out 0,$(CUDA) $(OPENCL)),gpu)
 # A recorded list holds TESTCOPIES copies of a sample task, whose equal contributions to a point carry
 # the same rounding: the relative tolerance grows with them (if the miniapp takes --tolerance).
 TESTCOPIES := 50
 TESTTOL ?= $(TESTCOPIES)e-12
+# The OpenCL backend collocates once more with GRID_PRUNE (bits below a task's eps): exercises the bounds and
+# the skip; 2^-TESTPRUNE of the eps stays far below the tolerance (a check of the path, not a calibration).
+TESTPRUNE ?= 20
 TESTDIR := $(BLDDIR)/tasklists
 .PHONY: test
 test: miniapp
-	@$(abspath $(UNITTEST)) $(CP2K_ROOT)/
+	@GRID_CENTRED=0 $(abspath $(UNITTEST)) $(CP2K_ROOT)/
 	@rm -rf $(TESTDIR) && mkdir -p $(TESTDIR)
 	@cd $(TESTDIR) && for TASK in $(GRIDDIR)/sample_tasks/*.task; do \
 		NAME=$$(basename $${TASK} .task); \
@@ -115,11 +119,18 @@ test: miniapp
 	@cd $(TESTDIR) && TOL=$$($(abspath $(MINIAPP)) 2>&1 | grep -q -- --tolerance && echo "--tolerance $(TESTTOL)"); \
 	for FILE in *.tasklist; do \
 		for BACKEND in $(TESTBACKENDS); do \
-			OUTPUT=$$($(abspath $(MINIAPP)) --backend $${BACKEND} $${TOL} $(TESTARG) \
+			OUTPUT=$$(GRID_CENTRED=0 $(abspath $(MINIAPP)) --backend $${BACKEND} $${TOL} $(TESTARG) \
 				$${FILE} 2>&1) || { echo "$${OUTPUT}"; exit 1; }; \
 			echo "$${OUTPUT}" | grep "^Task list"; \
 		done; \
 	done
+	$(if $(filter gpu,$(TESTBACKENDS)),@cd $(TESTDIR) && \
+	TOL=$$($(abspath $(MINIAPP)) 2>&1 | grep -q -- --tolerance && echo "--tolerance $(TESTTOL)"); \
+	for FILE in *_grid_collocate_*.tasklist; do \
+		OUTPUT=$$(GRID_CENTRED=0 GRID_PRUNE=$(TESTPRUNE) $(abspath $(MINIAPP)) --backend gpu $${TOL} $(TESTARG) \
+			$${FILE} 2>&1) || { echo "$${OUTPUT}"; exit 1; }; \
+		echo "$${OUTPUT}" | grep "^Task list" | sed "s/^/GRID_PRUNE=$(TESTPRUNE): /"; \
+	done)
 
 .PHONY: clean
 clean:
