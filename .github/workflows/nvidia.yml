@@ -25,6 +25,12 @@ on:
       env:
         description: "Environment for all steps, e.g., LIBXSTREAM_VERBOSE=2"
         default: ""
+      cases:
+        description: "Ozaki cases (tests/ozaki.sh), an extended regular expression; all if empty"
+        default: ""
+      dump:
+        description: "Ozaki cases whose kernels are kept (ozaki-logs artifact, dumps); none if empty"
+        default: ""
 
 jobs:
   OpenCL:
@@ -168,6 +174,8 @@ jobs:
         # Blackwell, Blackwell Ultra and Rubin (as sm_103, which LLVM targets from 21 on) for the fifth-generation MMA (tcgen05)
         GPUS: ${{ github.event.inputs.gpus || 'nvidia/h100-pcie nvidia/gh200-480gb nvidia/b200 nvidia/b300 nvidia/vr200:sm_103' }}
         LOGS: ${{ runner.temp }}/ozaki
+        CASES: ${{ github.event.inputs.cases }}
+        DUMP: ${{ github.event.inputs.dump }}
         META: "PoCL 7.2 with LLVM ${{ env.POCL_LLVM }}, PantheonSim 0.2.1"
       run: |
         STATUS=0

@@ -30,6 +30,12 @@ on:
       env:
         description: "Environment for all steps, e.g., LIBXSTREAM_VERBOSE=2"
         default: ""
+      cases:
+        description: "Ozaki cases (tests/ozaki.sh), an extended regular expression; all if empty"
+        default: ""
+      dump:
+        description: "Ozaki cases whose kernels are kept (ozaki-logs artifact, dumps); none if empty"
+        default: ""
 
 jobs:
   OpenCL:
@@ -200,6 +206,8 @@ jobs:
       env:
         OZAKI_GPUS: amd/mi250x amd/mi300x amd/mi350x amd/rx7900xtx amd/rx9070xt
         LOGS: ${{ runner.temp }}/ozaki
+        CASES: ${{ github.event.inputs.cases }}
+        DUMP: ${{ github.event.inputs.dump }}
         META: "ROCm 7.2.4, PantheonSim 0.2.1"
       run: |
         STATUS=0

@@ -57,6 +57,13 @@
 # counts depend on (toolchain, simulator). A target the LLVM behind PoCL does
 # not know (POCL_LLVM, else read from PoCL's platform version) fails as a whole.
 # The exit status is non-zero if a run failed.
+#
+# DUMP selects cases like CASES (default: none) whose kernels are kept, in
+# LOGS/dumps/<target>/<case>: what LIBXSTREAM_DUMP=2 writes (<program>.cl, the
+# instanced source, and <program>.dump, the program binary, which is a code
+# object on AMD), and on a simulated NVIDIA GPU the PTX PoCL built, from a
+# kernel cache of the case's own. LIBXSTREAM_DEBUG=0 keeps the build that of
+# any other run, hence a dumped case is counted and checked like the others.
 ###############################################################################
 
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -295,6 +302,14 @@ for SPEC in ${GPUS}; do
     WGMMA=${WGMMA:-${TCGEN05}}
     RESULT=""
     export POCL_CACHE_DIR=${CACHE}
+    # where the case's kernels are kept (none: not dumped), and what keeps them
+    DUMPDIR="" DUMPENV=""
+    if [ -n "${DUMP}" ] && grep -qE "${DUMP}" <<< "${NAME}"; then
+      DUMPDIR=${LOGS}/dumps/${TARGET}/${NAME}
+      DUMPENV="LIBXSTREAM_DUMP=2 LIBXSTREAM_DEBUG=0"
+      export POCL_CACHE_DIR=${CACHE}-${NAME}
+      mkdir -p "${DUMPDIR}" || exit 1
+    fi
     if [ 2 = "${WGMMA}" ]; then
       export POCL_CACHE_DIR=${CACHE}-${NAME}
       # unpatched, the fifth generation spins on mbarriers nothing arrives at, hence a step budget,
@@ -314,16 +329,20 @@ for SPEC in ${GPUS}; do
     if [ -z "${RESULT}" ] && [ "local" = "${GPU}" ]; then
       CODE=0
       # shellcheck disable=SC2086
-      env ${SETENV} "${BIN}/ozaki.x" "${N}" > "${LOG}" 2>&1 || CODE=$?
+      (cd "${DUMPDIR:-.}" && exec env ${SETENV} ${DUMPENV} "${BIN}/ozaki.x" "${N}") > "${LOG}" 2>&1 || CODE=$?
     elif [ -z "${RESULT}" ]; then
-      printf '%s|ozaki.x|%s|%s\n' "${NAME}" "${SETENV}" "${N}" > "${BIN}/case"
-      CASES="" CASELIST=${BIN}/case "${ROOT}/scripts/tool_collect.sh" count "${BIN}/out" > /dev/null 2>&1
+      printf '%s|ozaki.x|%s|%s\n' "${NAME}" "${SETENV} ${DUMPENV}" "${N}" > "${BIN}/case"
+      (cd "${DUMPDIR:-.}" && CASES="" CASELIST=${BIN}/case exec "${ROOT}/scripts/tool_collect.sh" count "${BIN}/out") > /dev/null 2>&1
       mv "${BIN}/out/logs/count-${TARGET}-${NAME}.log" "${LOG}" 2> /dev/null
       if [ -s "${BIN}/out/counts.tsv" ]; then
         tail -n +2 "${BIN}/out/counts.tsv" >> "${COUNTS}"
       fi
       CODE=$(sed -n "s/^${NAME} //p" "${BIN}/out/status.txt" 2> /dev/null)
       rm -rf "${BIN}/out"
+    fi
+    # the PTX PoCL built for a dumped case (none on AMD)
+    if [ -n "${DUMPDIR}" ] && [ -d "${POCL_CACHE_DIR}" ]; then
+      (cd "${POCL_CACHE_DIR}" && find . -name '*.ptx' -exec cp --parents {} "${DUMPDIR}" \;)
     fi
     if [ -z "${RESULT}" ]; then
       CONFIG=$(grep -m1 "^INFO OZAKI: gpu=" "${LOG}" 2> /dev/null)
