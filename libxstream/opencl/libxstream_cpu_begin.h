@@ -187,6 +187,8 @@ LIBXS_PRAGMA_DIAG_OFF("-Wmaybe-uninitialized")
 #define as_float(X) libxstream_cpu_as_float(X)
 #define as_ulong(X) libxstream_cpu_as_ulong(X)
 #define as_double(X) libxstream_cpu_as_double(X)
+/* The one rounding-mode conversion the kernels take: an upper bound on an integer. */
+#define convert_float_rtp(X) libxstream_cpu_float_rtp(X)
 
 /**
  * Integer built-ins. clz takes the width from the argument, hence one host
@@ -362,6 +364,22 @@ static double libxstream_cpu_as_double(libxstream_cpu_ulong_t value)
   union { double d; libxstream_cpu_ulong_t u; } pun;
   pun.u = value;
   return pun.d;
+}
+
+
+/**
+ * Rounded up without touching the rounding mode: the nearest float is one step
+ * short at most, and the next one up is its bit pattern plus one. A value that
+ * rounds to 2^64 is above every 64-bit integer already, and casting it back
+ * would overflow.
+ */
+static float libxstream_cpu_float_rtp(libxstream_cpu_ulong_t value)
+{
+  float result = (float)value;
+  if (18446744073709551616.0f > result && (libxstream_cpu_ulong_t)result < value) {
+    result = libxstream_cpu_as_float(libxstream_cpu_as_int(result) + 1);
+  }
+  return result;
 }
 
 

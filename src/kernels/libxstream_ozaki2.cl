@@ -422,7 +422,7 @@
 #define OZAKI_CERT_SHIFT (MANT_BITS + 1 - MANT_TRUNC > OZAKI_CERT_BITS \
   ? MANT_BITS + 1 - MANT_TRUNC - OZAKI_CERT_BITS : 0)
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
-# define OZAKI_CERT_ARG , global uint* restrict cert_base, int cert_index
+# define OZAKI_CERT_ARG , global int* restrict cert_base, int cert_index
 # define OZAKI_CERT_TRACK(SQ, ALIGNED) \
     do { \
       const ulong cert_u_ = ((ulong)(ALIGNED) + (((ulong)1 << OZAKI_CERT_SHIFT) - 1)) \
@@ -2840,7 +2840,7 @@ __attribute__((always_inline)) inline int oz2g_prep_a(CONSTANT const real_t* res
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
 /* Sums the lanes' shares per row and raises the certificate to the largest, rounded up. */
 __attribute__((always_inline)) inline void oz2g_cert_emit(ulong sq,
-  local ulong* restrict row_sq, global uint* restrict cert)
+  OZAKI_LOCAL_PARAM ulong* restrict row_sq, global int* restrict cert)
 {
   const int kk = (int)get_local_id(0);
   const int mi = (int)get_local_id(1);
@@ -2850,8 +2850,8 @@ __attribute__((always_inline)) inline void oz2g_cert_emit(ulong sq,
     ulong rsum = 0;
     int i;
     for (i = 0; i < BK_PRE; ++i) rsum += row_sq[BK_PRE * mi + i];
-    /* Non-negative floats order as their bits do, so a 32-bit atomic suffices. */
-    if (0 != rsum) atomic_max(cert, as_uint(convert_float_rtp(rsum)));
+    /* Non-negative floats order as their bits do, so a 32-bit integer atomic suffices. */
+    if (0 != rsum) atomic_max(cert, as_int(convert_float_rtp(rsum)));
   }
 }
 #endif

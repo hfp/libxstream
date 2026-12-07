@@ -1080,7 +1080,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       }
       if (0 != ctx->unfuse) need += LIBXS_UP2((size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (0 != ctx->tzdetect) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
-      if (0 != ctx->certify) need += LIBXS_UP2(sizeof(cl_uint), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+      if (0 != ctx->certify) need += LIBXS_UP2(sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (0 != need) claimed = libxstream_ozaki_scratch_claim(ctx, need);
     }
 
@@ -1118,7 +1118,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     }
     /* A's certificate: the kernel takes it whenever built for it, cache hit or not. */
     if (EXIT_SUCCESS == result && 0 != ctx->certify) {
-      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cert, sizeof(cl_uint), 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cert, sizeof(cl_int), 0);
     }
     if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
       result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0);
@@ -1197,7 +1197,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
         result = libxstream_mem_zero(d_expa_g, 0, expa_size, stream_a);
         if (EXIT_SUCCESS == result && m_pad > M) result = libxstream_mem_zero(d_as, 0, as_size, stream_a);
-        if (EXIT_SUCCESS == result && NULL != d_cert) result = libxstream_mem_zero(d_cert, 0, sizeof(cl_uint), stream_a);
+        if (EXIT_SUCCESS == result && NULL != d_cert) result = libxstream_mem_zero(d_cert, 0, sizeof(cl_int), stream_a);
         if (EXIT_SUCCESS == result) {
           result = libxstream_ozaki_enqueue_preprocess(ctx, stream_a, crt_var->kern_preprocess_a, (char*)d_ag + a_off, d_as, d_expa_g,
             sizeof(cl_int), M, K_len, lda, ta, k_pad, m_pad, bm_pre, bk_pre, d_tz, d_cert, 1 /*kmajor*/);
@@ -1274,7 +1274,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
          * carrier or wgmma.
          */
         if (EXIT_SUCCESS == result && 0 == pj && NULL != d_cert && 0 == cache_hit_a && 0 == ctx->use_bf16 && 0 == ctx->wgmma) {
-          cl_uint cert = 0;
+          cl_int cert = 0;
           result = libxstream_mem_copy_d2h(d_cert, &cert, sizeof(cert), stream_a);
           if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream_a);
           if (EXIT_SUCCESS == result) nmoduli = libxstream_ozaki_crt_certified(ctx, cert, K_len, crt_var->trunc, nmoduli_g);
@@ -1484,7 +1484,7 @@ static int libxstream_ozaki_enqueue_preprocess(libxstream_ozaki_t* ctx, libxstre
       if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &i, d_occ, sizeof(cl_int), 0 /*int*/);
     }
     if (NULL != d_cert) {
-      if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &i, d_cert, sizeof(cl_uint), 0 /*int*/);
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &i, d_cert, sizeof(cl_int), 0 /*int*/);
     }
   }
   CL_CHECK(result, libxstream_opencl_launch(stream, kern, 2, NULL, global, local, 0, NULL, NULL));

@@ -19,12 +19,13 @@
  *
  * The generic path only (INTEL=0, NV=0), which is the one a device-less machine can
  * reach: the preprocessing, the scalar residue GEMM, the reconstruction fused into
- * its epilogue or as a pass of its own (OZAKI_UNFUSE), and the host's own tables. The work-group models follow from the kernels rather
- * than from a choice. Preprocessing shares a row's exponent across lanes through
- * local memory, so it runs as 1x1 work-groups (the flavor compiles BM_PRE, BN_PRE
- * and BK_PRE as 1, which only these kernels read); the GEMM and the reduction give
- * every lane its own column and share nothing, so their lanes run one after the
- * other within the work-group shape the host launches.
+ * its epilogue or as a pass of its own (OZAKI_UNFUSE), and the host's own tables.
+ * The work-group models follow from the kernels rather than from a choice.
+ * Preprocessing shares a row's exponent across lanes through local memory,
+ * so it runs as 1x1 work-groups (the flavor compiles BM_PRE, BN_PRE and BK_PRE as 1,
+ * which only these kernels read); the GEMM and the reduction give every lane its
+ * own column and share nothing, so their lanes run one after the other within
+ * the work-group shape the host launches.
  *
  * Two kinds of operand, both held to a bound in the significand the flavor keeps.
  * The reconstruction rounds even where nothing else does: alignment scales every
@@ -85,6 +86,12 @@
 /* Lanes of the work-group shape the host launches the GEMM and the reduction with. */
 #define SHIM_OZ2_NTM (BM / (XMX_M * RTM))
 #define SHIM_OZ2_NTN (BN / (XMX_N * RTN))
+/* A's certificate, where the flavor builds the kernels for one (OZAKI_CERTIFY). */
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+# define SHIM_OZ2_CERT_ARGS(CERT) , CERT, 0
+#else
+# define SHIM_OZ2_CERT_ARGS(CERT)
+#endif
 
 /**
  * Work-groups in turn and, within each, its lanes in turn: only right for a
@@ -124,6 +131,9 @@ typedef struct {
 static unsigned int shim_oz2_next(unsigned int* seed);
 static void shim_oz2_fill(real_t z[], size_t n, int kind, unsigned int* seed);
 static int shim_oz2_kpad(const char as[], const char bs[], int M, int N, int K, int k_pad, int m_pad, int n_pad);
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+static int shim_oz2_cert(const real_t a[], int M, int K, int lda, int ta, int cert);
+#endif
 static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed);
 static int shim_ozaki2(const char flavor[]);
 
@@ -185,6 +195,50 @@ static int shim_oz2_kpad(const char as[], const char bs[], int M, int N, int K, 
 }
 
 
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+/**
+ * A's certificate against the row norms formed here from the same alignment: never below
+ * the largest squared norm of the aligned integers, which is what it bounds, and above it by
+ * no more than rounding every element up to OZAKI_CERT_BITS bits and the sum up to a float
+ * adds. The low side is what keeps the moduli exact; the high side is what makes them few.
+ */
+static int shim_oz2_cert(const real_t a[], int M, int K, int lda, int ta, int cert)
+{
+  const long double unit = (long double)ldexp(1.0, OZAKI_CERT_SHIFT);
+  long double lo = 0, hi = 0, got;
+  float value;
+  int result = EXIT_SUCCESS, i, k;
+  for (i = 0; i < M; ++i) {
+    long double t = 0, s = 0;
+    int emax = 0, nz = 0, e;
+    for (k = 0; k < K; ++k) {
+      const double x = (double)(ta ? a[k + (size_t)i * lda] : a[i + (size_t)k * lda]);
+      if (0 != x) {
+        (void)frexp(x, &e);
+        if (0 == nz || emax < e) emax = e;
+        nz = 1;
+      }
+    }
+    for (k = 0; k < K && 0 != nz; ++k) {
+      const double x = (double)(ta ? a[k + (size_t)i * lda] : a[i + (size_t)k * lda]);
+      const long double v = (long double)floor(ldexp(fabs(x), MANT_BITS + 1 - MANT_TRUNC - emax));
+      t += v * v;
+      s += v;
+    }
+    if (lo < t) lo = t;
+    if (hi < t + 2 * unit * s + K * unit * unit) hi = t + 2 * unit * s + K * unit * unit;
+  }
+  memcpy(&value, &cert, sizeof(value));
+  got = (long double)value * unit * unit;
+  if (got < lo * (1 - (long double)ldexp(1.0, -40)) || hi * (1 + (long double)ldexp(1.0, -22)) < got) {
+    fprintf(stderr, "shim: ozaki2 %dx%d certificate %.17Lg outside [%.17Lg, %.17Lg]\n", M, K, got, lo, hi);
+    result = EXIT_FAILURE;
+  }
+  return result;
+}
+#endif
+
+
 /**
  * One call of libxstream_ozaki_enqueue's scheme-2 path for a single K-group and panel: the
  * padding, the zeroing, and the launch geometry are the host's.
@@ -214,6 +268,9 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
   int *const expa = (int*)calloc((size_t)nblk_gm * BM, sizeof(int));
   int *const expb = (int*)calloc((size_t)nblk_gn * BN, sizeof(int));
   int result = EXIT_SUCCESS, i, j, k;
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+  int cert = 0;
+#endif
   if (NULL == a || NULL == b || NULL == c || NULL == c0 || NULL == as || NULL == bs || NULL == res
     || NULL == expa || NULL == expb)
   {
@@ -234,10 +291,13 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
       SHIM_OZ2_LAUNCH(M, N, 1, 1, 1, scale_beta(c, 0, M, N, ldc, cs->beta));
     }
     SHIM_OZ2_LAUNCH(1, M, 1, 1, 1,
-      preprocess_a_crt_dense(a, 0, M, K, lda, ta, as, 0, expa, 0, k_pad, m_pad));
+      preprocess_a_crt_dense(a, 0, M, K, lda, ta, as, 0, expa, 0, k_pad, m_pad SHIM_OZ2_CERT_ARGS(&cert)));
     SHIM_OZ2_LAUNCH(N, 1, 1, 1, 1,
       preprocess_b_crt_dense(b, 0, N, K, ldb, tb, bs, 0, expb, 0, k_pad, n_pad));
     result = shim_oz2_kpad(as, bs, M, N, K, k_pad, m_pad, n_pad);
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+    if (EXIT_SUCCESS == result) result = shim_oz2_cert(a, M, K, lda, ta, cert);
+#endif
   }
   if (EXIT_SUCCESS == result) {
 #if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)

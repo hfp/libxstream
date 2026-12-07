@@ -42,6 +42,7 @@ LIBXS_PRAGMA_DIAG_POP()
 #undef as_float
 #undef as_ulong
 #undef as_double
+#undef convert_float_rtp
 #undef clz
 #undef mul_hi
 #undef fma

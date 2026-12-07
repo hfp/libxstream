@@ -449,7 +449,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_bits(int nmoduli, int lgk);
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_moduli(int bits, int lgk);
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_lgk(int maxk);
 /** libxstream_ozaki_crt_certified: fewest moduli (at most nmoduli) that hold A's certificate. */
-LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_certified(const libxstream_ozaki_t* ctx, unsigned int cert, int k, int trunc,
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_certified(const libxstream_ozaki_t* ctx, int cert, int k, int trunc,
   int nmoduli);
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym);
 

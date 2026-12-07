@@ -64,6 +64,7 @@ nav:
   - Predict: tests/predict.md
   - PTX: tests/ptx.md
   - Shim: tests/shim.md
+  - Shim Ozaki-2 Cert: tests/shim_ozaki2_cert.md
   - Shim Ozaki-2 FP32: tests/shim_ozaki2_fp32.md
   - Shim Ozaki-2 FP32f: tests/shim_ozaki2_fp32f.md
   - Shim Ozaki-2 FP64: tests/shim_ozaki2_fp64.md
