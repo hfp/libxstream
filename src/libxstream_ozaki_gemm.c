@@ -2058,12 +2058,13 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx
        * pass is bandwidth-bound where the reduce is bound by the reconstruction.
        */
       if (EXIT_SUCCESS == result) {
-        const cl_long set = (cl_long)res_set, rplane = (cl_long)nblk_gm * tm * LIBXS_UPDIV(N_len, tn) * tn;
+        const cl_long set = (cl_long)res_set, rplane = (cl_long)nblk_gm * tm * LIBXS_UPDIV(N_len, tn) * tn, tile = (cl_long)tm * tn;
         size_t global = (size_t)LIBXS_UPDIV(rplane, 16);
         cl_int iarg = 0;
         if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(var->kern_combine3, &iarg, d_res, 1 /*char*/, 1 /*long*/);
         CL_CHECK(result, clSetKernelArg(var->kern_combine3, iarg++, sizeof(cl_long), &set));
         CL_CHECK(result, clSetKernelArg(var->kern_combine3, iarg++, sizeof(cl_long), &rplane));
+        CL_CHECK(result, clSetKernelArg(var->kern_combine3, iarg++, sizeof(cl_long), &tile));
         CL_CHECK(result, libxstream_opencl_launch(stream, var->kern_combine3, 1, NULL, &global, NULL, 0, NULL, NULL));
       }
       if (EXIT_SUCCESS == result) {

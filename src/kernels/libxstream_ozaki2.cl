@@ -706,22 +706,30 @@
  * Residues are bytes because a reduced residue is below its modulus (<=256), so the round trip
  * is nmoduli*M*N bytes each way.
  *
- * The plane layout is tile-blocked and lane-contiguous rather than row/column major:
- * consecutive lanes hold columns two apart within a row of the MMA fragment, so a C-layout
- * store would scatter a warp over 32 sectors. Blocking by (tile, sub-group, fragment, lane)
- * makes both the store here and the read in gemm_crt_reduce fully coalesced, and the two
- * kernels agree on it by construction - same launch geometry, same compile-time tile.
+ * The layout is tile-blocked and lane-contiguous rather than row/column major: consecutive
+ * lanes hold columns two apart within a row of the MMA fragment, so a C-layout store would
+ * scatter a warp over 32 sectors. Blocking by (tile, modulus, sub-group, fragment, lane) makes
+ * both the store here and the read in gemm_crt_reduce fully coalesced, and the two kernels
+ * agree on it by construction - same launch geometry, same compile-time tile. A tile's moduli
+ * are adjacent, OZAKI_RES_TILE apart: the reduce reads them from one base at offsets the
+ * compiler knows, where a run-time plane stride had it hold a pointer per modulus. A lane's
+ * four consecutive fragment values share a word (OZAKI_RES_PACK), the first in its low byte,
+ * so either side moves a word where it would move four bytes.
  */
+#define OZAKI_RES_PACK 4
+#if (0 != (XMX_FRAG % OZAKI_RES_PACK))
+# error the residue words need fragments of a multiple of OZAKI_RES_PACK values.
+#endif
 #define OZAKI_RES_UPDIV(X, Y) (((X) + (Y) - 1) / (Y))
 #define OZAKI_RES_TILE (BM * BN)
-#define OZAKI_RES_PLANE(M, N) \
-  ((long)OZAKI_RES_UPDIV(M, BM) * OZAKI_RES_UPDIV(N, BN) * OZAKI_RES_TILE)
 #define OZAKI_RES_BASE(IB, JB, N, SGI, LANE) \
-  ((long)((IB) * OZAKI_RES_UPDIV(N, BN) + (JB)) * OZAKI_RES_TILE \
-    + (long)(SGI) * (RTM * RTN) * XMX_FRAG * SG + (LANE))
-#define OZAKI_RES_OFF(RM, RN, MS) ((long)(((RM) * RTN + (RN)) * XMX_FRAG + (MS)) * SG)
+  ((long)((IB) * OZAKI_RES_UPDIV(N, BN) + (JB)) * (NMODULI * OZAKI_RES_TILE) \
+    + (long)(SGI) * (RTM * RTN) * XMX_FRAG * SG + (long)(LANE) * OZAKI_RES_PACK)
+/* the word of fragment value MS (a multiple of OZAKI_RES_PACK) */
+#define OZAKI_RES_OFF(RM, RN, MS) \
+  ((long)(((RM) * RTN + (RN)) * (XMX_FRAG / OZAKI_RES_PACK) + (MS) / OZAKI_RES_PACK) * SG * OZAKI_RES_PACK)
 
-/* Mod-reduce the whole register tile for one modulus and store it as bytes. */
+/* Mod-reduce the whole register tile for one modulus and store it as bytes, a word at a time. */
 #define OZAKI_CRT_STORE_RESIDUES(ACC, PIDX, RES) \
   do { \
     const uint m_sr_ = oz2g_moduli[(PIDX)], inv_sr_ = oz2g_barrett_inv[(PIDX)]; \
@@ -733,11 +741,17 @@
         OZAKI_ACC_UNION(dsr_); \
         int ms_sr_; \
         dsr_.v_ = (ACC)[rm_sr_ * RTN + rn_sr_]; \
-        UNROLL_FORCE(XMX_FRAG) for (ms_sr_ = 0; ms_sr_ < XMX_FRAG; ++ms_sr_) \
+        UNROLL_FORCE(XMX_FRAG / OZAKI_RES_PACK) for (ms_sr_ = 0; ms_sr_ < XMX_FRAG; ms_sr_ += OZAKI_RES_PACK) \
         { \
-          uint rsr_; \
-          OZAKI_MOD_REDUCE_MI(dsr_.a_[ms_sr_], m_sr_, inv_sr_, rsr_); \
-          (RES)[OZAKI_RES_OFF(rm_sr_, rn_sr_, ms_sr_)] = (uchar)rsr_; \
+          uint wsr_ = 0; \
+          int bsr_; \
+          UNROLL_FORCE(OZAKI_RES_PACK) for (bsr_ = 0; bsr_ < OZAKI_RES_PACK; ++bsr_) \
+          { \
+            uint rsr_; \
+            OZAKI_MOD_REDUCE_MI(dsr_.a_[ms_sr_ + bsr_], m_sr_, inv_sr_, rsr_); \
+            wsr_ |= rsr_ << (8 * bsr_); /* below its modulus, hence a byte */ \
+          } \
+          *(global uint*)((RES) + OZAKI_RES_OFF(rm_sr_, rn_sr_, ms_sr_)) = wsr_; \
         } \
       } \
     } \
@@ -3258,18 +3272,23 @@ kernel void zgemm3m_sum(global uchar* restrict x_base, long x_index, long set_st
 }
 
 
-/* Product residues T1 = re*re, T2 = im*im, T3 = sum*sum into Re = T1-T2 (in T1) and Im = T3-T1-T2 (in T3). */
-kernel void zgemm3m_combine(global uchar* restrict res_base, long res_index, long set_stride, long rplane)
+/**
+ * Product residues T1 = re*re, T2 = im*im, T3 = sum*sum into Re = T1-T2 (in T1) and Im = T3-T1-T2
+ * (in T3). A work-item takes 16 outputs of one tile and walks the tile's moduli, which are tile
+ * bytes apart (OZAKI_RES_BASE); the tile comes from the host since this program has none.
+ */
+kernel void zgemm3m_combine(global uchar* restrict res_base, long res_index, long set_stride, long rplane, long tile)
 {
   global uchar* restrict t1 = res_base + res_index;
   global const uchar* restrict t2 = t1 + set_stride;
   global uchar* restrict t3 = t1 + 2 * set_stride;
   const long v = (long)get_global_id(0) * 16;
   if (v < rplane) {
+    const long vbase = (v / tile) * NMODULI * tile + v % tile;
     int p;
     for (p = 0; p < NMODULI; ++p) {
       const int m = (int)oz2g_moduli[p];
-      const long o = (long)p * rplane + v;
+      const long o = vbase + (long)p * tile;
       union { uchar b[16]; uint4 v; } r1, r2, r3;
       int i;
       r1.v = *(global const uint4*)(t1 + o);
@@ -3399,7 +3418,6 @@ kernel void gemm_crt_fused(
    */
   { const int ngrp = (int)(get_num_groups(0) * get_num_groups(1));
     const int nunit = NMODULI * OZAKI_TILES_M(M) * OZAKI_TILES_N(N);
-    const long rplane = OZAKI_RES_PLANE(M, N);
     int u = (int)get_group_id(0) + (int)get_num_groups(0) * (int)get_group_id(1), pu, ibu, jbu;
     OZAKI_CRT_UNITS(u, ngrp, nunit, pu, ibu, jbu);
     OZAKI_CRT_KLOOP_PRIME();
@@ -3410,7 +3428,7 @@ kernel void gemm_crt_fused(
       OZAKI_ACC_ZERO_ALL(acc);
       OZAKI_CRT_KLOOP_RUN(acc, pu);
       OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pu,
-        res_base + res_index + OZAKI_RES_BASE(ibu, jbu, N, sg_id, sg_lid) + (long)pu * rplane);
+        res_base + res_index + OZAKI_RES_BASE(ibu, jbu, N, sg_id, sg_lid) + (long)pu * OZAKI_RES_TILE);
     }
     AMD_LDS_PP_LEAVE(sg_id);
 #if (2 < AMD_LDS_STAGES)
@@ -3420,12 +3438,11 @@ kernel void gemm_crt_fused(
 #else
   { SINT pidx_base;
     global uchar* const res = res_base + res_index + OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid);
-    const long rplane = OZAKI_RES_PLANE(M, N);
     UNROLL_OUTER(1) for (pidx_base = 0; pidx_base < NMODULI; ++pidx_base) {
       OZAKI_ACC_DECL(acc);
       OZAKI_ACC_ZERO_ALL(acc);
       OZAKI_CRT_KLOOP_RUN(acc, pidx_base);
-      OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pidx_base, res + (long)pidx_base * rplane);
+      OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pidx_base, res + (long)pidx_base * OZAKI_RES_TILE);
     }
   }
 #endif
@@ -3535,7 +3552,7 @@ kernel void gemm_crt_fused(
 #endif
 #define OZAKI_RED_NWG ((NTM * NTN) / OZAKI_RED_NSG)
 REQD_WG(SG, OZAKI_RED_NSG, 1) REQD_SG
-kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [NMODULI * tiles * BM * BN] */ long res_index,
+kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [tiles * NMODULI * BM * BN] */ long res_index,
   CONSTANT const int* restrict expa_base, int expa_index, CONSTANT const int* restrict expb_base, int expb_index,
   global real_t* restrict c_base, int c_index, int M, int N, int ldc, real_t alpha, int first)
 {
@@ -3548,7 +3565,6 @@ kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [NMODULI
   const int tile_m = sg_id / NTN;
   const int tile_n = sg_id % NTN;
   const int nsplit = (int)get_global_size(2);
-  const long rplane = OZAKI_RES_PLANE(M, N);
   int ib_idx, jb_idx, s;
 #if (1 < OZAKI_RED_NWG)
   OZAKI_TILE_IDX((int)get_group_id(0) + OZAKI_TILES_M(M) * ((int)get_group_id(1) / OZAKI_RED_NWG), M, N, ib_idx, jb_idx);
@@ -3557,7 +3573,7 @@ kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [NMODULI
 #endif
   for (s = (int)get_global_id(2); s < RTM * RTN; s += nsplit) {
     const int rm = s / RTN, rn = s % RTN;
-    const long rbase = OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid) + OZAKI_RES_OFF(rm, rn, 0);
+    const long rbase = OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid);
     const int mi = ib_idx * BM + (tile_m * RTM + rm) * XMX_M, nj = jb_idx * BN + (tile_n * RTN + rn) * XMX_N;
     int ms0;
     /* Not unrolled: a chunk's loads are not to be issued ahead with the next chunk's. */
@@ -3565,14 +3581,20 @@ kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [NMODULI
       uint gval_all[HIER_NGROUPS * OZAKI_RED_RUN];
       int gidx;
       UNROLL_FORCE(HIER_NGROUPS) for (gidx = 0; gidx < HIER_NGROUPS; ++gidx) {
-        int ms;
+        uint w[HIER_GS * (OZAKI_RED_RUN / OZAKI_RES_PACK)];
+        int ms, pg;
+        UNROLL_FORCE(HIER_GS) for (pg = 0; pg < HIER_GS; ++pg) {
+          const int pidx = gidx * HIER_GS + pg;
+          UNROLL_FORCE(OZAKI_RED_RUN / OZAKI_RES_PACK) for (ms = 0; ms < OZAKI_RED_RUN; ms += OZAKI_RES_PACK) {
+            const long off = rbase + OZAKI_RES_OFF(rm, rn, ms0 + ms) + (long)pidx * OZAKI_RES_TILE;
+            w[pg * (OZAKI_RED_RUN / OZAKI_RES_PACK) + ms / OZAKI_RES_PACK] = (pidx < NMODULI)
+              ? *(CONSTANT const uint*)(res + off) : 0u;
+          }
+        }
         UNROLL_FORCE(OZAKI_RED_RUN) for (ms = 0; ms < OZAKI_RED_RUN; ++ms) {
-          const long off = rbase + (long)(ms0 + ms) * SG;
           uint r[HIER_GS];
-          int pg;
           UNROLL_FORCE(HIER_GS) for (pg = 0; pg < HIER_GS; ++pg) {
-            const int pidx = gidx * HIER_GS + pg;
-            r[pg] = (pidx < NMODULI) ? (uint)res[off + (long)pidx * rplane] : 0u;
+            r[pg] = (w[pg * (OZAKI_RED_RUN / OZAKI_RES_PACK) + ms / OZAKI_RES_PACK] >> (8 * (ms % OZAKI_RES_PACK))) & 0xFFu;
           }
           gval_all[gidx * OZAKI_RED_RUN + ms] = OZAKI_L1_RECONSTRUCT(r, gidx);
         }
