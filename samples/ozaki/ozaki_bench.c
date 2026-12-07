@@ -542,12 +542,12 @@ static void print_diff(FILE* ostream, const char* label, const libxs_matdiff_t* 
 {
   const double epsilon = libxs_matdiff_epsilon(diff);
   if (1E-6 <= epsilon) {
-    fprintf(ostream, "%sDIFF: ncalls=%i linf=%.17g linf_rel=%.17g l2_rel=%.17g eps=%f rsq=%f -> %g != %g\n", label, diff->r,
-      diff->linf_abs, diff->linf_rel, diff->l2_rel, epsilon, diff->rsq, diff->v_ref, diff->v_tst);
+    fprintf(ostream, "%sDIFF: ncalls=%i linf=%.17g linf_rel=%.17g l2_rel=%.17g normf_rel=%.17g eps=%f rsq=%f -> %g != %g\n",
+      label, diff->r, diff->linf_abs, diff->linf_rel, diff->l2_rel, diff->normf_rel, epsilon, diff->rsq, diff->v_ref, diff->v_tst);
   }
   else {
-    fprintf(ostream, "%sDIFF: ncalls=%i linf=%.17g linf_rel=%.17g l2_rel=%.17g eps=%f rsq=%f\n", label, diff->r, diff->linf_abs,
-      diff->linf_rel, diff->l2_rel, epsilon, diff->rsq);
+    fprintf(ostream, "%sDIFF: ncalls=%i linf=%.17g linf_rel=%.17g l2_rel=%.17g normf_rel=%.17g eps=%f rsq=%f\n", label, diff->r,
+      diff->linf_abs, diff->linf_rel, diff->l2_rel, diff->normf_rel, epsilon, diff->rsq);
   }
   if (0 != diff->grade) fprintf(ostream, "%sGRADE: %g\n", label, diff->grade);
 }
