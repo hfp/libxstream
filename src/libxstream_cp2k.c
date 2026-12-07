@@ -196,7 +196,6 @@ LIBXSTREAM_API void offloadDeviceSynchronize(void)
 
 
 LIBXSTREAM_API void offloadEnsureMallocHeapSize(size_t required_size)
-{
+{ /* OpenCL has no device-side malloc heap: nothing to reserve (CP2K's grid library asks for 64 MiB) */
   LIBXS_UNUSED(required_size);
-  LIBXS_ASSERT(0 == required_size);
 }

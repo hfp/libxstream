@@ -5,6 +5,8 @@ OUTDIR = .
 
 # CP2K source tree, which provides the grid library and its miniapp
 CP2K_ROOT ?= $(wildcard $(abspath $(DEPDIR)/../cp2k))
+# BLAS for the REF and CPU backends (dgemm transforms pab and hab)
+BLAS_LIBS ?= -lblas
 # CUDA backend if nvcc is found (CUDA=0 disables it)
 NVCC ?= $(shell which nvcc 2>/dev/null)
 CUDA ?= $(if $(NVCC),1,0)
@@ -21,7 +23,7 @@ CC ?= gcc
 CFLAGS ?= -O3 -march=native
 OMPFLAG ?= -fopenmp
 GRIDFLAGS := -std=c11 $(OMPFLAG) -Wall -Wextra -Wno-vla-parameter
-LIBS := -lm
+LIBS := $(BLAS_LIBS) -lm
 
 GRIDDIR := $(CP2K_ROOT)/src/grid
 SRCDIR := $(CP2K_ROOT)/src
@@ -101,8 +103,9 @@ TESTBACKENDS ?= ref cpu $(if $(filter-out 0,$(CUDA) $(OPENCL)),gpu)
 TESTCOPIES := 50
 TESTTOL ?= $(TESTCOPIES)e-12
 # The OpenCL backend collocates once more with GRID_PRUNE (bits below a task's eps): exercises the bounds and
-# the skip; 2^-TESTPRUNE of the eps stays far below the tolerance (a check of the path, not a calibration).
-TESTPRUNE ?= 20
+# the skip (a check of the path, not a calibration). The threshold is absolute, and the sample tasks' loose radii
+# imply an eps up to ~0.3 (ortho_density_l0122): 2^-48 of it times TESTCOPIES stays below the tolerance.
+TESTPRUNE ?= 48
 TESTDIR := $(BLDDIR)/tasklists
 .PHONY: test
 test: miniapp
@@ -121,7 +124,7 @@ test: miniapp
 		for BACKEND in $(TESTBACKENDS); do \
 			OUTPUT=$$(GRID_CENTRED=0 $(abspath $(MINIAPP)) --backend $${BACKEND} $${TOL} $(TESTARG) \
 				$${FILE} 2>&1) || { echo "$${OUTPUT}"; exit 1; }; \
-			echo "$${OUTPUT}" | grep "^Task list"; \
+			echo "$${OUTPUT}" | grep "^Task:"; \
 		done; \
 	done
 	$(if $(filter gpu,$(TESTBACKENDS)),@cd $(TESTDIR) && \
@@ -129,7 +132,7 @@ test: miniapp
 	for FILE in *_grid_collocate_*.tasklist; do \
 		OUTPUT=$$(GRID_CENTRED=0 GRID_PRUNE=$(TESTPRUNE) $(abspath $(MINIAPP)) --backend gpu $${TOL} $(TESTARG) \
 			$${FILE} 2>&1) || { echo "$${OUTPUT}"; exit 1; }; \
-		echo "$${OUTPUT}" | grep "^Task list" | sed "s/^/GRID_PRUNE=$(TESTPRUNE): /"; \
+		echo "$${OUTPUT}" | grep "^Task:" | sed "s/^/GRID_PRUNE=$(TESTPRUNE): /"; \
 	done)
 
 .PHONY: clean
