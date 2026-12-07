@@ -1564,7 +1564,7 @@ static cl_kernel libxstream_ozaki_get_fused_kernel(libxstream_ozaki_t* ctx, int 
       memset(&newset, 0, sizeof(newset));
       { char pname[64];
         LIBXS_SNPRINTF(pname, sizeof(pname), "oz1_c%d_%dx%d_r%dx%d%s", cutoff, tm, tn, rtm, rtn, 0 != bounds ? "b" : "");
-        n = LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_CUTOFF=%d%s",
+        n = LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_CUTOFF=%d -DOZAKI_PREP_KERNELS=0%s",
           ctx->base_flags, tm, tn, rtm, rtn, cutoff, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "");
         LIBXS_UNUSED(n);
         if (EXIT_SUCCESS == libxstream_opencl_program(
@@ -1635,7 +1635,7 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
           options = options_grf;
         }
         if (0 != ctx->wgmma) {
-          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_WGMMA_KU=%d%s%s%s",
+          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_WGMMA_KU=%d -DOZAKI_PREP_KERNELS=0%s%s%s",
             base, tm, tn, rtm, rtn, wku, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "",
             0 != defer ? " -DOZAKI_WGMMA_DEFER=1" : "",
             /* The depth travels with the buffer count: a round stays in flight only if a buffer covers it. */
@@ -1655,7 +1655,7 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
           {
             lds = (0 != ctx->amd_dma) ? 2 : 1;
           }
-          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d%s%s%s%s",
+          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_PREP_KERNELS=0%s%s%s%s",
             base, tm, tn, rtm, rtn, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "", 0 != lds ? " -DAMD_LDS=1" : "",
             (2 == lds) ? " -DAMD_LDS_DMA=1" : "",
             (2 == lds && 0 != ctx->pingpong && 0 == (ntm * ntn) % 2) ? " -DAMD_LDS_PINGPONG=1" : "");
@@ -2058,13 +2058,13 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx
        * pass is bandwidth-bound where the reduce is bound by the reconstruction.
        */
       if (EXIT_SUCCESS == result) {
-        const cl_long set = (cl_long)res_set, rplane = (cl_long)nblk_gm * tm * LIBXS_UPDIV(N_len, tn) * tn, tile = (cl_long)tm * tn;
+        const cl_long set = (cl_long)res_set, rplane = (cl_long)nblk_gm * tm * LIBXS_UPDIV(N_len, tn) * tn, tsize = (cl_long)tm * tn;
         size_t global = (size_t)LIBXS_UPDIV(rplane, 16);
         cl_int iarg = 0;
         if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(var->kern_combine3, &iarg, d_res, 1 /*char*/, 1 /*long*/);
         CL_CHECK(result, clSetKernelArg(var->kern_combine3, iarg++, sizeof(cl_long), &set));
         CL_CHECK(result, clSetKernelArg(var->kern_combine3, iarg++, sizeof(cl_long), &rplane));
-        CL_CHECK(result, clSetKernelArg(var->kern_combine3, iarg++, sizeof(cl_long), &tile));
+        CL_CHECK(result, clSetKernelArg(var->kern_combine3, iarg++, sizeof(cl_long), &tsize));
         CL_CHECK(result, libxstream_opencl_launch(stream, var->kern_combine3, 1, NULL, &global, NULL, 0, NULL, NULL));
       }
       if (EXIT_SUCCESS == result) {
