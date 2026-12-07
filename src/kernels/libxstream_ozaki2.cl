@@ -286,7 +286,8 @@
 /* A lane of the exponent pass reads 16 consecutive K, the blocks the store pass writes. */
 # define OZAKI_BEXP_RUN 16
 #endif
-#define OZAKI_CRT_RES(G, P, S, N) oz2g_res(G, P, OZAKI_CRT_RSRC(S, N))
+#define OZAKI_CRT_GROUP(A, S, G, N) \
+  oz2g_group((ulong)(OZAKI_CRT_RSRC(A, N)), OZAKI_CRT_RSRC(S, N), (int)(G))
 #define OZAKI_CRT_RES64(A, P, S, N) \
   oz2g_res64((ulong)(OZAKI_CRT_RSRC(A, N)), P, OZAKI_CRT_RSRC(S, N))
 #define OZAKI_EXTRACT_CRT_A(ALIGNED, SIGN, DST, SS, K_PAD, ROW, COL) \
@@ -315,18 +316,18 @@
     SINT g_; \
     UNROLL_FORCE(HIER_NGROUPS) for (g_ = 0; g_ < HIER_NGROUPS; ++g_) \
     { \
-      const uint g0_ = oz2g_mod_l2((ulong)(OZAKI_CRT_RSRC(ALIGNED, 0)), (int)g_); \
-      const uint g1_ = oz2g_mod_l2((ulong)(OZAKI_CRT_RSRC(ALIGNED, 1)), (int)g_); \
-      const uint g2_ = oz2g_mod_l2((ulong)(OZAKI_CRT_RSRC(ALIGNED, 2)), (int)g_); \
-      const uint g3_ = oz2g_mod_l2((ulong)(OZAKI_CRT_RSRC(ALIGNED, 3)), (int)g_); \
+      const uint g0_ = OZAKI_CRT_GROUP(ALIGNED, SIGN, g_, 0); \
+      const uint g1_ = OZAKI_CRT_GROUP(ALIGNED, SIGN, g_, 1); \
+      const uint g2_ = OZAKI_CRT_GROUP(ALIGNED, SIGN, g_, 2); \
+      const uint g3_ = OZAKI_CRT_GROUP(ALIGNED, SIGN, g_, 3); \
       SINT j_; \
       UNROLL_FORCE(HIER_GS) for (j_ = 0; j_ < HIER_GS; ++j_) \
       { \
         const SINT p_ = g_ * HIER_GS + j_; \
         if (p_ < NMODULI) { \
           OZAKI_CRT_STORE_RUN(DST, (long)(p_) * (SS) + off_, \
-            OZAKI_CRT_RES(g0_, p_, SIGN, 0), OZAKI_CRT_RES(g1_, p_, SIGN, 1), \
-            OZAKI_CRT_RES(g2_, p_, SIGN, 2), OZAKI_CRT_RES(g3_, p_, SIGN, 3)); \
+            oz2g_res_group(g0_, p_), oz2g_res_group(g1_, p_), \
+            oz2g_res_group(g2_, p_), oz2g_res_group(g3_, p_)); \
         } \
       } \
     } \
@@ -343,29 +344,6 @@
         OZAKI_CRT_RES64(ALIGNED, p_, SIGN, 2), OZAKI_CRT_RES64(ALIGNED, p_, SIGN, 3)); \
     } \
   } while (0)
-#endif
-#if defined(OZAKI_U8) && (OZAKI_U8)
-# define OZAKI_SIGN_FOLD(R, P) (R) = oz2g_moduli[(P)] - (R)
-#else
-# define OZAKI_SIGN_FOLD(R, P) (R) = -(R)
-#endif
-/**
- * Symmetric residues carry |r| <= m/2 rather than r < m. The representation is
- * what the accumulator sees, so the product magnitude drops fourfold and the exact
- * accumulation window grows by the same factor, which is the point of it on a
- * 24-bit accumulator where the unsigned form only reaches K = 258 (see
- * OZAKI_ACC_KMAX). It costs nothing in storage: every value still lands in one
- * byte, read back as two's complement. Below the epilogue nothing changes, because
- * the signed branch of OZAKI_MOD_REDUCE_ELEM maps the accumulator back to [0, m)
- * before the residues are stored.
- */
-#if defined(OZAKI_SYMRES) && (OZAKI_SYMRES)
-# define OZAKI_SYMRES_FOLD(R, P) \
-    do { const uint sm_ = oz2g_moduli[(P)]; \
-      if ((R) > (sm_ >> 1)) (R) -= sm_; \
-    } while (0)
-#else
-# define OZAKI_SYMRES_FOLD(R, P) ((void)(P))
 #endif
 
 /**
@@ -2489,22 +2467,47 @@ inline uint oz2g_mod64(ulong x, SINT pidx)
 }
 
 
-/* Sign folded in at the point of use, so OZAKI_CRT_STORE_RUN takes plain expressions. */
-inline uint oz2g_res(uint gr, SINT pidx, int sign)
+/**
+ * Residue of a group value (oz2g_group), whose sign is already folded in.
+ *
+ * Symmetric residues (OZAKI_SYMRES) carry |r| <= m/2 rather than r < m. The
+ * representation is what the accumulator sees, so the product magnitude drops fourfold
+ * and the exact accumulation window grows by the same factor, which is the point of it
+ * on a 24-bit accumulator where the unsigned form only reaches K = 258 (see
+ * OZAKI_ACC_KMAX). It costs nothing in storage: every value still lands in one byte,
+ * read back as two's complement. Below the epilogue nothing changes, because the signed
+ * branch of OZAKI_MOD_REDUCE_ELEM maps the accumulator back to [0, m) before the
+ * residues are stored. They come from an offset rather than a fold: with
+ * o = m - m/2 - 1, the residue of g + o, less o, covers [-o, m - o), which is the
+ * symmetric range. The result is a two's complement value whose low byte is what the
+ * stores take.
+ */
+inline uint oz2g_res_group(uint g, SINT pidx)
 {
-  uint result = oz2g_mod(gr, pidx);
-  OZAKI_SYMRES_FOLD(result, pidx);
-  if (0 != sign && 0 != result) OZAKI_SIGN_FOLD(result, pidx);
-  return result;
+#if defined(OZAKI_SYMRES) && (OZAKI_SYMRES)
+  const uint o = oz2g_moduli[pidx] - (oz2g_moduli[pidx] >> 1) - 1;
+  return oz2g_mod(g + o, pidx) - o;
+#else
+  return oz2g_mod(g, pidx);
+#endif
 }
 
 
+/**
+ * Residue of the aligned mantissa x with its sign. Symmetric residues take the offset of
+ * oz2g_res_group and negate as two's complement; unsigned ones take m - r, which the
+ * last step brings to zero where r was.
+ */
 inline uint oz2g_res64(ulong x, SINT pidx, int sign)
 {
-  uint result = oz2g_mod64(x, pidx);
-  OZAKI_SYMRES_FOLD(result, pidx);
-  if (0 != sign && 0 != result) OZAKI_SIGN_FOLD(result, pidx);
-  return result;
+  const uint m = oz2g_moduli[pidx];
+#if defined(OZAKI_SYMRES) && (OZAKI_SYMRES)
+  const uint o = m - (m >> 1) - 1, t = oz2g_mod64(x + o, pidx) - o, sm = 0u - (uint)(0 != sign);
+  return (t ^ sm) - sm;
+#else
+  const uint r = oz2g_mod64(x, pidx), v = (0 != sign) ? (m - r) : r;
+  return min(v, v - m);
+#endif
 }
 
 
@@ -2649,6 +2652,35 @@ inline uint oz2g_mod_l2(ulong x, int gidx)
 #endif
   const uint r = (uint)(x - q * (ulong)m);
   return min(r, r - m); /* r below 2m, which fits uint (host-checked) */
+}
+
+
+/**
+ * oz2g_mod_l2 for x below 2^53, an aligned fp64 mantissa. The quotient's mul_hi(x, b)
+ * splits into four 32-bit partial products; with x that narrow and b = 2^64/M below
+ * 2^63, the middle three sum without a carry out of 64 bits, so no carry is tracked.
+ * Still exact, and the halves are explicit as in the OZAKI_MULHI form.
+ */
+inline uint oz2g_mod_l2_53(ulong x, int gidx)
+{
+  const uint m = oz2g_hier_gprod[gidx];
+  const ulong b = oz2g_hier_l2b[gidx], xl = x & 0xFFFFFFFFul, xh = x >> 32, bl = b & 0xFFFFFFFFul, bh = b >> 32;
+  const ulong mid = xh * bl + xl * bh + ((xl * bl) >> 32);
+  const ulong q = xh * bh + (mid >> 32);
+  const uint r = (uint)(x - q * (ulong)m);
+  return min(r, r - m); /* r below 2m, which fits uint (host-checked) */
+}
+
+
+/**
+ * Value of the signed aligned mantissa modulo the group product M: the residue of -x is
+ * M - (x mod M), or M itself where x mod M is zero, which every modulus of the group
+ * divides. The sign is then taken once per group instead of once per modulus.
+ */
+inline uint oz2g_group(ulong x, int sign, int gidx)
+{
+  const uint g = oz2g_mod_l2_53(x, gidx);
+  return (0 != sign) ? (oz2g_hier_gprod[gidx] - g) : g;
 }
 
 
@@ -3010,17 +3042,14 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
             uint gr[16];
             SINT j;
             UNROLL_FORCE(16) for (i = 0; i < 16; ++i) {
-              gr[i] = oz2g_mod_l2(aligned[i], (int)g);
+              gr[i] = oz2g_group(aligned[i], sign[i], (int)g);
             }
             UNROLL_FORCE(HIER_GS) for (j = 0; j < HIER_GS; ++j) {
               p = g * HIER_GS + j;
               if (p < NMODULI) {
                 OZAKI_CRT_BLK_DECL(blk);
                 UNROLL_FORCE(16) for (i = 0; i < 16; ++i) {
-                  uint r = oz2g_mod(gr[i], p);
-                  OZAKI_SYMRES_FOLD(r, p);
-                  if (sign[i] && 0 != r) OZAKI_SIGN_FOLD(r, p);
-                  OZAKI_CRT_BLK_SET(blk, i, r);
+                  OZAKI_CRT_BLK_SET(blk, i, oz2g_res_group(gr[i], p));
                 }
                 OZAKI_CRT_BLK_STORE(blk, dst + (long)p * K_pad * N_pad * OZAKI_BS_ESZ, kb << 4, col, N_pad, K_pad);
               }
@@ -3031,10 +3060,7 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
         UNROLL_FORCE(NMODULI) for (p = 0; p < NMODULI; ++p) {
           OZAKI_CRT_BLK_DECL(blk);
           UNROLL_FORCE(16) for (i = 0; i < 16; ++i) {
-            uint r = oz2g_mod64(aligned[i], p);
-            OZAKI_SYMRES_FOLD(r, p);
-            if (sign[i] && 0 != r) OZAKI_SIGN_FOLD(r, p);
-            OZAKI_CRT_BLK_SET(blk, i, r);
+            OZAKI_CRT_BLK_SET(blk, i, oz2g_res64(aligned[i], p, sign[i]));
           }
           OZAKI_CRT_BLK_STORE(blk, dst + (long)p * K_pad * N_pad * OZAKI_BS_ESZ, kb << 4, col, N_pad, K_pad);
         }
