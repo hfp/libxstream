@@ -43,6 +43,9 @@ LIBXS_EXTERN void SGEMM(const char* transa, const char* transb, const int* m, co
 static void print_diff(FILE* ostream, const char* label, const libxs_matdiff_t* diff);
 static void gemm_bound(int use_double, char transa, char transb, int M, int N, int K, double alpha,
   void* a, int lda, void* b, int ldb, double beta, void* c_bnd, int ldc);
+static double gemm_normf(int use_double, const void* x, int rows, int cols, int ld);
+static double gemm_opnorm(int use_double, char transa, char transb, int M, int N, int K, double alpha,
+  const void* a, int lda, const void* b, int ldb, double beta, const void* c, int ldc);
 static double ozaki_duration(double* times, int nrepeat, double total);
 static int xref_row(int s, int xrows, int m);
 static void xref_gather(void* dst, const void* src, int xrows, int M, int N, int ldc, size_t elem_size);
@@ -80,6 +83,8 @@ int main(int argc, char* argv[])
   void *a = NULL, *b = NULL, *c_oz = NULL, *c_ref = NULL;
   /* Componentwise bound |alpha||A||B| + |beta||C| (GRADE), host-only. */
   void* c_bnd = NULL;
+  /* Normwise counterpart (libxs_matdiff_opnorm), taken while c_oz holds the original C. */
+  double opnorm = 0;
   void* scratch = NULL; /* caller-owned device scratch (OZAKI_SCRATCH) */
   /**
    * XREF=r: compensated reference (libxs_dot2_gemm) on r rows spread over C, all rows if r
@@ -402,6 +407,7 @@ int main(int argc, char* argv[])
 
   /* Recompute Ozaki GEMM once for accuracy comparison (c_oz holds original C) */
   if (EXIT_SUCCESS == result) {
+    opnorm = gemm_opnorm(use_double, transa, transb, M, N, K, alpha, a, lda, b, ldb, beta, c_oz, ldc);
     result = libxstream_ozaki_gemm(ozaki, stream, use_double ? LIBXS_DATATYPE_F64 : LIBXS_DATATYPE_F32, transa, transb,
         M, N, K, palpha, a, lda, b, ldb, pbeta, c_oz, ldc, 0 /*host operands*/);
     libxstream_ozaki_sync(ozaki, stream);
@@ -447,6 +453,7 @@ int main(int argc, char* argv[])
     }
     else result = libxs_matdiff(&diff, dtype, M, N, c_ref, c_oz, &ldc, &ldc);
     if (EXIT_SUCCESS == result) {
+      libxs_matdiff_opnorm(&diff, opnorm);
       diff.r = nrepeat;
       print_diff(stdout, "", &diff);
     }
@@ -459,6 +466,7 @@ int main(int argc, char* argv[])
       }
       else diff_result = libxs_matdiff(&diff_cu, dtype, M, N, c_ref, c_cu, &ldc, &ldc);
       if (EXIT_SUCCESS == diff_result) {
+        libxs_matdiff_opnorm(&diff_cu, opnorm);
         diff_cu.r = nrepeat;
         print_diff(stdout, "cuBLAS ", &diff_cu);
       }
@@ -470,6 +478,7 @@ int main(int argc, char* argv[])
       if (NULL != c_bnd) {
         libxs_matdiff_t diff_dev;
         if (EXIT_SUCCESS == libxs_matdiff_grade(&diff_dev, dtype, M, N, c_cu, c_oz, c_bnd, &ldc, &ldc, &ldc)) {
+          libxs_matdiff_opnorm(&diff_dev, opnorm);
           diff_dev.r = nrepeat;
           print_diff(stdout, "vs-cuBLAS ", &diff_dev);
         }
@@ -542,12 +551,13 @@ static void print_diff(FILE* ostream, const char* label, const libxs_matdiff_t* 
 {
   const double epsilon = libxs_matdiff_epsilon(diff);
   if (1E-6 <= epsilon) {
-    fprintf(ostream, "%sDIFF: ncalls=%i linf=%.17g linf_rel=%.17g l2_rel=%.17g normf_rel=%.17g eps=%f rsq=%f -> %g != %g\n",
-      label, diff->r, diff->linf_abs, diff->linf_rel, diff->l2_rel, diff->normf_rel, epsilon, diff->rsq, diff->v_ref, diff->v_tst);
+    fprintf(ostream, "%sDIFF: ncalls=%i linf=%.17g linf_rel=%.17g l2_rel=%.17g normf_rel=%.17g normf_op=%.17g eps=%f rsq=%f"
+      " -> %g != %g\n", label, diff->r, diff->linf_abs, diff->linf_rel, diff->l2_rel, diff->normf_rel, diff->normf_op, epsilon,
+      diff->rsq, diff->v_ref, diff->v_tst);
   }
   else {
-    fprintf(ostream, "%sDIFF: ncalls=%i linf=%.17g linf_rel=%.17g l2_rel=%.17g normf_rel=%.17g eps=%f rsq=%f\n", label, diff->r,
-      diff->linf_abs, diff->linf_rel, diff->l2_rel, diff->normf_rel, epsilon, diff->rsq);
+    fprintf(ostream, "%sDIFF: ncalls=%i linf=%.17g linf_rel=%.17g l2_rel=%.17g normf_rel=%.17g normf_op=%.17g eps=%f rsq=%f\n",
+      label, diff->r, diff->linf_abs, diff->linf_rel, diff->l2_rel, diff->normf_rel, diff->normf_op, epsilon, diff->rsq);
   }
   if (0 != diff->grade) fprintf(ostream, "%sGRADE: %g\n", label, diff->grade);
 }
@@ -599,6 +609,33 @@ static void gemm_bound(int use_double, char transa, char transb, int M, int N, i
     for (i = 0; i < nb; ++i) ((float*)b)[i] = (float)fabs(((const float*)b)[i]);
     SGEMM(&transa, &transb, &M, &N, &K, &absa, (const float*)a, &lda, (const float*)b, &ldb, &absb, (float*)c_bnd, &ldc);
   }
+}
+
+
+/* Frobenius norm of a column-major matrix of the given precision. */
+static double gemm_normf(int use_double, const void* x, int rows, int cols, int ld)
+{
+  double sum = 0;
+  int i, j;
+  for (j = 0; j < cols; ++j) {
+    for (i = 0; i < rows; ++i) {
+      const size_t idx = (size_t)j * ld + i;
+      const double v = (0 != use_double ? ((const double*)x)[idx] : (double)((const float*)x)[idx]);
+      sum += v * v;
+    }
+  }
+  return sqrt(sum);
+}
+
+
+/* |alpha| ||A||_F ||B||_F + |beta| ||C||_F, the operand norm of one call from C. */
+static double gemm_opnorm(int use_double, char transa, char transb, int M, int N, int K, double alpha,
+  const void* a, int lda, const void* b, int ldb, double beta, const void* c, int ldc)
+{
+  const double norm_a = gemm_normf(use_double, a, 'N' == transa ? M : K, 'N' == transa ? K : M, lda);
+  const double norm_b = gemm_normf(use_double, b, 'N' == transb ? K : N, 'N' == transb ? N : K, ldb);
+  const double norm_c = (0 != beta ? gemm_normf(use_double, c, M, N, ldc) : 0);
+  return fabs(alpha) * norm_a * norm_b + fabs(beta) * norm_c;
 }
 
 
