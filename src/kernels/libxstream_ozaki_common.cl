@@ -17,6 +17,19 @@
 
 #include "../../libxstream/opencl/libxstream_common.h"
 
+/**
+ * The kernels a program carries. A device compiler generates code for every kernel in a program,
+ * whether or not the host ever creates it, so the host builds the preprocessing and the GEMM as
+ * separate programs and turns off the other part in each. Without either flag a build has all
+ * kernels, which is what a plain compile of the source checks.
+ */
+#if !defined(OZAKI_PREP_KERNELS)
+# define OZAKI_PREP_KERNELS 1
+#endif
+#if !defined(OZAKI_GEMM_KERNELS)
+# define OZAKI_GEMM_KERNELS 1
+#endif
+
 
 /**
  * PTX state space matching CONSTANT, for inline asm that dereferences a
@@ -1095,7 +1108,7 @@ inline signed char ozaki_slice_digit(uint_repr_t aligned, int sign, int s)
  * makes both cases one code path and leaves each body addressing its operand from zero, which
  * is why panelling needs neither USM nor sub-buffers.
  */
-#if defined(BM_PRE)
+#if defined(BM_PRE) && (OZAKI_PREP_KERNELS)
 REQD_WG(BM_PRE, 1, 1) kernel void scale_beta(
   global real_t* restrict c_base, int c_index, int M, int N, int ldc, real_t beta)
 {
@@ -1106,6 +1119,6 @@ REQD_WG(BM_PRE, 1, 1) kernel void scale_beta(
     c[col * ldc + row] *= beta;
   }
 }
-#endif /*defined(BM_PRE)*/
+#endif /*defined(BM_PRE) && (OZAKI_PREP_KERNELS)*/
 
 #endif /*OZAKI_COMMON_CL*/

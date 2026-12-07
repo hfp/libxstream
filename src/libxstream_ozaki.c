@@ -781,7 +781,8 @@ LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt
         newvar.trunc = trunc;
         off = libxstream_ozaki_crt_moduli_flags(flags, sizeof(flags), off, nmoduli, trunc,
           ctx->use_double, ctx->use_sym, ctx->fraccrt, ctx->crt_hier, ctx->verbosity);
-        off = libxstream_ozaki_append(off, sizeof(flags), LIBXS_SNPRINTF(flags + off, sizeof(flags) - off, "%s", ctx->crt_pp_tile));
+        off = libxstream_ozaki_append(off, sizeof(flags), LIBXS_SNPRINTF(flags + off, sizeof(flags) - off, "%s -DOZAKI_GEMM_KERNELS=0",
+          ctx->crt_pp_tile));
         /* One program per modulus count, so the name has to separate them in the JIT cache. */
         LIBXS_SNPRINTF(pname, sizeof(pname), "ozaki2_pp%d", nmoduli);
         if (EXIT_SUCCESS == libxstream_ozaki_append_check(off, sizeof(flags), "Ozaki-2 moduli")
@@ -1618,9 +1619,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         fprintf(stderr, "INFO OZAKI: %s\n", build_params);
       }
       if (EXIT_SUCCESS == result) { /* Compile preprocessing + scale_beta (shared, tile/cutoff-independent) */
-        char pp_flags[sizeof(build_params) + 64];
+        char pp_flags[sizeof(build_params) + 96];
         cl_program program = NULL;
-        LIBXS_SNPRINTF(pp_flags, sizeof(pp_flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_CUTOFF=%d",
+        LIBXS_SNPRINTF(pp_flags, sizeof(pp_flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_CUTOFF=%d -DOZAKI_GEMM_KERNELS=0",
           build_params, tm, tn, rtm, rtn, cutoff_jit);
         result = libxstream_opencl_program(
           0, OPENCL_KERNELS_SOURCE_LIBXSTREAM_OZAKI1, "ozaki1", pp_flags, build_options, NULL, NULL, NULL, 0, &program);
@@ -1980,8 +1981,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       /**
        * The wgmma tile, not the Scheme-1 ceiling that the work-group clamp shrank:
        * crt_rtn derives from tn_req, and BN below it leaves NTN at zero. The
-       * preprocessing kernels read none of it, but they share the program with the
-       * GEMM, which does.
+       * preprocessing kernels read none of it directly, but they are compiled from
+       * the GEMM's source, which derives its constants from it.
        */
       { const int tm_crt = (0 != wgmma) ? ctx->tm_req : tm;
         const int tn_crt = (0 != wgmma) ? ctx->tn_req : tn;

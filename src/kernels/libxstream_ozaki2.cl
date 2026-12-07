@@ -2909,6 +2909,7 @@ INLINE_FORCE void oz2g_cert_emit(ulong sq,
 #endif
 
 
+#if (OZAKI_PREP_KERNELS)
 /* The real operand: one part, no conjugation, one set. */
 REQD_WG(BK_PRE, BM_PRE, 1) REQD_SG
 kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a_index, int M, int K, int lda,
@@ -3335,8 +3336,10 @@ kernel void zgemm3m_combine(global uchar* restrict res_base, long res_index, lon
     }
   }
 }
+#endif /* OZAKI_PREP_KERNELS */
 
 
+#if (OZAKI_GEMM_KERNELS)
 /**
  * gemm_crt_fused: one launch over all moduli, full-K accumulation per modulus, then
  * either the residue store (OZAKI_UNFUSE, reconstructed by gemm_crt_reduce) or the
@@ -3632,3 +3635,4 @@ kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [tiles *
   }
 }
 #endif /* OZAKI_UNFUSE */
+#endif /* OZAKI_GEMM_KERNELS */

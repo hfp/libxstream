@@ -353,6 +353,7 @@
 #endif /* OZAKI_FRAGACC */
 
 
+#if (OZAKI_PREP_KERNELS)
 /**
  * One work-group spans K (global_a[1] = BK_PRE), so its max exponent is the row's; K_pad >= 64
  * for 2D block I/O.
@@ -499,8 +500,10 @@ preprocess_b_dense(CONSTANT const real_t* restrict b_base, int b_index, int N, i
     atomic_or(&slice_occ[nj], 1);
   }
 }
+#endif /* OZAKI_PREP_KERNELS */
 
 
+#if (OZAKI_GEMM_KERNELS)
 /* every slice pair with sa + sb <= cutoff in one launch; OZAKI_TRI and OZAKI_SYM select the traversal */
 REQD_WG(SG, NTM* NTN, 1) REQD_SG
 kernel void gemm_fused(
@@ -783,3 +786,4 @@ kernel void gemm_fused(
   }
 #endif
 }
+#endif /* OZAKI_GEMM_KERNELS */
