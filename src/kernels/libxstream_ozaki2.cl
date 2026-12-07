@@ -3287,7 +3287,7 @@ kernel void zgemm3m_combine(global uchar* restrict res_base, long res_index, lon
     const long vbase = (v / tile) * NMODULI * tile + v % tile;
     int p;
     for (p = 0; p < NMODULI; ++p) {
-      const int m = (int)oz2g_moduli[p];
+      const uint m = oz2g_moduli[p];
       const long o = vbase + (long)p * tile;
       union { uchar b[16]; uint4 v; } r1, r2, r3;
       int i;
@@ -3295,10 +3295,12 @@ kernel void zgemm3m_combine(global uchar* restrict res_base, long res_index, lon
       r2.v = *(global const uint4*)(t2 + o);
       r3.v = *(global const uint4*)(t3 + o);
       UNROLL_FORCE(16) for (i = 0; i < 16; ++i) {
-        int re = (int)r1.b[i] + m - (int)r2.b[i], im = (int)r3.b[i] + 2 * m - (int)r1.b[i] - (int)r2.b[i];
-        if (re >= m) re -= m;
-        if (im >= m) im -= m;
-        if (im >= m) im -= m;
+        /* re below 2m and im below 3m: a subtraction of m that wraps yields the larger value */
+        uint re = (uint)r1.b[i] + m - (uint)r2.b[i];
+        uint im = (uint)r3.b[i] + 2u * m - (uint)r1.b[i] - (uint)r2.b[i];
+        re = min(re, re - m);
+        im = min(im, im - m);
+        im = min(im, im - m);
         r1.b[i] = (uchar)re;
         r3.b[i] = (uchar)im;
       }
