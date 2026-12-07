@@ -39,6 +39,7 @@ static inline int grid_border_lo(const int mask, const int axis, const int width
 {
   return (0 != (mask & (1 << (2 * axis))) ? width : 0);
 }
+
 static inline int grid_border_end(const int mask, const int axis, const int n, const int width)
 {
   return n - (0 != (mask & (2 << (2 * axis))) ? width : 0);

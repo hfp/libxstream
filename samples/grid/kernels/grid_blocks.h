@@ -77,8 +77,10 @@ static inline void grid_store_hab(global double* restrict blocks, global const d
 }
 
 #if 0 == GRID_ORTHO || 0 != CENTRED || 0 != BORDER
-/* Points of the row (u1, u2) within rmax of rp: REF's quadratic of the general case verbatim (squared cutoff as
- * grid_sphere_r2max, i.e., points on the sphere are inside) */
+/**
+ * Points of the row (u1, u2) within rmax of rp: REF's quadratic of the general case verbatim (squared cutoff as
+ * grid_sphere_r2max, i.e., points on the sphere are inside)
+ */
 static inline int2 grid_row_quad(const int u1, const int u2, const double s0, const double s1, const double s2,
   const double rmax, const double16 dh)
 {
