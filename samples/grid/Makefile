@@ -5,8 +5,6 @@ OUTDIR = .
 
 # CP2K source tree, which provides the grid library and its miniapp
 CP2K_ROOT ?= $(wildcard $(abspath $(DEPDIR)/../cp2k))
-# BLAS for the DGEMM backend
-BLAS_LIBS ?= -lblas
 # CUDA backend if nvcc is found (CUDA=0 disables it)
 NVCC ?= $(shell which nvcc 2>/dev/null)
 CUDA ?= $(if $(NVCC),1,0)
@@ -23,13 +21,12 @@ CC ?= gcc
 CFLAGS ?= -O3 -march=native
 OMPFLAG ?= -fopenmp
 GRIDFLAGS := -std=c11 $(OMPFLAG) -Wall -Wextra -Wno-vla-parameter
-LIBS := $(BLAS_LIBS) -lm
+LIBS := -lm
 
 GRIDDIR := $(CP2K_ROOT)/src/grid
 SRCDIR := $(CP2K_ROOT)/src
 SOURCES := $(filter-out %/grid_miniapp.c %/grid_unittest.c, \
-  $(wildcard $(GRIDDIR)/*.c $(GRIDDIR)/common/*.c $(GRIDDIR)/ref/*.c \
-             $(GRIDDIR)/cpu/*.c $(GRIDDIR)/dgemm/*.c)) \
+  $(wildcard $(GRIDDIR)/*.c $(GRIDDIR)/common/*.c $(GRIDDIR)/ref/*.c $(GRIDDIR)/cpu/*.c)) \
   $(SRCDIR)/offload/offload_buffer.c $(SRCDIR)/offload/offload_library.c \
   $(SRCDIR)/offload/offload_mempool.c $(SRCDIR)/mpiwrap/cp_mpi.c
 ifneq (0,$(CUDA))

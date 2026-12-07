@@ -1080,7 +1080,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       }
       if (0 != ctx->unfuse) need += LIBXS_UP2((size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (0 != ctx->tzdetect) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
-      if (0 != ctx->certify) need += LIBXS_UP2(sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+      if (0 != ctx->certify) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (0 != need) claimed = libxstream_ozaki_scratch_claim(ctx, need);
     }
 
@@ -1116,9 +1116,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_tz, 2 * sizeof(cl_int), 0);
       if (EXIT_SUCCESS == result) result = libxstream_mem_zero(d_tz, 0, 2 * sizeof(cl_int), stream);
     }
-    /* A's certificate: the kernel takes it whenever built for it, cache hit or not. */
+    /* The certificates of A and of B's panel: the kernels take them whenever built for them. */
     if (EXIT_SUCCESS == result && 0 != ctx->certify) {
-      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cert, sizeof(cl_int), 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cert, 2 * sizeof(cl_int), 0);
     }
     if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
       result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0);
@@ -1167,7 +1167,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       int k_pad = LIBXS_UP(K_len, ku_bk);
       const size_t a_off = ta ? ((size_t)kb_grp * elem_size) : ((size_t)kb_grp * lda * elem_size);
       const size_t b_off = tb ? ((size_t)kb_grp * ldb * elem_size) : ((size_t)kb_grp * elem_size);
-      int nmoduli = nmoduli_g; /* certified per K-group, else as configured */
+      int nmoduli = nmoduli_g; /* certified per panel, else as configured */
+      cl_int cert_a = -1; /* none until read */
       int pj;
       if (k_pad < 64) k_pad = 64;
 
@@ -1258,26 +1259,38 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
           if (EXIT_SUCCESS == result && n_pad > N_len) {
             result = libxstream_mem_zero(d_bs_s, 0, bs_used, stream_b);
           }
+          if (EXIT_SUCCESS == result && NULL != d_cert) {
+            result = libxstream_mem_zero(d_cert, sizeof(cl_int), sizeof(cl_int), stream_b);
+          }
           if (EXIT_SUCCESS == result) {
             result = libxstream_ozaki_enqueue_preprocess(ctx, stream_b, crt_var->kern_preprocess_b, (char*)d_bg + b_off + bp_off, d_bs_s,
               d_expb_s, sizeof(cl_int), N_len, K_len, ldb, tb, k_pad, n_pad, bn_pre, bk_pre,
-              (NULL != d_tz) ? ((char*)d_tz + sizeof(cl_int)) : NULL, NULL, 0 /*kmajor*/);
+              (NULL != d_tz) ? ((char*)d_tz + sizeof(cl_int)) : NULL,
+              (NULL != d_cert) ? ((char*)d_cert + sizeof(cl_int)) : NULL, 0 /*kmajor*/);
           }
         }
         if (EXIT_SUCCESS == result) result = libxstream_event_record(evt_prep_b, stream_b);
         if (EXIT_SUCCESS == result) result = libxstream_stream_wait_event(stream, evt_prep_b);
 
         /**
-         * Certified modulus count, once per K-group ahead of its first GEMM. The host waits for
-         * A's preprocessing, which that GEMM waits for anyway, while panel 0's B is already
-         * queued. Not for a cached A, whose certificate is not kept, and not for the bf16
-         * carrier or wgmma.
+         * Certified modulus count per panel, since panels are disjoint columns of C. The host
+         * waits for the preprocessing this panel's GEMM waits for anyway, A's once per K-group,
+         * while the previous panel's GEMM keeps the device busy. A cached operand has no
+         * certificate (its width bounds it); not for the bf16 carrier or wgmma.
          */
-        if (EXIT_SUCCESS == result && 0 == pj && NULL != d_cert && 0 == cache_hit_a && 0 == ctx->use_bf16 && 0 == ctx->wgmma) {
-          cl_int cert = 0;
-          result = libxstream_mem_copy_d2h(d_cert, &cert, sizeof(cert), stream_a);
-          if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream_a);
-          if (EXIT_SUCCESS == result) nmoduli = libxstream_ozaki_crt_certified(ctx, cert, K_len, crt_var->trunc, nmoduli_g);
+        if (EXIT_SUCCESS == result && NULL != d_cert && 0 == ctx->use_bf16 && 0 == ctx->wgmma) {
+          cl_int cert_b = -1;
+          if (0 == pj && 0 == cache_hit_a) {
+            result = libxstream_mem_copy_d2h(d_cert, &cert_a, sizeof(cert_a), stream_a);
+            if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream_a);
+          }
+          if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
+            result = libxstream_mem_copy_d2h((char*)d_cert + sizeof(cl_int), &cert_b, sizeof(cert_b), stream_b);
+            if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream_b);
+          }
+          if (EXIT_SUCCESS == result) {
+            nmoduli = libxstream_ozaki_crt_certified(ctx, cert_a, cert_b, K_len, crt_var->trunc, nmoduli_g);
+          }
         }
 
         /**

@@ -96,11 +96,12 @@ only Garner (0) is available.
 `LIBXSTREAM_OZAKI_TZDETECT=1` prints per call how many moduli the data needs and
 the matching `OZAKI_TRIM`; it adds a device-to-host readback per call.
 
-`LIBXSTREAM_OZAKI_CERTIFY=1` bounds the product by the row norms of A and
-runs the GEMM on the fewest moduli that hold it, never more than configured.
-Both reconstruct the same exact integer, hence the accuracy is the configured
-count's. It adds a device-to-host readback per call and does not apply to a
-cached A or to `OZAKI_BF16`.
+`LIBXSTREAM_OZAKI_CERTIFY=1` bounds the product by the row norms of A and the
+column norms of B and runs the GEMM on the fewest moduli that hold it, never
+more than configured. Both reconstruct the same exact integer, hence the
+accuracy is the configured count's. It adds a device-to-host readback per
+panel; a cached operand is bounded by its width alone, and `OZAKI_BF16` keeps
+the configured count.
 
 ### Scheme 2 (CRT)
 

@@ -9,10 +9,10 @@
 ******************************************************************************/
 /**
  * Ozaki scheme 2 through the host shim (see shim_ozaki2.h): the fp64 flavor
- * (shim_ozaki2_fp64.c) with A's preprocessing certifying its row norms
- * (OZAKI_CERTIFY), which the shim holds to the norms it forms itself. The GEMM
- * still runs on the 16 moduli compiled in: the count the certificate buys is
- * the host's decision, not the kernels'.
+ * (shim_ozaki2_fp64.c) with the preprocessing certifying A's row norms and
+ * B's column norms (OZAKI_CERTIFY), which the shim holds to the norms it forms
+ * itself. The GEMM still runs on the 16 moduli compiled in: the count the
+ * certificates buy is the host's decision, not the kernels'.
  */
 #define OZAKI_CERTIFY 1
 #define USE_DOUBLE 1

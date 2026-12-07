@@ -170,31 +170,43 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_lgk(int maxk)
 /**
  * Certified modulus count: the fewest moduli whose product holds every K-sum and its sign,
  * the rule libxstream_ozaki_crt_bits applies to the K bound, here applied to the Cauchy-Schwarz
- * bound |c| <= |a| * |b|. The certificate is A's largest squared row norm, a float in units of
- * 2^(2*shift) (OZAKI_CERT_SHIFT), and B's column norm is bounded by its width alone, below
- * sqrt(K) * 2^(sig - trunc). The comparison is exact: the product of the certificate and K fits
- * a double, and the other side is a power of two. Never more than nmoduli, which the K bound
- * already proves safe, and nmoduli where the certificate does not apply.
+ * bound |c| <= |a| * |b|. A certificate is the largest squared norm of A's rows or of B's
+ * columns, a float in units of 2^(2*shift) (OZAKI_CERT_SHIFT). A side without one (negative)
+ * is bounded by its width, its squared norm below K * 2^(2*(sig - trunc)). The comparison is
+ * exact: neither factor carries more than 24 significant bits, their product fits a double,
+ * and the other side is a power of two. Never more than nmoduli, which the K bound already
+ * proves safe. Without a certificate, or with a zero operand, which is not worth a program
+ * of its own, it is nmoduli.
  */
-LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_certified(const libxstream_ozaki_t* ctx, int cert, int k, int trunc,
-  int nmoduli)
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_certified(const libxstream_ozaki_t* ctx, int cert_a, int cert_b, int k,
+  int trunc, int nmoduli)
 {
   const uint32_t* const cumbits = libxstream_ozaki_u8_cumbits;
   int result = nmoduli;
-  if (0 < cert && 0 < k && k < (1 << (64 - 2 * LIBXSTREAM_OZAKI_CERT_BITS))) {
+  if ((0 < cert_a || 0 < cert_b) && 0 != cert_a && 0 != cert_b && 0 < k
+    && k < (1 << (64 - 2 * LIBXSTREAM_OZAKI_CERT_BITS)))
+  {
     const int sig = ctx->use_double ? 53 : 24;
     const int width = sig - trunc, shift = LIBXS_MAX(width - LIBXSTREAM_OZAKI_CERT_BITS, 0);
-    double prod;
+    const double wide = ldexp((double)k, 2 * (width - shift));
+    double sa = wide, sb = wide, prod;
     float sq;
     int n = 2, e;
-    memcpy(&sq, &cert, sizeof(sq));
-    prod = (double)sq * k;
-    while (n < nmoduli && ldexp(1.0, 2 * ((int)cumbits[n - 1] - 1 - shift - width)) < prod) ++n;
+    if (0 < cert_a) {
+      memcpy(&sq, &cert_a, sizeof(sq));
+      sa = sq;
+    }
+    if (0 < cert_b) {
+      memcpy(&sq, &cert_b, sizeof(sq));
+      sb = sq;
+    }
+    prod = sa * sb;
+    while (n < nmoduli && ldexp(1.0, 2 * ((int)cumbits[n - 1] - 1 - 2 * shift)) < prod) ++n;
     result = n;
     if (0 > ctx->verbosity || 2 < ctx->verbosity) {
       (void)frexp(prod, &e);
-      fprintf(stderr, "INFO OZAKI: certified %d of %d moduli (product below 2^%d)\n", n, nmoduli,
-        (e + 1) / 2 + shift + width);
+      fprintf(stderr, "INFO OZAKI: certified %d of %d moduli (product below 2^%d, A %s, B %s)\n", n, nmoduli,
+        (e + 1) / 2 + 2 * shift, 0 < cert_a ? "norms" : "width", 0 < cert_b ? "norms" : "width");
     }
   }
   return result;

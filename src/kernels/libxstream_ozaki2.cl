@@ -411,9 +411,9 @@
 #endif
 
 /**
- * Certified modulus count (OZAKI_CERTIFY): the largest squared row norm of A's aligned
- * integers, from which the host derives the fewest moduli that hold every K-sum
- * (Cauchy-Schwarz). An element is rounded up to OZAKI_CERT_BITS bits below the row's
+ * Certified modulus count (OZAKI_CERTIFY): the largest squared norm of A's rows and of B's
+ * columns in aligned integers, from which the host derives the fewest moduli that hold every
+ * K-sum (Cauchy-Schwarz). An element is rounded up to OZAKI_CERT_BITS bits below its vector's
  * alignment, so the sum is an upper bound formed in integers, immune to relaxed
  * floating-point math, and it fits 64 bits for K below 2^(64 - 2 * OZAKI_CERT_BITS).
  * The host mirrors both constants.
@@ -2882,15 +2882,20 @@ kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a
 
 /**
  * The B side of oz2g_prep_a (same parts, same return); the residue layout follows OZAKI_IDX_BS.
+ * The squared-norm shares go to sq[0] where a lane walks one column, and to sq[t] for the
+ * columns of its run where the rank is remapped (oz2g_cert_emit_b).
  */
 __attribute__((always_inline)) inline int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int conj,
   int N, int K, int ldb, int transb, global char* restrict bs, long set_stride, global int* restrict expb,
-  int K_pad, int N_pad, OZAKI_LOCAL_PARAM int* restrict col_max_exp)
+  int K_pad, int N_pad, OZAKI_LOCAL_PARAM int* restrict col_max_exp, ulong sq[OZAKI_CRT_RUN])
 {
   const int nj = OZAKI_BLANE_N((int)get_local_id(0), (int)get_local_id(1));
   const int kk = OZAKI_BLANE_K((int)get_local_id(0), (int)get_local_id(1));
   const int col = (int)get_group_id(0) * BN_PRE + nj;
   int row, part, emax = 0, lmin = OZAKI_TZ_NONE;
+  { SINT t;
+    UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) sq[t] = 0;
+  }
 
 #if defined(OZAKI_BPROBE) && (0 != ((OZAKI_BPROBE) & 1))
   if (0 == kk) col_max_exp[nj] = MANT_BITS;
@@ -2967,6 +2972,7 @@ __attribute__((always_inline)) inline int oz2g_prep_b(CONSTANT const real_t* res
               const int shift = (int)(max_exp - e1);
               aligned[i] = (shift + MANT_TRUNC <= MANT_BITS) ? (ulong)(m1 >> (shift + MANT_TRUNC)) : 0;
               OZAKI_TZ_TRACK(lmin, aligned[i]);
+              OZAKI_CERT_TRACK(sq[0], aligned[i]);
               sign[i] = s1 ^ (part & conj);
             }
           }
@@ -3049,6 +3055,7 @@ __attribute__((always_inline)) inline int oz2g_prep_b(CONSTANT const real_t* res
               const int shift = (int)(max_exp - e1);
               aligned[t] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
               OZAKI_TZ_TRACK(lmin, aligned[t]);
+              OZAKI_CERT_TRACK(sq[0], aligned[t]);
               s1[t] ^= (part & conj);
             }
           }
@@ -3100,6 +3107,7 @@ __attribute__((always_inline)) inline int oz2g_prep_b(CONSTANT const real_t* res
               const int shift = (int)(max_exp - e1);
               aligned[t] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
               OZAKI_TZ_TRACK(lmin, aligned[t]);
+              OZAKI_CERT_TRACK(sq[t], aligned[t]);
               s1[t] ^= (part & conj);
             }
           }
@@ -3113,17 +3121,63 @@ __attribute__((always_inline)) inline int oz2g_prep_b(CONSTANT const real_t* res
 }
 
 
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+/**
+ * The B side of oz2g_cert_emit. Where a lane walks one column, its share is summed like a
+ * row's; where the rank is remapped, a lane holds shares of the OZAKI_CRT_RUN columns of its
+ * run, which go through local memory one run position at a time.
+ */
+__attribute__((always_inline)) inline void oz2g_cert_emit_b(const ulong sq[OZAKI_CRT_RUN],
+  OZAKI_LOCAL_PARAM ulong* restrict col_sq, global int* restrict cert)
+{
+  const int nj = OZAKI_BLANE_N((int)get_local_id(0), (int)get_local_id(1));
+  const int kk = OZAKI_BLANE_K((int)get_local_id(0), (int)get_local_id(1));
+  ulong csum = 0;
+  int i;
+#if (defined(OZAKI_BBLOCK) && (OZAKI_BBLOCK)) || OZAKI_BS_KRUN
+  col_sq[BN_PRE * kk + nj] = sq[0];
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (0 == kk) {
+    for (i = 0; i < BK_PRE; ++i) csum += col_sq[BN_PRE * i + nj];
+  }
+#else
+  const int nrun = BN_PRE / OZAKI_CRT_RUN;
+  int t;
+  for (t = 0; t < OZAKI_CRT_RUN; ++t) {
+    col_sq[nj + BN_PRE * kk] = sq[t];
+    barrier(CLK_LOCAL_MEM_FENCE);
+    /* column nj is position nj % RUN of the runs at rank nj / RUN (modulo nrun) */
+    if (0 == kk && t == nj % OZAKI_CRT_RUN) {
+      for (i = nj / OZAKI_CRT_RUN; i < BN_PRE * BK_PRE; i += nrun) csum += col_sq[i];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+#endif
+  if (0 != csum) atomic_max(cert, as_int(convert_float_rtp(csum)));
+}
+#endif
+
+
 /* The real operand: one part, no conjugation, one set. */
 __attribute__((reqd_work_group_size(BN_PRE, BK_PRE, 1))) REQD_SG
 kernel void preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b_index, int N, int K, int ldb,
   int transb, global char* restrict bs_base, /* [NMODULI * K_pad * N_pad] */ long bs_index,
   global int* restrict expb_base, /* [N] per-column max exponent (int for atomic_max) */ int expb_index,
-  int K_pad, int N_pad OZAKI_TZ_ARG)
+  int K_pad, int N_pad OZAKI_TZ_ARG OZAKI_CERT_ARG)
 {
   local int col_max_exp[BN_PRE];
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+  local ulong col_sq[BN_PRE * BK_PRE];
+#endif
+  ulong sq[OZAKI_CRT_RUN];
   const int lmin = oz2g_prep_b(b_base + b_index, 1, 0, N, K, ldb, transb, bs_base + bs_index, 0,
-    expb_base + expb_index, K_pad, N_pad, col_max_exp);
+    expb_base + expb_index, K_pad, N_pad, col_max_exp, sq);
   OZAKI_TZ_EMIT(lmin);
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+  oz2g_cert_emit_b(sq, col_sq, cert_base + cert_index);
+#else
+  (void)sq;
+#endif
 }
 
 
@@ -3156,8 +3210,10 @@ kernel void preprocess_b_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
   global int* restrict expb_base, int expb_index, int K_pad, int N_pad)
 {
   local int col_max_exp[BN_PRE];
+  ulong sq[OZAKI_CRT_RUN];
   (void)oz2g_prep_b(z_base + z_index, 2, conj, N, K, ldb, transb, bs_base + bs_index, set_stride,
-    expb_base + expb_index, K_pad, N_pad, col_max_exp);
+    expb_base + expb_index, K_pad, N_pad, col_max_exp, sq);
+  (void)sq;
 }
 
 

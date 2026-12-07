@@ -3,8 +3,8 @@
 CP2K's grid library collocates products of Gaussians onto real-space grids and
 integrates potentials against them. This directory builds CP2K's grid miniapp
 and unit test from a CP2K source tree, outside of that tree, with every backend
-the build supports: reference, CPU, DGEMM, and as GPU backend either CUDA if
-`nvcc` is found or LIBXSTREAM's OpenCL backend (`grid_opencl.c`).
+the build supports: reference, CPU, and as GPU backend either CUDA if `nvcc` is
+found or LIBXSTREAM's OpenCL backend (`grid_opencl.c`).
 
 ## Build
 
@@ -19,7 +19,6 @@ tree, nothing is built. Make variables:
 | Variable  | Default        | Description                                  |
 |-----------|----------------|----------------------------------------------|
 | CP2K_ROOT | `../../../cp2k`| CP2K source tree                             |
-| BLAS_LIBS | `-lblas`       | BLAS for the DGEMM backend                   |
 | CUDA      | auto           | 0: no CUDA backend even if `nvcc` is found   |
 | CUDA_ARCH | `sm_70`        | Architecture given to `nvcc`                 |
 | OPENCL    | auto           | 0: no OpenCL backend (needs LIBXS)           |
@@ -57,11 +56,10 @@ from the time of the repeated calls:
 ./grid_miniapp.x --backend cpu 10 grid_collocate_0_0.tasklist
 ```
 
-The backend is `auto`, `ref`, `cpu`, `dgemm`, or `gpu`, and `--cutoff` applies
-the spherical cutoff of the DGEMM and GPU backends as CP2K's input does by
-default. The results do not depend on the number of repetitions. The miniapp
-also takes CP2K's `.task` files (a single task, `--batch` repeats it), and
-`--dump <calls>` records task lists from such a run.
+The backend is `auto`, `ref`, `cpu`, or `gpu`. The results do not depend on the
+number of repetitions. The miniapp also takes CP2K's `.task` files (a single
+task, `--batch` repeats it), and `--dump <calls>` records task lists from such a
+run.
 
 ## OpenCL Backend
 
