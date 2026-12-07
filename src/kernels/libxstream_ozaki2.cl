@@ -2290,8 +2290,10 @@
 /**
  * Garner chain: mixed-radix digits V from N residues R at index offset OFF. The
  * flat, leaf and level-2 chains differ only in the modulus table, the reduction
- * of a digit to the current modulus and the product reduction, which the hooks
- * supply (OZ2G_FLAT_*, OZ2G_L2_*).
+ * of a digit (of the modulus it came from) to the current modulus and the product
+ * reduction, which the hooks supply (OZ2G_FLAT_*, OZ2G_L2_*). The difference wraps
+ * below zero and takes the modulus back by a minimum, which is exact while twice
+ * the modulus fits uint, and which no comparison feeds.
  */
 #define OZAKI_GARNER_CHAIN(R, V, N, OFF, MODULUS, REDUCE_DIGIT, REDUCE_PROD, INV) \
   do { \
@@ -2301,10 +2303,10 @@
       const uint m_ = MODULUS((OFF) + i_); \
       for (j_ = 0; j_ < i_; ++j_) { \
         uint vj_ = (V)[j_]; \
-        REDUCE_DIGIT(vj_, m_, (OFF) + i_); \
+        REDUCE_DIGIT(vj_, m_, (OFF) + i_, (OFF) + j_); \
         { \
-          const uint diff_ = (u_ >= vj_) ? (u_ - vj_) : (m_ + u_ - vj_); \
-          u_ = REDUCE_PROD(diff_, INV((OFF) + j_, (OFF) + i_), (OFF) + i_); \
+          const uint t_ = u_ - vj_; \
+          u_ = REDUCE_PROD(min(t_, t_ + m_), INV((OFF) + j_, (OFF) + i_), (OFF) + i_); \
         } \
       } \
       (V)[i_] = u_; \
@@ -2314,24 +2316,22 @@
 /**
  * Sign from the top digit, then two's complement with the +1 carry propagated in
  * integer space: added after the float conversion it would be inexact beyond
- * 2^MANT_BITS, so Horner already yields |x|.
+ * 2^MANT_BITS, so Horner already yields |x|. The carry runs through every digit
+ * rather than stopping where it is absorbed: a digit that reaches its modulus
+ * wraps to zero by a minimum, and the carry is what the wrap took, capped at one.
  */
 #define OZAKI_GARNER_SIGN(V, N, MODULUS, IS_NEG) \
   do { \
     SINT i_; \
+    uint c_; \
     (IS_NEG) = ((V)[(N) - 1] >= ((uint)MODULUS((N) - 1) + 1u) / 2u) ? 1 : 0; \
-    if (0 != (IS_NEG)) { \
-      UNROLL_FORCE(N) for (i_ = 0; i_ < (N); ++i_) \
-      { \
-        (V)[i_] = (uint)MODULUS(i_) - 1u - (V)[i_]; \
-      } \
-      for (i_ = 0; i_ < (N); ++i_) { \
-        if ((V)[i_] + 1u < (uint)MODULUS(i_)) { \
-          (V)[i_] += 1u; \
-          break; \
-        } \
-        (V)[i_] = 0; \
-      } \
+    c_ = (uint)(IS_NEG); \
+    UNROLL_FORCE(N) for (i_ = 0; i_ < (N); ++i_) \
+    { \
+      const uint m_ = (uint)MODULUS(i_); \
+      const uint t_ = ((0 != (IS_NEG)) ? (m_ - 1u - (V)[i_]) : (V)[i_]) + c_; \
+      (V)[i_] = min(t_, t_ - m_); \
+      c_ = min(t_ - (V)[i_], 1u); \
     } \
   } while (0)
 
@@ -2356,18 +2356,20 @@
   } while (0)
 
 #define OZ2G_FLAT_MOD(I) oz2g_moduli[(I)]
-#define OZ2G_FLAT_DIGIT(V, M, I) \
+#define OZ2G_FLAT_DIGIT(V, M, I, J) \
   do { \
-    if ((V) >= (M)) (V) -= (M); \
-    if ((V) >= (M)) (V) -= (M); \
+    (V) = min((V), (V) - (M)); \
+    (V) = min((V), (V) - (M)); \
   } while (0)
 #define OZ2G_FLAT_PROD(D, INV, I) oz2g_mod((D) * (INV), (I))
 #define OZ2G_FLAT_INV(J, I) oz2g_garner_inv[(J)][(I)]
 
 #define OZ2G_L2_MOD(I) oz2g_hier_gprod[(I)]
-#define OZ2G_L2_DIGIT(V, M, I) \
+/* A digit below twice the current group product needs one subtraction, else a reduction (no branch on V). */
+#define OZ2G_L2_DIGIT(V, M, I, J) \
   do { \
-    if ((V) >= (M)) (V) = oz2g_mod_l2((ulong)(V), (I)); \
+    if ((ulong)oz2g_hier_gprod[(J)] <= 2ul * (ulong)(M)) (V) = min((V), (V) - (M)); \
+    else (V) = oz2g_mod_l2((ulong)(V), (I)); \
   } while (0)
 #define OZ2G_L2_PROD(D, INV, I) oz2g_mod_l2((ulong)(D) * (ulong)(INV), (I))
 #define OZ2G_L2_INV(J, I) oz2g_hier_l2inv[(J) * HIER_NGROUPS + (I)]
@@ -2433,7 +2435,7 @@ inline uint oz2g_mod_mi(uint x, uint m, uint inv)
 {
   const uint q = (uint)(((ulong)x * inv) >> OZ2G_BARRETT_SHIFT);
   const uint r = x - q * m;
-  return (r >= m) ? (r - m) : r;
+  return min(r, r - m);
 }
 
 
@@ -2559,14 +2561,18 @@ inline uint oz2g_frac_l1(const uint* restrict group_residues, int g)
 #endif /* OZAKI_FRACCRT */
 
 
-/* Scale the reconstructed |x| by alpha * 2^base_sh, sign it and add it to C. */
+/**
+ * Scale the reconstructed |x| by alpha * 2^base_sh, sign it and add it to C. Selected rather
+ * than branched: the scale is formed for every value (its exponent clamped where the value is
+ * not added), and C keeps its own bits where nothing is added, the sign of a zero included.
+ */
 inline void oz2g_accumulate(real_t result, int is_negative, real_t alpha, int base_sh, real_t* cval)
 {
+  const int sh_min = -(BIAS_PLUS_MANT - MANT_BITS - 1);
+  const real_t scale = OZAKI_ALPHA_MUL(alpha, EXP2I((base_sh >= sh_min) ? base_sh : sh_min));
+  const int add = (ZERO != result) & (ZERO != alpha) & (base_sh >= sh_min);
   result = (0 != is_negative) ? -result : result;
-  if (ZERO != result && ZERO != alpha && base_sh >= -(BIAS_PLUS_MANT - MANT_BITS - 1)) {
-    const real_t scale = OZAKI_ALPHA_MUL(alpha, EXP2I(base_sh));
-    *cval += result * scale;
-  }
+  *cval = (0 != add) ? (*cval + result * scale) : *cval;
 }
 
 
@@ -2627,8 +2633,8 @@ inline uint oz2g_mod_l2(ulong x, int gidx)
 #else
   const ulong q = mul_hi(x, oz2g_hier_l2b[gidx]);
 #endif
-  uint r = (uint)(x - q * (ulong)m);
-  return (r >= m) ? (r - m) : r;
+  const uint r = (uint)(x - q * (ulong)m);
+  return min(r, r - m); /* r below 2m, which fits uint (host-checked) */
 }
 
 

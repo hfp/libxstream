@@ -454,6 +454,10 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
       uint32_t p = 1;
       for (k = lo; k < hi; ++k) p *= (uint32_t)modtab[k];
       gp[gi] = p;
+      if (0x80000000u <= p) { /* the kernel's corrections take twice a group product in uint */
+        fprintf(stderr, "ERROR OZAKI: group product %u of %d moduli exceeds 31 bits\n", p, nmoduli);
+        off = size;
+      }
       l2b[gi] = (uint64_t)(-1) / (uint64_t)p;
       /**
        * Level-1 explicit-CRT weights w_i = (M/m_i) * inv(M/m_i mod m_i) mod M for
