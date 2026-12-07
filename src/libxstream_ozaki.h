@@ -161,6 +161,7 @@ typedef struct libxstream_ozaki_crt_kernel_key_t {
   int tm, tn;
   int rtm, rtn;
   int nmoduli; /* the reconstruction tables are sized by it, so it specializes too */
+  int trunc; /* a certified count keeps the truncation of the configured one */
 } libxstream_ozaki_crt_kernel_key_t;
 
 /**
@@ -186,6 +187,7 @@ typedef struct libxstream_ozaki_crt_kernel_set_t {
   cl_kernel kern_fused;
   cl_kernel kern_reduce;
   int lds; /* operands shared in local memory (AMD_LDS): the GEMM takes (modulus, tile) units */
+  int nmoduli; /* the count the set was built for, which the units are counted in */
 } libxstream_ozaki_crt_kernel_set_t;
 
 /* Ozaki session state; libxstream_ozaki_init sets every tuning parameter (0 = auto) */
@@ -312,6 +314,13 @@ struct libxstream_ozaki_t {
    * NMODULI.
    */
   int tzdetect;
+  /**
+   * Certified modulus count (LIBXSTREAM_OZAKI_CERTIFY): the preprocessing bounds the product
+   * by the operands' row and column norms, and the GEMM runs on the fewest moduli that hold
+   * it, never more than configured. The operands keep the configured truncation, hence both
+   * reconstruct the same exact integer.
+   */
+  int certify;
   int pb; /* CRT modulus batching factor (compiled into kernel) */
   int hier; /* Hierarchical CRT: two-level Garner (compiled into kernel) */
   int crt_hier; /* resolved hierarchical reconstruction, as compiled */
@@ -439,13 +448,17 @@ LIBXSTREAM_API_INTERN void libxstream_ozaki_destroy(libxstream_ozaki_t* ctx);
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_bits(int nmoduli, int lgk);
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_moduli(int bits, int lgk);
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_lgk(int maxk);
+/** libxstream_ozaki_crt_certified: fewest moduli (at most nmoduli) that hold A's certificate. */
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_certified(const libxstream_ozaki_t* ctx, unsigned int cert, int k, int trunc,
+  int nmoduli);
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym);
 
 /** Preprocessing kernels for one modulus count, compiled on first use. */
 LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt_variant(libxstream_ozaki_t* ctx, int nmoduli);
 
-/** Scheme-2 flags for the active modulus count, before the tile specialization. */
-LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_base_flags(const libxstream_ozaki_t* ctx, char* buf, size_t size);
+/** Scheme-2 flags for a modulus count and truncation, before the tile specialization. */
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_base_flags(const libxstream_ozaki_t* ctx, int nmoduli, int trunc,
+  char* buf, size_t size);
 
 /** Make nmoduli the active modulus count, dropping operand planes that predate it. */
 LIBXSTREAM_API int libxstream_ozaki_crt_select(libxstream_ozaki_t* ctx, int nmoduli);

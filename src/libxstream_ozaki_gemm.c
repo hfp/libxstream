@@ -47,7 +47,7 @@ static void libxstream_ozaki_cache_update(libxstream_ozaki_t* ctx, int result, c
 static int libxstream_ozaki_set_ptr_base(cl_kernel kern, cl_int* i, const void* ptr, size_t elsize, int wide);
 static int libxstream_ozaki_enqueue_preprocess(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern, void* d_src, void* d_slices,
   void* d_exp, size_t expsize, int M, int K, int ld, int trans, int k_pad, int pad, int bm_pre, int bk_pre, void* d_occ,
-  int kmajor);
+  void* d_cert, int kmajor);
 static int libxstream_ozaki_enqueue_scale_beta(
   libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_scale, void* d_cg, int M, int N, int ldc, double beta);
 static int libxstream_ozaki_launch_fused(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_g, cl_kernel kern_r,
@@ -62,7 +62,8 @@ static int libxstream_ozaki_launch_reduce(libxstream_ozaki_t* ctx, libxstream_st
 static cl_kernel libxstream_ozaki_get_fused_kernel(libxstream_ozaki_t* ctx, int cutoff, int bounds, int tm, int tn, int rtm, int rtn);
 static int libxstream_ozaki_npanel_memory(const libxstream_ozaki_t* ctx, int N, int nblk_m, int tn);
 static int libxstream_ozaki_crt_npanel(const libxstream_ozaki_t* ctx, int M, int N, int K, int dev, int n_kgroups, int cacheable_b);
-static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(libxstream_ozaki_t* ctx, int bounds, int tm, int tn, int rtm, int rtn);
+static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(libxstream_ozaki_t* ctx, int bounds, int tm, int tn, int rtm, int rtn,
+  int nmoduli, int trunc);
 /**
  * Replace a source-built program by its spliced, sm_90a counterpart. On any
  * failure the program is released and NULL is returned through it, so the caller
@@ -858,11 +859,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
 
       if (0 == cache_hit_a && EXIT_SUCCESS == result) {
         result = libxstream_ozaki_enqueue_preprocess(ctx, stream_a, ctx->kern_preprocess_a, (char*)d_ag + a_off, d_as, d_expa_g, elem_size, M,
-          K_len, lda, ta, k_pad, m_pad, bm_pre, bk_pre, d_occ_a, 0 /*kmajor*/);
+          K_len, lda, ta, k_pad, m_pad, bm_pre, bk_pre, d_occ_a, NULL, 0 /*kmajor*/);
       }
       if (0 == cache_hit_b && EXIT_SUCCESS == result) {
         result = libxstream_ozaki_enqueue_preprocess(ctx, stream_b, ctx->kern_preprocess_b, (char*)d_bg + b_off, d_bs, d_expb_g, elem_size, N,
-          K_len, ldb, tb, k_pad, n_pad, bn_pre, bk_pre, d_occ_b, 0 /*kmajor*/);
+          K_len, ldb, tb, k_pad, n_pad, bn_pre, bk_pre, d_occ_b, NULL, 0 /*kmajor*/);
       }
 
       if (EXIT_SUCCESS == result) result = libxstream_event_record(evt_prep_a, stream_a);
@@ -1009,7 +1010,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     size_t as_size, bs_size, expa_size, expb_size, bs_slot, bs_used, expb_slot;
     void *d_as = NULL, *d_bs = NULL;
     void *d_expa_g = NULL, *d_expb_g = NULL;
-    void *d_ag = NULL, *d_bg = NULL, *d_cg = NULL, *d_res = NULL, *d_tz = NULL;
+    void *d_ag = NULL, *d_bg = NULL, *d_cg = NULL, *d_res = NULL, *d_tz = NULL, *d_cert = NULL;
     int first_tile;
     int cache_hit_a = 0, cache_hit_b = 0;
     int claimed = 0;
@@ -1079,6 +1080,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       }
       if (0 != ctx->unfuse) need += LIBXS_UP2((size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (0 != ctx->tzdetect) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+      if (0 != ctx->certify) need += LIBXS_UP2(sizeof(cl_uint), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (0 != need) claimed = libxstream_ozaki_scratch_claim(ctx, need);
     }
 
@@ -1113,6 +1115,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     if (EXIT_SUCCESS == result && 0 != ctx->tzdetect) {
       result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_tz, 2 * sizeof(cl_int), 0);
       if (EXIT_SUCCESS == result) result = libxstream_mem_zero(d_tz, 0, 2 * sizeof(cl_int), stream);
+    }
+    /* A's certificate: the kernel takes it whenever built for it, cache hit or not. */
+    if (EXIT_SUCCESS == result && 0 != ctx->certify) {
+      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cert, sizeof(cl_uint), 0);
     }
     if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
       result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0);
@@ -1161,6 +1167,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       int k_pad = LIBXS_UP(K_len, ku_bk);
       const size_t a_off = ta ? ((size_t)kb_grp * elem_size) : ((size_t)kb_grp * lda * elem_size);
       const size_t b_off = tb ? ((size_t)kb_grp * ldb * elem_size) : ((size_t)kb_grp * elem_size);
+      int nmoduli = nmoduli_g; /* certified per K-group, else as configured */
       int pj;
       if (k_pad < 64) k_pad = 64;
 
@@ -1190,9 +1197,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
         result = libxstream_mem_zero(d_expa_g, 0, expa_size, stream_a);
         if (EXIT_SUCCESS == result && m_pad > M) result = libxstream_mem_zero(d_as, 0, as_size, stream_a);
+        if (EXIT_SUCCESS == result && NULL != d_cert) result = libxstream_mem_zero(d_cert, 0, sizeof(cl_uint), stream_a);
         if (EXIT_SUCCESS == result) {
           result = libxstream_ozaki_enqueue_preprocess(ctx, stream_a, crt_var->kern_preprocess_a, (char*)d_ag + a_off, d_as, d_expa_g,
-            sizeof(cl_int), M, K_len, lda, ta, k_pad, m_pad, bm_pre, bk_pre, d_tz, 1 /*kmajor*/);
+            sizeof(cl_int), M, K_len, lda, ta, k_pad, m_pad, bm_pre, bk_pre, d_tz, d_cert, 1 /*kmajor*/);
         }
       }
       if (EXIT_SUCCESS == result) result = libxstream_event_record(evt_prep_a, stream_a);
@@ -1253,11 +1261,24 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
           if (EXIT_SUCCESS == result) {
             result = libxstream_ozaki_enqueue_preprocess(ctx, stream_b, crt_var->kern_preprocess_b, (char*)d_bg + b_off + bp_off, d_bs_s,
               d_expb_s, sizeof(cl_int), N_len, K_len, ldb, tb, k_pad, n_pad, bn_pre, bk_pre,
-              (NULL != d_tz) ? ((char*)d_tz + sizeof(cl_int)) : NULL, 0 /*kmajor*/);
+              (NULL != d_tz) ? ((char*)d_tz + sizeof(cl_int)) : NULL, NULL, 0 /*kmajor*/);
           }
         }
         if (EXIT_SUCCESS == result) result = libxstream_event_record(evt_prep_b, stream_b);
         if (EXIT_SUCCESS == result) result = libxstream_stream_wait_event(stream, evt_prep_b);
+
+        /**
+         * Certified modulus count, once per K-group ahead of its first GEMM. The host waits for
+         * A's preprocessing, which that GEMM waits for anyway, while panel 0's B is already
+         * queued. Not for a cached A, whose certificate is not kept, and not for the bf16
+         * carrier or wgmma.
+         */
+        if (EXIT_SUCCESS == result && 0 == pj && NULL != d_cert && 0 == cache_hit_a && 0 == ctx->use_bf16 && 0 == ctx->wgmma) {
+          cl_uint cert = 0;
+          result = libxstream_mem_copy_d2h(d_cert, &cert, sizeof(cert), stream_a);
+          if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream_a);
+          if (EXIT_SUCCESS == result) nmoduli = libxstream_ozaki_crt_certified(ctx, cert, K_len, crt_var->trunc, nmoduli_g);
+        }
 
         /**
          * GEMM for this panel. The kernel sees a standalone M x N_len problem:
@@ -1267,7 +1288,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
          */
         if (EXIT_SUCCESS == result) {
           const int bounds = (0 != M % tm || 0 != N_len % tn);
-          const libxstream_ozaki_crt_kernel_set_t* const kset = libxstream_ozaki_get_crt_kernel(ctx, bounds, tm, tn, rt0.m, rtn_g);
+          const libxstream_ozaki_crt_kernel_set_t* const kset = libxstream_ozaki_get_crt_kernel(ctx, bounds, tm, tn, rt0.m, rtn_g,
+            nmoduli, ctx->crt_trunc);
           if (NULL != kset) {
             result = libxstream_ozaki_launch_fused(ctx, stream, kset->kern_fused, kset->kern_reduce, d_as, d_bs_s, d_expa_g, d_expb_s,
               sizeof(cl_int), (char*)d_cg + cp_off, d_res, M, N_len, k_pad, n_pad, ldc, m_pad, tm, tn, ntm, ntn, alpha,
@@ -1352,6 +1374,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       libxstream_ozaki_scratch_free(ctx, d_tz, 0);
     }
     libxstream_ozaki_scratch_free(ctx, d_res, 0); /* scratch, never cached */
+    libxstream_ozaki_scratch_free(ctx, d_cert, 0);
     if (0 == cache_hit_a) { /* a carved plane is recognized and left to the arena */
       libxstream_ozaki_scratch_free(ctx, d_as, 0);
       libxstream_ozaki_scratch_free(ctx, d_expa_g, 0);
@@ -1428,7 +1451,7 @@ static int libxstream_ozaki_set_ptr_base(cl_kernel kern, cl_int* i, const void* 
  */
 static int libxstream_ozaki_enqueue_preprocess(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern, void* d_src, void* d_slices,
   void* d_exp, size_t expsize, int M, int K, int ld, int trans, int k_pad, int pad, int bm_pre, int bk_pre, void* d_occ,
-  int kmajor)
+  void* d_cert, int kmajor)
 {
   int result = EXIT_SUCCESS;
   size_t global[2], local[2];
@@ -1459,6 +1482,9 @@ static int libxstream_ozaki_enqueue_preprocess(libxstream_ozaki_t* ctx, libxstre
     CL_CHECK(result, clSetKernelArg(kern, i++, sizeof(int), &pad));
     if (NULL != d_occ) {
       if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &i, d_occ, sizeof(cl_int), 0 /*int*/);
+    }
+    if (NULL != d_cert) {
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &i, d_cert, sizeof(cl_uint), 0 /*int*/);
     }
   }
   CL_CHECK(result, libxstream_opencl_launch(stream, kern, 2, NULL, global, local, 0, NULL, NULL));
@@ -1547,7 +1573,8 @@ static cl_kernel libxstream_ozaki_get_fused_kernel(libxstream_ozaki_t* ctx, int 
 }
 
 
-static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(libxstream_ozaki_t* ctx, int bounds, int tm, int tn, int rtm, int rtn)
+static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(libxstream_ozaki_t* ctx, int bounds, int tm, int tn, int rtm, int rtn,
+  int nmoduli, int trunc)
 {
   libxstream_ozaki_crt_kernel_key_t key;
   libxstream_ozaki_crt_kernel_set_t* kset;
@@ -1557,7 +1584,8 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
   key.tn = tn;
   key.rtm = rtm;
   key.rtn = rtn;
-  key.nmoduli = ctx->nmoduli;
+  key.nmoduli = nmoduli;
+  key.trunc = trunc;
   kset = (libxstream_ozaki_crt_kernel_set_t*)libxs_registry_get(ctx->crt_registry, &key,
     sizeof(key), libxs_registry_lock(ctx->crt_registry));
   if (NULL == kset || NULL == kset->kern_fused) {
@@ -1579,8 +1607,8 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
         const int wku = libxstream_ozaki_wgmma_depth(ctx, tm, tn, &defer, &stages);
         char spec[64];
         /* The modulus count sizes the reconstruction tables, so it belongs in the base and in the name. */
-        libxstream_ozaki_crt_base_flags(ctx, base, sizeof(base));
-        LIBXS_SNPRINTF(pname, sizeof(pname), "oz2_%dx%d_r%dx%d_p%d%s", tm, tn, rtm, rtn, ctx->nmoduli,
+        libxstream_ozaki_crt_base_flags(ctx, nmoduli, trunc, base, sizeof(base));
+        LIBXS_SNPRINTF(pname, sizeof(pname), "oz2_%dx%d_r%dx%d_p%dt%d%s", tm, tn, rtm, rtn, nmoduli, trunc,
           0 != bounds ? "b" : "");
         /* NWAIT is what the buffers buy, and the kernel clamps it to STAGES-3 either way. */
         LIBXS_SNPRINTF(spec, sizeof(spec), " -DOZAKI_WGMMA_STAGES=%i -DOZAKI_WGMMA_NWAIT=%i",
@@ -1623,6 +1651,7 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
           if (NULL != program) {
             libxstream_opencl_kernel_query(program, "gemm_crt_fused", &newset.kern_fused);
             newset.lds = lds;
+            newset.nmoduli = nmoduli;
             if (0 != ctx->unfuse) {
               /* Both or neither: a GEMM that only wrote residues would leave C stale. */
               if (EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "gemm_crt_reduce", &newset.kern_reduce)) {
@@ -1639,7 +1668,7 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
       }
       if (0 > ctx->verbosity || 2 < ctx->verbosity) {
         fprintf(stderr, "INFO OZAKI: JIT crt moduli=%d bounds=%d tile=%dx%d rt=%dx%d maxnreg=%d lds=%d -> %s\n",
-          ctx->nmoduli, bounds, tm, tn, rtm, rtn, maxnreg, lds, NULL != newset.kern_fused ? "OK" : "FAILED");
+          nmoduli, bounds, tm, tn, rtm, rtn, maxnreg, lds, NULL != newset.kern_fused ? "OK" : "FAILED");
       }
     }
     LIBXS_LOCK_RELEASE(LIBXS_LOCK, &ctx->kernel_lock);
@@ -1658,7 +1687,7 @@ static int libxstream_ozaki_crt_ngroups(const libxstream_ozaki_t* ctx, const lib
 {
   int result = 0;
   if (0 != kset->lds && 0 != ctx->persist) {
-    const long nunit = (long)ctx->nmoduli * LIBXS_UPDIV(M, tm) * LIBXS_UPDIV(N, tn);
+    const long nunit = (long)kset->nmoduli * LIBXS_UPDIV(M, tm) * LIBXS_UPDIV(N, tn);
     const long ngroups = (0 < ctx->persist) ? ((long)ctx->persist * LIBXS_MAX(ctx->nunits, 1)) : -(long)ctx->persist;
     result = (int)LIBXS_MIN(ngroups, nunit);
   }
@@ -1986,7 +2015,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx
       /* op(B) column nb is complex element nb of a row of B when transposed, else column nb. */
       const char* const b_p = (const char*)b + (size_t)nb * (0 != tb ? 1 : ldb) * 2 * elem_size;
       const libxstream_ozaki_crt_kernel_set_t* const kset = libxstream_ozaki_get_crt_kernel(ctx, (0 != M % tm || 0 != N_len % tn), tm, tn,
-        rt0.m, rtn_g);
+        rt0.m, rtn_g, ctx->nmoduli, ctx->crt_trunc);
       if (NULL == kset || NULL == kset->kern_reduce) result = EXIT_FAILURE;
       /* A slot is reused once the products that read it, nslots panels back, are done. */
       if (EXIT_SUCCESS == result && pj >= nslots) result = libxstream_stream_wait_event(sb, ctx->evt_slot[slot]);

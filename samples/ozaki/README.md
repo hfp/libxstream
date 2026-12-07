@@ -81,6 +81,7 @@ Scheme 2, and in fp32 on other devices Scheme 1.
 | OZAKI_MAXK                | 32768   | Largest K one preprocessing pass covers; sizes the moduli and the K-grouping. 0 or negative=default                     |
 | LIBXSTREAM_OZAKI_FRACCRT  | (auto)  | Sch.2: 0=Garner, 1=flat fractional (not exact), 2=fractional CRT. Auto: 0 if unfused, on NV MMA or without fp64, else 2 |
 | LIBXSTREAM_OZAKI_TZDETECT | 0       | Sch.2: report the largest `OZAKI_TRIM` that stays exact for the data (reporting only)                                   |
+| LIBXSTREAM_OZAKI_CERTIFY  | 0       | Sch.2: run the GEMM on the fewest moduli the operands certify (accuracy as configured)                                  |
 
 Under OZAKI=3, a positive `OZAKI_TRIM` applies to Scheme 1 only; a
 negative one applies to both schemes. There is no unbounded
@@ -94,6 +95,12 @@ only Garner (0) is available.
 
 `LIBXSTREAM_OZAKI_TZDETECT=1` prints per call how many moduli the data needs and
 the matching `OZAKI_TRIM`; it adds a device-to-host readback per call.
+
+`LIBXSTREAM_OZAKI_CERTIFY=1` bounds the product by the row norms of A and
+runs the GEMM on the fewest moduli that hold it, never more than configured.
+Both reconstruct the same exact integer, hence the accuracy is the configured
+count's. It adds a device-to-host readback per call and does not apply to a
+cached A or to `OZAKI_BF16`.
 
 ### Scheme 2 (CRT)
 

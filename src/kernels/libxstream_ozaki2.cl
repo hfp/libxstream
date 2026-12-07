@@ -411,6 +411,30 @@
 #endif
 
 /**
+ * Certified modulus count (OZAKI_CERTIFY): the largest squared row norm of A's aligned
+ * integers, from which the host derives the fewest moduli that hold every K-sum
+ * (Cauchy-Schwarz). An element is rounded up to OZAKI_CERT_BITS bits below the row's
+ * alignment, so the sum is an upper bound formed in integers, immune to relaxed
+ * floating-point math, and it fits 64 bits for K below 2^(64 - 2 * OZAKI_CERT_BITS).
+ * The host mirrors both constants.
+ */
+#define OZAKI_CERT_BITS 22
+#define OZAKI_CERT_SHIFT (MANT_BITS + 1 - MANT_TRUNC > OZAKI_CERT_BITS \
+  ? MANT_BITS + 1 - MANT_TRUNC - OZAKI_CERT_BITS : 0)
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+# define OZAKI_CERT_ARG , global uint* restrict cert_base, int cert_index
+# define OZAKI_CERT_TRACK(SQ, ALIGNED) \
+    do { \
+      const ulong cert_u_ = ((ulong)(ALIGNED) + (((ulong)1 << OZAKI_CERT_SHIFT) - 1)) \
+        >> OZAKI_CERT_SHIFT; \
+      (SQ) += cert_u_ * cert_u_; \
+    } while (0)
+#else
+# define OZAKI_CERT_ARG
+# define OZAKI_CERT_TRACK(SQ, ALIGNED) ((void)(SQ))
+#endif
+
+/**
  * Mod-reduce one accumulator fragment into the uint residues of modulus PIDX,
  * stored at slot LIDX (the modulus's index within the array, which is the global
  * index for the flat path and the index within the group for the hierarchical
@@ -2711,11 +2735,12 @@ inline void oz2g_hier_tree_accumulate(const uint* restrict gval, real_t alpha, i
  * One body for the real and the complex (3M) operand: npart is 1, or 2 for interleaved complex
  * values whose parts go to two sets set_stride apart, the imaginary part conjugated where conj
  * asks. The kernels pass constants and the body is inlined, so a real operand compiles as if
- * written alone. Returns the trailing-zero minimum.
+ * written alone. Returns the trailing-zero minimum, and the lane's share of its row's squared
+ * norm in sq (OZAKI_CERT_TRACK).
  */
 __attribute__((always_inline)) inline int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int conj,
   int M, int K, int lda, int transa, global char* restrict as, long set_stride, global int* restrict expa,
-  int K_pad, int M_pad, OZAKI_LOCAL_PARAM int* restrict row_max_exp)
+  int K_pad, int M_pad, OZAKI_LOCAL_PARAM int* restrict row_max_exp, ulong* restrict sq)
 {
   const int kk = (int)get_local_id(0);
   const int mi = (int)get_local_id(1);
@@ -2726,6 +2751,7 @@ __attribute__((always_inline)) inline int oz2g_prep_a(CONSTANT const real_t* res
   const int rcol = rt / BM_PRE;
   const int rrow_ok = (row_base + rrow < M);
   int col, part, emax = 0, lmin = OZAKI_TZ_NONE;
+  ulong sqsum = 0;
 
 #if defined(OZAKI_APROBE) && (0 != ((OZAKI_APROBE) & 1))
   if (0 == kk) row_max_exp[mi] = MANT_BITS;
@@ -2787,6 +2813,7 @@ __attribute__((always_inline)) inline int oz2g_prep_a(CONSTANT const real_t* res
               const int shift = (int)(max_exp - e1);
               aligned[t_] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
               OZAKI_TZ_TRACK(lmin, aligned[t_]);
+              OZAKI_CERT_TRACK(sqsum, aligned[t_]);
               s1[t_] ^= (part & conj);
             }
           }
@@ -2805,8 +2832,29 @@ __attribute__((always_inline)) inline int oz2g_prep_a(CONSTANT const real_t* res
     if (0 != sink) as[(long)row * K_pad] = (char)sink;
 #endif
   }
+  *sq = sqsum;
   return lmin;
 }
+
+
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+/* Sums the lanes' shares per row and raises the certificate to the largest, rounded up. */
+__attribute__((always_inline)) inline void oz2g_cert_emit(ulong sq,
+  local ulong* restrict row_sq, global uint* restrict cert)
+{
+  const int kk = (int)get_local_id(0);
+  const int mi = (int)get_local_id(1);
+  row_sq[BK_PRE * mi + kk] = sq;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (0 == kk) {
+    ulong rsum = 0;
+    int i;
+    for (i = 0; i < BK_PRE; ++i) rsum += row_sq[BK_PRE * mi + i];
+    /* Non-negative floats order as their bits do, so a 32-bit atomic suffices. */
+    if (0 != rsum) atomic_max(cert, as_uint(convert_float_rtp(rsum)));
+  }
+}
+#endif
 
 
 /* The real operand: one part, no conjugation, one set. */
@@ -2814,12 +2862,21 @@ __attribute__((reqd_work_group_size(BK_PRE, BM_PRE, 1))) REQD_SG
 kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a_index, int M, int K, int lda,
   int transa, global char* restrict as_base, /* [NMODULI * M_pad * K_pad] */ long as_index,
   global int* restrict expa_base, /* [M] per-row max exponent (int for atomic_max) */ int expa_index,
-  int K_pad, int M_pad OZAKI_TZ_ARG)
+  int K_pad, int M_pad OZAKI_TZ_ARG OZAKI_CERT_ARG)
 {
   local int row_max_exp[BM_PRE];
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+  local ulong row_sq[BM_PRE * BK_PRE];
+#endif
+  ulong sq = 0;
   const int lmin = oz2g_prep_a(a_base + a_index, 1, 0, M, K, lda, transa, as_base + as_index, 0,
-    expa_base + expa_index, K_pad, M_pad, row_max_exp);
+    expa_base + expa_index, K_pad, M_pad, row_max_exp, &sq);
   OZAKI_TZ_EMIT(lmin);
+#if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
+  oz2g_cert_emit(sq, row_sq, cert_base + cert_index);
+#else
+  (void)sq;
+#endif
 }
 
 
@@ -3085,8 +3142,10 @@ kernel void preprocess_a_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
   global int* restrict expa_base, int expa_index, int K_pad, int M_pad)
 {
   local int row_max_exp[BM_PRE];
+  ulong sq = 0;
   (void)oz2g_prep_a(z_base + z_index, 2, conj, M, K, lda, transa, as_base + as_index, set_stride,
-    expa_base + expa_index, K_pad, M_pad, row_max_exp);
+    expa_base + expa_index, K_pad, M_pad, row_max_exp, &sq);
+  (void)sq;
 }
 
 

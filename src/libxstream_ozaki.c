@@ -86,6 +86,9 @@
 # define LIBXSTREAM_OZAKI_WGMMA_ACCMAX 32768
 #endif
 
+/* Mirrors OZAKI_CERT_BITS in ozaki2.cl: the bits an element keeps in the certificate. */
+#define LIBXSTREAM_OZAKI_CERT_BITS 22
+
 
 /** Device of LIBXS' Ozaki: a context per precision (F32, F64), created on first use. */
 typedef struct libxstream_ozaki_device_ctx_t {
@@ -161,6 +164,40 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_lgk(int maxk)
   int lgk = 0;
   while (0 < kk) { ++lgk; kk >>= 1; }
   return lgk + 1;
+}
+
+
+/**
+ * Certified modulus count: the fewest moduli whose product holds every K-sum and its sign,
+ * the rule libxstream_ozaki_crt_bits applies to the K bound, here applied to the Cauchy-Schwarz
+ * bound |c| <= |a| * |b|. The certificate is A's largest squared row norm, a float in units of
+ * 2^(2*shift) (OZAKI_CERT_SHIFT), and B's column norm is bounded by its width alone, below
+ * sqrt(K) * 2^(sig - trunc). The comparison is exact: the product of the certificate and K fits
+ * a double, and the other side is a power of two. Never more than nmoduli, which the K bound
+ * already proves safe, and nmoduli where the certificate does not apply.
+ */
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_certified(const libxstream_ozaki_t* ctx, unsigned int cert, int k, int trunc,
+  int nmoduli)
+{
+  const uint32_t* const cumbits = libxstream_ozaki_u8_cumbits;
+  int result = nmoduli;
+  if (0 != cert && 0 < k && k < (1 << (64 - 2 * LIBXSTREAM_OZAKI_CERT_BITS))) {
+    const int sig = ctx->use_double ? 53 : 24;
+    const int width = sig - trunc, shift = LIBXS_MAX(width - LIBXSTREAM_OZAKI_CERT_BITS, 0);
+    double prod;
+    float sq;
+    int n = 2, e;
+    memcpy(&sq, &cert, sizeof(sq));
+    prod = (double)sq * k;
+    while (n < nmoduli && ldexp(1.0, 2 * ((int)cumbits[n - 1] - 1 - shift - width)) < prod) ++n;
+    result = n;
+    if (0 > ctx->verbosity || 2 < ctx->verbosity) {
+      (void)frexp(prod, &e);
+      fprintf(stderr, "INFO OZAKI: certified %d of %d moduli (product below 2^%d)\n", n, nmoduli,
+        (e + 1) / 2 + shift + width);
+    }
+  }
+  return result;
 }
 
 
@@ -659,13 +696,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_npanel(const libxstream_ozaki_t* ctx,
 
 /**
  * The Ozaki-2 flags every Scheme-2 program shares: the context's invariant part
- * followed by what the active modulus count adds. Kernels are specialized on the
- * tile beyond this, which their own call sites append.
+ * followed by what a modulus count adds. Kernels are specialized on the tile beyond
+ * this, which their own call sites append.
  */
-LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_base_flags(const libxstream_ozaki_t* ctx, char* buf, size_t size)
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_base_flags(const libxstream_ozaki_t* ctx, int nmoduli, int trunc,
+  char* buf, size_t size)
 {
   size_t off = libxstream_ozaki_append(0, size, LIBXS_SNPRINTF(buf, size, "%s", ctx->crt_flags));
-  off = libxstream_ozaki_crt_moduli_flags(buf, size, off, ctx->nmoduli, ctx->crt_trunc,
+  off = libxstream_ozaki_crt_moduli_flags(buf, size, off, nmoduli, trunc,
     ctx->use_double, ctx->use_sym, ctx->fraccrt, ctx->crt_hier, ctx->verbosity);
   return libxstream_ozaki_append_check(off, size, "Ozaki-2 moduli");
 }
@@ -1774,10 +1812,16 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * of C in fp64.
        */
       { const char *const env_tz = getenv("LIBXSTREAM_OZAKI_TZDETECT");
+        const char *const env_cert = getenv("LIBXSTREAM_OZAKI_CERTIFY");
         ctx->tzdetect = (NULL != env_tz && 0 != atoi(env_tz)) ? 1 : 0;
         if (0 != ctx->tzdetect) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params),
             LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TZDETECT=1"));
+        }
+        ctx->certify = (NULL != env_cert && 0 != atoi(env_cert)) ? 1 : 0;
+        if (0 != ctx->certify) {
+          coff = libxstream_ozaki_append(coff, sizeof(build_params),
+            LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_CERTIFY=1"));
         }
         ctx->unfuse = (0 != unfuse_pre && 0 != crt_hier) ? 1 : 0;
         { const char *const env_3m_min = getenv("LIBXSTREAM_OZAKI_COMPLEX_3M_MIN");
