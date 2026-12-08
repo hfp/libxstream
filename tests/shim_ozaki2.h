@@ -80,6 +80,8 @@
  */
 #define SHIM_OZ2_BM_PRE 16
 #define SHIM_OZ2_BK_PRE 32
+/* the shortest K-chunk the host allows */
+#define SHIM_OZ2_KCMIN LIBXS_MAX(KU * SHIM_OZ2_BK_PRE, 64)
 #define SHIM_OZ2_POISON 0xA5
 #define SHIM_OZ2_UPDIV(N, UP) (((N) + (UP) - 1) / (UP))
 #define SHIM_OZ2_UP(N, UP) (SHIM_OZ2_UPDIV(N, UP) * (UP))
@@ -398,7 +400,7 @@ static int shim_ozaki2(const char flavor[])
   const int nsub = RTM * RTN, nsplits[] = { 1, RTM * RTN, (1 < RTM * RTN) ? (RTM * RTN - 1) : 1 };
 #if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
   /* one chunk, the shortest the host allows, and twice that (a remainder past K=300) */
-  const int kcmin = LIBXS_MAX(KU * SHIM_OZ2_BK_PRE, 64), kchunks[] = { 0, kcmin, 2 * kcmin };
+  const int kchunks[] = { 0, SHIM_OZ2_KCMIN, 2 * SHIM_OZ2_KCMIN };
 #else
   const int kchunks[] = { 0, 0, 0 };
 #endif
