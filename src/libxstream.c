@@ -2287,7 +2287,10 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
             }
           }
 #endif
-          properties[1] = 0;
+          /* timestamps as for any stream (libxstream_stream_create): work may run on the internal one */
+          properties[1] = ((0 != libxstream_opencl_config.profile || 0 != libxstream_opencl_config.profile_mem)
+                             ? CL_QUEUE_PROFILING_ENABLE
+                             : 0);
           if (EXIT_SUCCESS == result) {
             devinfo->stream.queue = LIBXSTREAM_CREATE_COMMAND_QUEUE(context, active_id, properties, &result);
           }
