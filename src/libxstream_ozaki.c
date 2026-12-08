@@ -1310,6 +1310,15 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     env = getenv("LIBXSTREAM_OZAKI_NPANEL");
     ctx->npanel = (NULL != env) ? atoi(env) : 1;
     /**
+     * K-chunk of the unfused Scheme-2 GEMM (0 = all of K in one launch, otherwise the chunk
+     * length, rounded up to the K-step per call). A long K-loop lets the resident work-groups
+     * drift apart, and those sharing an operand panel stop meeting in the cache; a launch per
+     * chunk aligns them again. Unlike K-grouping (OZAKI_MAXK) the chunks share the exponents
+     * and one reconstruction, so the result is the unchunked one, bit for bit.
+     */
+    env = getenv("LIBXSTREAM_OZAKI_KCHUNK");
+    ctx->kchunk = (NULL != env && 0 < atoi(env)) ? atoi(env) : 0;
+    /**
      * Scheme-1 slice blocking (1 = unblocked). The kernel shares each loaded A/B fragment
      * across all pairs of an LIBXSTREAM_OZAKI_SB-wide slice block, trading
      * LIBXSTREAM_OZAKI_SB^2 concurrent accumulator sets for an LIBXSTREAM_OZAKI_SB-fold cut in

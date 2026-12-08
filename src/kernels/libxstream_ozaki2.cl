@@ -295,6 +295,19 @@
 #define OZAKI_EXTRACT_CRT_B(ALIGNED, SIGN, DST, SS, N_PAD, K_PAD, ROW, COL) \
   OZAKI_EXTRACT_CRT_AT(ALIGNED, SIGN, DST, SS, OZAKI_IDX_BS(ROW, COL, N_PAD, K_PAD))
 /**
+ * K-chunked residues: the planes of one chunk of K are adjacent ([chunk][modulus][plane]), so
+ * a GEMM launch over a chunk reads a self-contained operand whose K extent is the chunk's, in
+ * whichever layout OZAKI_IDX_AS/OZAKI_IDX_BS give. Chunks are K_CHUNK long and the last also
+ * takes what remains below another K_CHUNK; K_CHUNK = K_PAD is the unchunked layout. For the
+ * K index KI, K0 receives the first index of its chunk and KC the chunk's extent.
+ */
+#define OZAKI_KCHUNK(KI, K_CHUNK, K_PAD, K0, KC) \
+  do { \
+    (K0) = ((KI) / (K_CHUNK) < (K_PAD) / (K_CHUNK)) ? ((KI) / (K_CHUNK)) : ((K_PAD) / (K_CHUNK) - 1); \
+    (K0) *= (K_CHUNK); \
+    (KC) = ((K0) + 2 * (K_CHUNK) <= (K_PAD)) ? (K_CHUNK) : ((K_PAD) - (K0)); \
+  } while (0)
+/**
  * Hierarchical extraction, the dual of the hierarchical reconstruction: reduce the
  * aligned mantissa once per leaf group modulo the group product (one mul_hi, the
  * Barrett level 2 already uses), then take the group's residues from that 32-bit
@@ -707,8 +720,12 @@
 #define OZAKI_RES_OFF(RM, RN, MS) \
   ((long)(((RM) * RTN + (RN)) * (XMX_FRAG / OZAKI_RES_PACK) + (MS) / OZAKI_RES_PACK) * SG * OZAKI_RES_PACK)
 
-/* Mod-reduce the whole register tile for one modulus and store it as bytes, a word at a time. */
-#define OZAKI_CRT_STORE_RESIDUES(ACC, PIDX, RES) \
+/**
+ * Mod-reduce the whole register tile for one modulus and store it as bytes, a word at a time.
+ * RACC adds the residues already stored (a previous K-chunk of the same product): residues of
+ * a sum are the sums of residues, so the chunks need one reconstruction rather than one each.
+ */
+#define OZAKI_CRT_STORE_RESIDUES(ACC, PIDX, RES, RACC) \
   do { \
     const uint m_sr_ = oz2g_moduli[(PIDX)], inv_sr_ = oz2g_barrett_inv[(PIDX)]; \
     int rm_sr_, rn_sr_; \
@@ -721,15 +738,21 @@
         dsr_.v_ = (ACC)[rm_sr_ * RTN + rn_sr_]; \
         UNROLL_FORCE(XMX_FRAG / OZAKI_RES_PACK) for (ms_sr_ = 0; ms_sr_ < XMX_FRAG; ms_sr_ += OZAKI_RES_PACK) \
         { \
+          global uint* const psr_ = \
+            (global uint*)((RES) + OZAKI_RES_OFF(rm_sr_, rn_sr_, ms_sr_)); \
+          const uint osr_ = (0 != (RACC)) ? *psr_ : 0; \
           uint wsr_ = 0; \
           int bsr_; \
           UNROLL_FORCE(OZAKI_RES_PACK) for (bsr_ = 0; bsr_ < OZAKI_RES_PACK; ++bsr_) \
           { \
             uint rsr_; \
             OZAKI_MOD_REDUCE_MI(dsr_.a_[ms_sr_ + bsr_], m_sr_, inv_sr_, rsr_); \
+            rsr_ += (osr_ >> (8 * bsr_)) & 0xFF; \
+            /* below twice the modulus: one wrapping subtraction */ \
+            rsr_ = min(rsr_, rsr_ - m_sr_); \
             wsr_ |= rsr_ << (8 * bsr_); /* below its modulus, hence a byte */ \
           } \
-          *(global uint*)((RES) + OZAKI_RES_OFF(rm_sr_, rn_sr_, ms_sr_)) = wsr_; \
+          *psr_ = wsr_; \
         } \
       } \
     } \
@@ -1105,9 +1128,10 @@
 /* Bit 6 drops the mod-reduce epilogue and keeps one store, so ptxas attributes the
  * register peak: the accumulators stay live, the reduction and its tables do not. */
 #   undef OZAKI_CRT_STORE_RESIDUES
-#   define OZAKI_CRT_STORE_RESIDUES(ACC, PIDX, RES) \
+#   define OZAKI_CRT_STORE_RESIDUES(ACC, PIDX, RES, RACC) \
     do { \
       OZAKI_ACC_UNION(dsr_); \
+      (void)(RACC); \
       dsr_.v_ = (ACC)[0]; \
       (RES)[0] = (uchar)dsr_.a_[0]; \
     } while (0)
@@ -2792,7 +2816,7 @@ inline void oz2g_hier_tree_accumulate(const uint* restrict gval, real_t alpha, i
  */
 INLINE_FORCE int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int conj,
   int M, int K, int lda, int transa, global char* restrict as, long set_stride, global int* restrict expa,
-  int K_pad, int M_pad, OZAKI_LOCAL_PARAM int* restrict row_max_exp, ulong* restrict sq)
+  int K_pad, int M_pad, int K_chunk, OZAKI_LOCAL_PARAM int* restrict row_max_exp, ulong* restrict sq)
 {
   const int kk = (int)get_local_id(0);
   const int mi = (int)get_local_id(1);
@@ -2876,7 +2900,11 @@ INLINE_FORCE int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int c
           sink ^= aligned[t_] + (uint_repr_t)s1[t_];
         }
 #else
-        OZAKI_EXTRACT_CRT_A(aligned, s1, dst, M_pad * K_pad, K_pad, row, col);
+        { int k0, kc;
+          OZAKI_KCHUNK(col, K_chunk, K_pad, k0, kc);
+          OZAKI_EXTRACT_CRT_A(aligned, s1, dst + (long)k0 * M_pad * NMODULI * OZAKI_AS_ESZ, M_pad * kc, kc,
+            row, col - k0);
+        }
 #endif
       }
     }
@@ -2913,9 +2941,9 @@ INLINE_FORCE void oz2g_cert_emit(ulong sq,
 /* The real operand: one part, no conjugation, one set. */
 REQD_WG(BK_PRE, BM_PRE, 1) REQD_SG
 kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a_index, int M, int K, int lda,
-  int transa, global char* restrict as_base, /* [NMODULI * M_pad * K_pad] */ long as_index,
+  int transa, global char* restrict as_base, /* [NMODULI * M_pad * K_pad] by K_chunk */ long as_index,
   global int* restrict expa_base, /* [M] per-row max exponent (int for atomic_max) */ int expa_index,
-  int K_pad, int M_pad OZAKI_TZ_ARG OZAKI_CERT_ARG)
+  int K_pad, int M_pad, int K_chunk OZAKI_TZ_ARG OZAKI_CERT_ARG)
 {
   local int row_max_exp[BM_PRE];
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
@@ -2923,7 +2951,7 @@ kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a
 #endif
   ulong sq = 0;
   const int lmin = oz2g_prep_a(a_base + a_index, 1, 0, M, K, lda, transa, as_base + as_index, 0,
-    expa_base + expa_index, K_pad, M_pad, row_max_exp, &sq);
+    expa_base + expa_index, K_pad, M_pad, K_chunk, row_max_exp, &sq);
   OZAKI_TZ_EMIT(lmin);
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
   oz2g_cert_emit(sq, row_sq, cert_base + cert_index);
@@ -2941,7 +2969,7 @@ kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a
  */
 INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int conj,
   int N, int K, int ldb, int transb, global char* restrict bs, long set_stride, global int* restrict expb,
-  int K_pad, int N_pad, OZAKI_LOCAL_PARAM int* restrict col_max_exp, ulong sq[OZAKI_CRT_RUN])
+  int K_pad, int N_pad, int K_chunk, OZAKI_LOCAL_PARAM int* restrict col_max_exp, ulong sq[OZAKI_CRT_RUN])
 {
   const int nj = OZAKI_BLANE_N((int)get_local_id(0), (int)get_local_id(1));
   const int kk = OZAKI_BLANE_K((int)get_local_id(0), (int)get_local_id(1));
@@ -3006,8 +3034,9 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
       for (kb = kk; kb < (K_pad >> 4); kb += BK_PRE) {
         ulong aligned[16];
         int sign[16];
-        int i;
+        int i, k0, kc;
         SINT p;
+        OZAKI_KCHUNK(kb << 4, K_chunk, K_pad, k0, kc);
         UNROLL_FORCE(16) for (i = 0; i < 16; ++i) {
 #if defined(OZAKI_BPROBE) && (0 != ((OZAKI_BPROBE) & 4))
           aligned[i] = (ulong)((kb << 4) + i + col + 1);
@@ -3053,7 +3082,8 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
                 UNROLL_FORCE(16) for (i = 0; i < 16; ++i) {
                   OZAKI_CRT_BLK_SET(blk, i, oz2g_res_group(gr[i], p));
                 }
-                OZAKI_CRT_BLK_STORE(blk, dst + (long)p * K_pad * N_pad * OZAKI_BS_ESZ, kb << 4, col, N_pad, K_pad);
+                OZAKI_CRT_BLK_STORE(blk, dst + ((long)k0 * NMODULI + (long)p * kc) * N_pad * OZAKI_BS_ESZ,
+                  (kb << 4) - k0, col, N_pad, kc);
               }
             }
           }
@@ -3064,7 +3094,8 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
           UNROLL_FORCE(16) for (i = 0; i < 16; ++i) {
             OZAKI_CRT_BLK_SET(blk, i, oz2g_res64(aligned[i], p, sign[i]));
           }
-          OZAKI_CRT_BLK_STORE(blk, dst + (long)p * K_pad * N_pad * OZAKI_BS_ESZ, kb << 4, col, N_pad, K_pad);
+          OZAKI_CRT_BLK_STORE(blk, dst + ((long)k0 * NMODULI + (long)p * kc) * N_pad * OZAKI_BS_ESZ,
+            (kb << 4) - k0, col, N_pad, kc);
         }
 #endif
       }
@@ -3114,7 +3145,11 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
           sink ^= aligned[t] + (uint_repr_t)s1[t];
         }
 #else
-        OZAKI_EXTRACT_CRT_B(aligned, s1, dst, K_pad * N_pad, N_pad, K_pad, row, col);
+        { int k0, kc;
+          OZAKI_KCHUNK(row, K_chunk, K_pad, k0, kc);
+          OZAKI_EXTRACT_CRT_B(aligned, s1, dst + (long)k0 * N_pad * NMODULI * OZAKI_BS_ESZ, kc * N_pad, N_pad, kc,
+            row - k0, col);
+        }
 #endif
       }
     }
@@ -3160,7 +3195,11 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
             }
           }
         }
-        OZAKI_EXTRACT_CRT_B(aligned, s1, dst, K_pad * N_pad, N_pad, K_pad, row, col0);
+        { int k0, kc;
+          OZAKI_KCHUNK(row, K_chunk, K_pad, k0, kc);
+          OZAKI_EXTRACT_CRT_B(aligned, s1, dst + (long)k0 * N_pad * NMODULI * OZAKI_BS_ESZ, kc * N_pad, N_pad, kc,
+            row - k0, col0);
+        }
       }
     }
   }
@@ -3210,9 +3249,9 @@ INLINE_FORCE void oz2g_cert_emit_b(const ulong sq[OZAKI_CRT_RUN],
 /* The real operand: one part, no conjugation, one set. */
 REQD_WG(BN_PRE, BK_PRE, 1) REQD_SG
 kernel void preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b_index, int N, int K, int ldb,
-  int transb, global char* restrict bs_base, /* [NMODULI * K_pad * N_pad] */ long bs_index,
+  int transb, global char* restrict bs_base, /* [NMODULI * K_pad * N_pad] by K_chunk */ long bs_index,
   global int* restrict expb_base, /* [N] per-column max exponent (int for atomic_max) */ int expb_index,
-  int K_pad, int N_pad OZAKI_TZ_ARG OZAKI_CERT_ARG)
+  int K_pad, int N_pad, int K_chunk OZAKI_TZ_ARG OZAKI_CERT_ARG)
 {
   local int col_max_exp[BN_PRE];
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
@@ -3220,7 +3259,7 @@ kernel void preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b
 #endif
   ulong sq[OZAKI_CRT_RUN];
   const int lmin = oz2g_prep_b(b_base + b_index, 1, 0, N, K, ldb, transb, bs_base + bs_index, 0,
-    expb_base + expb_index, K_pad, N_pad, col_max_exp, sq);
+    expb_base + expb_index, K_pad, N_pad, K_chunk, col_max_exp, sq);
   OZAKI_TZ_EMIT(lmin);
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
   oz2g_cert_emit_b(sq, col_sq, cert_base + cert_index);
@@ -3249,7 +3288,7 @@ kernel void preprocess_a_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
   local int row_max_exp[BM_PRE];
   ulong sq = 0;
   (void)oz2g_prep_a(z_base + z_index, 2, conj, M, K, lda, transa, as_base + as_index, set_stride,
-    expa_base + expa_index, K_pad, M_pad, row_max_exp, &sq);
+    expa_base + expa_index, K_pad, M_pad, K_pad /*one chunk*/, row_max_exp, &sq);
   (void)sq;
 }
 
@@ -3263,7 +3302,7 @@ kernel void preprocess_b_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
   local int col_max_exp[BN_PRE];
   ulong sq[OZAKI_CRT_RUN];
   (void)oz2g_prep_b(z_base + z_index, 2, conj, N, K, ldb, transb, bs_base + bs_index, set_stride,
-    expb_base + expb_index, K_pad, N_pad, col_max_exp, sq);
+    expb_base + expb_index, K_pad, N_pad, K_pad /*one chunk*/, col_max_exp, sq);
   (void)sq;
 }
 
@@ -3358,8 +3397,8 @@ kernel void gemm_crt_fused(
   global real_t* restrict c_base, int c_index, int M, int N, int K_pad, int N_pad, int ldc, int M_pad, real_t alpha,
   int first
 #if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
-  /* Residue planes, last so the preceding arguments keep their indices. */
-  , global uchar* restrict res_base, long res_index
+  /* Residue planes, last so the preceding arguments keep their indices; racc adds to them. */
+  , global uchar* restrict res_base, long res_index, int racc
 #endif
 )
 {
@@ -3463,7 +3502,7 @@ kernel void gemm_crt_fused(
       OZAKI_ACC_ZERO_ALL(acc);
       OZAKI_CRT_KLOOP_RUN(acc, pu);
       OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pu,
-        res_base + res_index + OZAKI_RES_BASE(ibu, jbu, N, sg_id, sg_lid) + (long)pu * OZAKI_RES_TILE);
+        res_base + res_index + OZAKI_RES_BASE(ibu, jbu, N, sg_id, sg_lid) + (long)pu * OZAKI_RES_TILE, racc);
     }
     AMD_LDS_PP_LEAVE(sg_id);
 #if (2 < AMD_LDS_STAGES)
@@ -3477,7 +3516,7 @@ kernel void gemm_crt_fused(
       OZAKI_ACC_DECL(acc);
       OZAKI_ACC_ZERO_ALL(acc);
       OZAKI_CRT_KLOOP_RUN(acc, pidx_base);
-      OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pidx_base, res + (long)pidx_base * OZAKI_RES_TILE);
+      OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pidx_base, res + (long)pidx_base * OZAKI_RES_TILE, racc);
     }
   }
 #endif

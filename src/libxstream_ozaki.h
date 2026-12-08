@@ -366,6 +366,7 @@ struct libxstream_ozaki_t {
    * panel GEMMs are mutually independent. See libxstream_ozaki_npanel.
    */
   int npanel;
+  int kchunk; /* K per launch of the unfused Scheme-2 GEMM (0 = all), LIBXSTREAM_OZAKI_KCHUNK */
   int biggrf; /* Ozaki-local 256-GRF decision */
   /* Main stream (set per libxstream_ozaki_enqueue call for pool realloc sync) */
   libxstream_stream_t* stream;

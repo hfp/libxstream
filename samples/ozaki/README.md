@@ -123,6 +123,7 @@ count.
 | OZAKI_COMPLEX_3M                | (auto)  | Complex: 1=3M on residues, 0=4M; auto: 3M from _MIN on. Needs LIBXSTREAM_OZAKI_UNFUSE, not with OZAKI_BF16/LIBXSTREAM_OZAKI_TZDETECT |
 | LIBXSTREAM_OZAKI_COMPLEX_3M_MIN | (auto)  | Cube root of M*N*K from which auto takes 3M (1024 coherent, 4096 discrete)                                                           |
 | LIBXSTREAM_OZAKI_SWIZZLE        | 0       | Work-group rasterization width (0=launch order)                                                                                      |
+| LIBXSTREAM_OZAKI_KCHUNK         | 0       | Unfused GEMM in launches of this many K (0=all of K at once), rounded up to the K-step; see below                                    |
 | LIBXSTREAM_OZAKI_PERSIST        | (auto)  | Shared-load MFMA GEMM: work-groups per CU taking (modulus, tile) units in turn; <0: in all, 0: one per tile; auto: 1 if direct loads |
 | LIBXSTREAM_OZAKI_PINGPONG       | 0       | Shared-load MFMA GEMM with direct loads: half the waves run a phase behind, matrix instructions against loads                        |
 | LIBXSTREAM_OZAKI_NOBOUNDS       | 0       | Drop output range checks (whole-tile shapes only)                                                                                    |
@@ -136,6 +137,13 @@ K-grouping, and one byte of scratch per modulus and output element,
 twice the size of C in fp64 at 16 moduli. In the `LIBXSTREAM_PROFILE`
 report the two kernel rows add up to the total; the FLOP rate is
 attributed to the GEMM row.
+
+`LIBXSTREAM_OZAKI_KCHUNK` lays the residues out by chunk of K and launches the
+GEMM once per chunk, each adding to the previous chunk's residues; one
+reconstruction follows. The result is the single launch's, bit for bit.
+Work-groups sharing an operand panel drift apart over a long K-loop and stop
+meeting in the cache; a launch per chunk realigns them. It needs
+`LIBXSTREAM_OZAKI_UNFUSE`; the last chunk takes the remainder.
 
 `OZAKI_GROUPS` disables the unfused epilogue and is slower for it
 (reported under `OZAKI_VERBOSE`); set it only when the per-pass buffers

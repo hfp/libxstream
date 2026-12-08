@@ -123,6 +123,8 @@ typedef struct {
   real_t alpha, beta;
   /* work-groups along the reduction's third dimension, as the host spreads them */
   int nsplit;
+  /* K-chunk of the residues and of the GEMM launches, unfused only (0: one chunk) */
+  int kchunk;
   /* 0: small integers (lossless alignment), 1: spread exponents */
   int kind;
 } shim_oz2_case_t;
@@ -130,7 +132,7 @@ typedef struct {
 
 static unsigned int shim_oz2_next(unsigned int* seed);
 static void shim_oz2_fill(real_t z[], size_t n, int kind, unsigned int* seed);
-static int shim_oz2_kpad(const char as[], const char bs[], int M, int N, int K, int k_pad, int m_pad, int n_pad);
+static int shim_oz2_kpad(const char as[], const char bs[], int M, int N, int K, int k_pad, int k_chunk, int m_pad, int n_pad);
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
 static int shim_oz2_cert(const real_t x[], int n, int K, int ld, int trans, int cert);
 #endif
@@ -172,19 +174,23 @@ static void shim_oz2_fill(real_t z[], size_t n, int kind, unsigned int* seed)
  * zero is zero), so the planes are read directly, through the kernels' own
  * indexing so that the layout is theirs.
  */
-static int shim_oz2_kpad(const char as[], const char bs[], int M, int N, int K, int k_pad, int m_pad, int n_pad)
+static int shim_oz2_kpad(const char as[], const char bs[], int M, int N, int K, int k_pad, int k_chunk, int m_pad, int n_pad)
 {
   int result = EXIT_SUCCESS, p, r, k;
   for (p = 0; p < NMODULI && EXIT_SUCCESS == result; ++p) {
     for (k = K; k < k_pad && EXIT_SUCCESS == result; ++k) {
+      int k0, kc;
+      OZAKI_KCHUNK(k, k_chunk, k_pad, k0, kc);
       for (r = 0; r < M && EXIT_SUCCESS == result; ++r) {
-        if (0 != as[((long)p * m_pad * k_pad + OZAKI_IDX_AS(r, k, k_pad)) * OZAKI_AS_ESZ]) {
+        const long ia = (long)k0 * m_pad * NMODULI + (long)p * m_pad * kc + OZAKI_IDX_AS(r, k - k0, kc);
+        if (0 != as[ia * OZAKI_AS_ESZ]) {
           fprintf(stderr, "shim: ozaki2 A residue %d of row %d is not zero at k=%d >= K=%d\n", p, r, k, K);
           result = EXIT_FAILURE;
         }
       }
       for (r = 0; r < N && EXIT_SUCCESS == result; ++r) {
-        if (0 != bs[((long)p * k_pad * n_pad + OZAKI_IDX_BS(k, r, n_pad, k_pad)) * OZAKI_BS_ESZ]) {
+        const long ib = (long)k0 * n_pad * NMODULI + (long)p * kc * n_pad + OZAKI_IDX_BS(k - k0, r, n_pad, kc);
+        if (0 != bs[ib * OZAKI_BS_ESZ]) {
           fprintf(stderr, "shim: ozaki2 B residue %d of column %d is not zero at k=%d >= K=%d\n", p, r, k, K);
           result = EXIT_FAILURE;
         }
@@ -253,6 +259,9 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
   const int nblk_gm = SHIM_OZ2_UPDIV(M, BM), nblk_gn = SHIM_OZ2_UPDIV(N, BN);
   const int ku_bk = KU * SHIM_OZ2_BK_PRE;
   const int k_pad = LIBXS_MAX(SHIM_OZ2_UP(K, ku_bk), 64);
+  /* as the host chunks: the last chunk also takes the remainder */
+  const int kc = (0 < cs->kchunk && cs->kchunk < k_pad) ? cs->kchunk : k_pad;
+  const int nchunks = k_pad / kc;
   const int m_pad = LIBXS_MAX(SHIM_OZ2_UP(M, SHIM_OZ2_BM_PRE), nblk_gm * BM);
   const int n_pad = LIBXS_MAX(LIBXS_MAX(SHIM_OZ2_UP(N, SHIM_OZ2_BM_PRE), 64), nblk_gn * BN);
   const int first = (0 == cs->beta);
@@ -269,7 +278,7 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
   unsigned char* const res = (unsigned char*)malloc(nres);
   int *const expa = (int*)calloc((size_t)nblk_gm * BM, sizeof(int));
   int *const expb = (int*)calloc((size_t)nblk_gn * BN, sizeof(int));
-  int result = EXIT_SUCCESS, i, j, k;
+  int result = EXIT_SUCCESS, i, j, k, ck;
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
   int cert_a = 0, cert_b = 0;
 #endif
@@ -293,10 +302,10 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
       SHIM_OZ2_LAUNCH(M, N, 1, 1, 1, scale_beta(c, 0, M, N, ldc, cs->beta));
     }
     SHIM_OZ2_LAUNCH(1, M, 1, 1, 1,
-      preprocess_a_crt_dense(a, 0, M, K, lda, ta, as, 0, expa, 0, k_pad, m_pad SHIM_OZ2_CERT_ARGS(&cert_a)));
+      preprocess_a_crt_dense(a, 0, M, K, lda, ta, as, 0, expa, 0, k_pad, m_pad, kc SHIM_OZ2_CERT_ARGS(&cert_a)));
     SHIM_OZ2_LAUNCH(N, 1, 1, 1, 1,
-      preprocess_b_crt_dense(b, 0, N, K, ldb, tb, bs, 0, expb, 0, k_pad, n_pad SHIM_OZ2_CERT_ARGS(&cert_b)));
-    result = shim_oz2_kpad(as, bs, M, N, K, k_pad, m_pad, n_pad);
+      preprocess_b_crt_dense(b, 0, N, K, ldb, tb, bs, 0, expb, 0, k_pad, n_pad, kc SHIM_OZ2_CERT_ARGS(&cert_b)));
+    result = shim_oz2_kpad(as, bs, M, N, K, k_pad, kc, m_pad, n_pad);
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
     if (EXIT_SUCCESS == result) result = shim_oz2_cert(a, M, K, lda, ta, cert_a);
     if (EXIT_SUCCESS == result) result = shim_oz2_cert(b, N, K, ldb, !tb, cert_b);
@@ -304,11 +313,18 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
   }
   if (EXIT_SUCCESS == result) {
 #if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
-    SHIM_OZ2_LAUNCH(nblk_gm, nblk_gn, 1, SG, SHIM_OZ2_NTM * SHIM_OZ2_NTN,
-      gemm_crt_fused(as, 0, bs, 0, expa, 0, expb, 0, c, 0, M, N, k_pad, n_pad, ldc, m_pad, cs->alpha, first, res, 0));
+    for (ck = 0; ck < nchunks; ++ck) { /* each chunk adds to the residues of the ones before */
+      const int k0 = ck * kc, kcc = (ck + 1 < nchunks) ? kc : (k_pad - k0);
+      SHIM_OZ2_LAUNCH(nblk_gm, nblk_gn, 1, SG, SHIM_OZ2_NTM * SHIM_OZ2_NTN,
+        gemm_crt_fused(as, (long)k0 * m_pad * NMODULI * OZAKI_AS_ESZ, bs,
+          (long)k0 * n_pad * NMODULI * OZAKI_BS_ESZ, expa, 0, expb, 0, c, 0, M, N, kcc, n_pad,
+          ldc, m_pad, cs->alpha, first, res, 0, 0 < ck));
+    }
     SHIM_OZ2_LAUNCH(nblk_gm, nblk_gn, cs->nsplit, SG, SHIM_OZ2_NTM * SHIM_OZ2_NTN,
       gemm_crt_reduce(res, 0, expa, 0, expb, 0, c, 0, M, N, ldc, cs->alpha, first));
 #else
+    (void)ck;
+    (void)nchunks;
     SHIM_OZ2_LAUNCH(nblk_gm, nblk_gn, 1, SG, SHIM_OZ2_NTM * SHIM_OZ2_NTN,
       gemm_crt_fused(as, 0, bs, 0, expa, 0, expb, 0, c, 0, M, N, k_pad, n_pad, ldc, m_pad, cs->alpha, first));
 #endif
@@ -343,8 +359,9 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
         if ((M <= i) ? ((long double)got != ref)
           : (bound < ((long double)got - ref < 0 ? ref - (long double)got : (long double)got - ref)))
         {
-          fprintf(stderr, "shim: ozaki2 %dx%dx%d %c%c kind=%d alpha=%g beta=%g nsplit=%d: c(%d,%d) = %.17g, expected %.17g\n",
-            M, N, K, cs->transa, cs->transb, cs->kind, (double)cs->alpha, (double)cs->beta, cs->nsplit, i, j,
+          fprintf(stderr,
+            "shim: ozaki2 %dx%dx%d %c%c kind=%d alpha=%g beta=%g nsplit=%d kchunk=%d: c(%d,%d) = %.17g, expected %.17g\n",
+            M, N, K, cs->transa, cs->transb, cs->kind, (double)cs->alpha, (double)cs->beta, cs->nsplit, kc, i, j,
             (double)got, (double)ref);
           result = EXIT_FAILURE;
         }
@@ -370,7 +387,8 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
  * write the zero columns; and a K past one padding step. All four transposes,
  * each alpha/beta form the host distinguishes (overwrite, accumulate, scale
  * first), and the reduction spread over one, all, and an uneven count of its
- * sub-tiles.
+ * sub-tiles. Unfused, also K in one chunk, in the shortest chunks, and in chunks
+ * whose last takes a remainder.
  */
 static int shim_ozaki2(const char flavor[])
 {
@@ -378,6 +396,12 @@ static int shim_ozaki2(const char flavor[])
   static const char trans[][2] = { { 'N', 'N' }, { 'N', 'T' }, { 'T', 'N' }, { 'T', 'T' } };
   static const real_t ab[][2] = { { 1, 0 }, { 0.5, 1 }, { 2, -0.5 } };
   const int nsub = RTM * RTN, nsplits[] = { 1, RTM * RTN, (1 < RTM * RTN) ? (RTM * RTN - 1) : 1 };
+#if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
+  /* one chunk, the shortest the host allows, and twice that (a remainder past K=300) */
+  const int kcmin = LIBXS_MAX(KU * SHIM_OZ2_BK_PRE, 64), kchunks[] = { 0, kcmin, 2 * kcmin };
+#else
+  const int kchunks[] = { 0, 0, 0 };
+#endif
   const int nshapes = (int)(sizeof(shapes) / sizeof(*shapes)), ntrans = (int)(sizeof(trans) / sizeof(*trans));
   int result = EXIT_SUCCESS, s, t, kind, n = 0;
   for (s = 0; s < nshapes && EXIT_SUCCESS == result; ++s) {
@@ -392,6 +416,7 @@ static int shim_ozaki2(const char flavor[])
         cs.alpha = ab[(s + t) % 3][0];
         cs.beta = ab[(s + t) % 3][1];
         cs.nsplit = nsplits[(s + t + kind) % 3];
+        cs.kchunk = kchunks[(s + 2 * t + kind) % 3];
         cs.kind = kind;
         result = shim_oz2_run(&cs, (unsigned int)(1 + n));
         if (EXIT_SUCCESS == result) ++n;
