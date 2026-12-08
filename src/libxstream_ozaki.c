@@ -1931,6 +1931,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         }
         if (0 != ctx->unfuse) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_UNFUSE=1"));
+          /* Chunked residues only when asked for, else the build drops the chunk arithmetic. */
+          if (0 != ctx->kchunk) {
+            coff = libxstream_ozaki_append(coff, sizeof(build_params),
+              LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff,
+                " -DOZAKI_KCHUNKED=1"));
+          }
         }
         else if (0 != unfuse_pre && 0 != verbosity) {
           fprintf(stderr, "INFO OZAKI: LIBXSTREAM_OZAKI_UNFUSE needs hierarchical CRT, PB=1 and no K-grouping - disabled\n");

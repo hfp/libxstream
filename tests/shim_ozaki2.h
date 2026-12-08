@@ -68,6 +68,10 @@
 #define RTM 2
 #define RTN 2
 #define OZAKI_BOUNDS 1
+/* The unfused flavors run K-chunks, built as under LIBXSTREAM_OZAKI_KCHUNK. */
+#if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE) && !defined(OZAKI_KCHUNKED)
+# define OZAKI_KCHUNKED 1
+#endif
 
 #include <libxstream/opencl/libxstream_cpu_begin.h>
 #include "../src/kernels/libxstream_ozaki2.cl"

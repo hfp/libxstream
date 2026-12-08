@@ -239,13 +239,26 @@
  * whichever layout OZAKI_IDX_AS/OZAKI_IDX_BS give. Chunks are K_CHUNK long and the last also
  * takes what remains below another K_CHUNK; K_CHUNK = K_PAD is the unchunked layout. For the
  * K index KI, K0 receives the first index of its chunk and KC the chunk's extent.
+ *
+ * Without OZAKI_KCHUNKED the host never chunks (K_CHUNK = K_PAD), and the constant extents
+ * keep the divisions and the per-iteration plane addressing out of the preprocessing loops.
  */
-#define OZAKI_KCHUNK(KI, K_CHUNK, K_PAD, K0, KC) \
-  do { \
-    (K0) = ((KI) / (K_CHUNK) < (K_PAD) / (K_CHUNK)) ? ((KI) / (K_CHUNK)) : ((K_PAD) / (K_CHUNK) - 1); \
-    (K0) *= (K_CHUNK); \
-    (KC) = ((K0) + 2 * (K_CHUNK) <= (K_PAD)) ? (K_CHUNK) : ((K_PAD) - (K0)); \
-  } while (0)
+#if defined(OZAKI_KCHUNKED) && (OZAKI_KCHUNKED)
+# define OZAKI_KCHUNK(KI, K_CHUNK, K_PAD, K0, KC) \
+    do { \
+      (K0) = (KI) / (K_CHUNK); \
+      if ((K_PAD) / (K_CHUNK) <= (K0)) (K0) = (K_PAD) / (K_CHUNK) - 1; \
+      (K0) *= (K_CHUNK); \
+      (KC) = ((K0) + 2 * (K_CHUNK) <= (K_PAD)) ? (K_CHUNK) : ((K_PAD) - (K0)); \
+    } while (0)
+#else
+# define OZAKI_KCHUNK(KI, K_CHUNK, K_PAD, K0, KC) \
+    do { \
+      (void)(K_CHUNK); \
+      (K0) = 0; \
+      (KC) = (K_PAD); \
+    } while (0)
+#endif
 /**
  * Hierarchical extraction, the dual of the hierarchical reconstruction: reduce the
  * aligned mantissa once per leaf group modulo the group product (one mul_hi, the
