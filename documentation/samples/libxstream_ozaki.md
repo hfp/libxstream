@@ -81,6 +81,7 @@ Scheme 2, and in fp32 on other devices Scheme 1.
 | OZAKI_MAXK                | 32768   | Largest K one preprocessing pass covers; sizes the moduli and the K-grouping. 0 or negative=default                     |
 | LIBXSTREAM_OZAKI_FRACCRT  | (auto)  | Sch.2: 0=Garner, 1=flat fractional (not exact), 2=fractional CRT. Auto: 0 if unfused, on NV MMA or without fp64, else 2 |
 | LIBXSTREAM_OZAKI_TZDETECT | 0       | Sch.2: report the largest `OZAKI_TRIM` that stays exact for the data (reporting only)                                   |
+| LIBXSTREAM_OZAKI_CERTIFY  | 1       | Sch.2: run the GEMM on the fewest moduli that hold the product, 1=by K, 2=by norms, 0=as configured                     |
 
 Under OZAKI=3, a positive `OZAKI_TRIM` applies to Scheme 1 only; a
 negative one applies to both schemes. There is no unbounded
@@ -94,6 +95,16 @@ only Garner (0) is available.
 
 `LIBXSTREAM_OZAKI_TZDETECT=1` prints per call how many moduli the data needs and
 the matching `OZAKI_TRIM`; it adds a device-to-host readback per call.
+
+`LIBXSTREAM_OZAKI_CERTIFY` runs the GEMM on the fewest moduli that hold the
+product, never more than configured. The configured count covers K up to
+`OZAKI_MAXK`; by default (1), a K-group shorter than that runs on what its
+length bounds, which costs nothing. With 2, the row norms of A and the column
+norms of B bound the product, which helps operands with a wide exponent range
+and adds a device-to-host readback per panel; a cached operand is bounded by
+its width alone. All reconstruct the same exact integer, hence the accuracy is
+the configured count's. `OZAKI_BF16` and warp-group MMA keep the configured
+count.
 
 ### Scheme 2 (CRT)
 
@@ -112,6 +123,7 @@ the matching `OZAKI_TRIM`; it adds a device-to-host readback per call.
 | OZAKI_COMPLEX_3M                | (auto)  | Complex: 1=3M on residues, 0=4M; auto: 3M from _MIN on. Needs LIBXSTREAM_OZAKI_UNFUSE, not with OZAKI_BF16/LIBXSTREAM_OZAKI_TZDETECT |
 | LIBXSTREAM_OZAKI_COMPLEX_3M_MIN | (auto)  | Cube root of M*N*K from which auto takes 3M (1024 coherent, 4096 discrete)                                                           |
 | LIBXSTREAM_OZAKI_SWIZZLE        | 0       | Work-group rasterization width (0=launch order)                                                                                      |
+| LIBXSTREAM_OZAKI_KCHUNK         | 0       | Unfused GEMM in launches of this many K (0=all of K at once), rounded up to the K-step; see below                                    |
 | LIBXSTREAM_OZAKI_PERSIST        | (auto)  | Shared-load MFMA GEMM: work-groups per CU taking (modulus, tile) units in turn; <0: in all, 0: one per tile; auto: 1 if direct loads |
 | LIBXSTREAM_OZAKI_PINGPONG       | 0       | Shared-load MFMA GEMM with direct loads: half the waves run a phase behind, matrix instructions against loads                        |
 | LIBXSTREAM_OZAKI_NOBOUNDS       | 0       | Drop output range checks (whole-tile shapes only)                                                                                    |
@@ -125,6 +137,13 @@ K-grouping, and one byte of scratch per modulus and output element,
 twice the size of C in fp64 at 16 moduli. In the `LIBXSTREAM_PROFILE`
 report the two kernel rows add up to the total; the FLOP rate is
 attributed to the GEMM row.
+
+`LIBXSTREAM_OZAKI_KCHUNK` lays the residues out by chunk of K and launches the
+GEMM once per chunk, each adding to the previous chunk's residues; one
+reconstruction follows. The result is the single launch's, bit for bit.
+Work-groups sharing an operand panel drift apart over a long K-loop and stop
+meeting in the cache; a launch per chunk realigns them. It needs
+`LIBXSTREAM_OZAKI_UNFUSE`; the last chunk takes the remainder.
 
 `OZAKI_GROUPS` disables the unfused epilogue and is slower for it
 (reported under `OZAKI_VERBOSE`); set it only when the per-pass buffers
@@ -174,8 +193,8 @@ The complex variables take effect through the LIBXS interceptor
 | LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1)                                            |
 | LIBXSTREAM_OZAKI_BVNNI            | 1       | Sch.2: pre-interleave B so each operand is one aligned uint. Not with wgmma or LIBXSTREAM_OZAKI_BKMAJOR         |
 | LIBXSTREAM_OZAKI_BKMAJOR          | 0       | Sch.2 without wgmma: transpose B to [N][K] instead (see below)                                                  |
-| LIBXSTREAM_OZAKI_BKLANE           | 0       | Sch.2: lanes of the B preparation along K, where B's layout runs along K (not plain, not blocked)               |
-| LIBXSTREAM_OZAKI_CRT_RUN          | (auto)  | Sch.2 int8: residues per store of the operand preparation, 1 or 4 (auto: 4 on Intel, otherwise 1)               |
+| LIBXSTREAM_OZAKI_BKLANE           | (auto)  | Sch.2: lanes of the B preparation along K, where B's layout runs along K (not plain, not blocked); auto: MFMA   |
+| LIBXSTREAM_OZAKI_CRT_RUN          | (auto)  | Sch.2 int8: residues per store of the operand preparation, 1 or 4 (auto: 4 on Intel and MFMA, otherwise 1)      |
 | LIBXSTREAM_OZAKI_CRT_AHEAD        | 0       | Sch.2: the operand preparation reads a run's elements before it decomposes them                                 |
 | LIBXSTREAM_OZAKI_DMA              | 1       | Sch.2 MFMA on CDNA4: operands shared in local memory load straight into it (0=through registers)                |
 
@@ -246,6 +265,9 @@ environment). WMMA starts from 4x2 and takes
 4x4 once the tile grid fills the device. With MFMA, A and B are stored
 in blocks that match the instruction's operands: `LIBXSTREAM_OZAKI_ABLOCK`,
 `LIBXSTREAM_OZAKI_BVNNI` and `LIBXSTREAM_OZAKI_BKMAJOR` do not apply.
+The preparation of A and B stores four residues at a time and runs B's
+lanes along K (`LIBXSTREAM_OZAKI_CRT_RUN=1` stores one at a time,
+`LIBXSTREAM_OZAKI_BKLANE=0` runs the lanes along N).
 
 ### Hardware Control
 
@@ -297,12 +319,13 @@ change between calls; enable it when A or B stays constant. Only
 Scheme-1 calls on cached operands also skip the occupancy readback.
 
 `LIBXSTREAM_OZAKI_ARENA` keeps the per-call device scratch (operand planes, residue
-planes, device copy of C) in one allocation for the life of the context.
+planes, device copy of C) for the life of the context, in as few allocations as the
+device's largest allocation permits.
 Unset, it is on wherever LIBXSTREAM has no device memory pool.
 `LIBXSTREAM_OZAKI_ARENA=0` restores per-call allocation. A positive value caps the
 arena in MB and also enables it where a pool exists (e.g.
-`LIBXSTREAM_USM` on NVIDIA); a call needing more than the cap falls back
-per buffer, and a first call that exceeds it gets no arena at all.
+`LIBXSTREAM_USM` on NVIDIA); what a call needs beyond the cap falls back
+to allocating per buffer.
 `ozaki_scratch_size` reports the requirement. Planes kept by
 `LIBXSTREAM_OZAKI_CACHE` are never carved from the arena. A caller that owns device
 memory can supply it with `ozaki_scratch_size`/`ozaki_scratch_set` (the
