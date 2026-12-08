@@ -829,6 +829,52 @@ LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt
 }
 
 
+/**
+ * The block-embedding kernels of complex GEMM, compiled on the first complex call since a real
+ * GEMM never needs them. A failing build is not retried and only declines complex GEMM on the
+ * device, as it did when init built them.
+ */
+LIBXSTREAM_API_INTERN int libxstream_ozaki_zblock(libxstream_ozaki_t* ctx)
+{
+  int result;
+  LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, &ctx->kernel_lock);
+  if (0 == ctx->zblock) {
+    cl_program program = NULL;
+    char params[32];
+    LIBXS_SNPRINTF(params, sizeof(params), "-DUSE_DOUBLE=%d", 0 != ctx->use_double ? 1 : 0);
+    result = libxstream_opencl_program(
+      0, OPENCL_KERNELS_SOURCE_LIBXSTREAM_OZAKI_GEMM3M, "zgemm_block", params, ctx->base_options, NULL, NULL, NULL, 0, &program);
+    if (EXIT_SUCCESS == result) {
+      result = libxstream_opencl_kernel_query(program, "zgemm_block_construct_a", &ctx->kern_zgemm_block_construct_a);
+    }
+    if (EXIT_SUCCESS == result) {
+      result = libxstream_opencl_kernel_query(program, "zgemm_block_construct_b_n", &ctx->kern_zgemm_block_construct_b_n);
+    }
+    if (EXIT_SUCCESS == result) {
+      result = libxstream_opencl_kernel_query(program, "zgemm_block_construct_b_t", &ctx->kern_zgemm_block_construct_b_t);
+    }
+    if (EXIT_SUCCESS == result) {
+      result = libxstream_opencl_kernel_query(program, "zgemm_block_finalize", &ctx->kern_zgemm_block_finalize);
+    }
+    if (NULL != program) clReleaseProgram(program);
+    if (EXIT_SUCCESS != result) {
+      if (0 != ctx->verbosity) {
+        fprintf(stderr, "WARN OZAKI: block-embedding kernels %s (fp=%d), complex GEMM disabled\n",
+          NULL == program ? "failed to compile" : "not found", 0 != ctx->use_double ? 64 : 32);
+      }
+      libxstream_ozaki_release_kernel(&ctx->kern_zgemm_block_construct_a);
+      libxstream_ozaki_release_kernel(&ctx->kern_zgemm_block_construct_b_n);
+      libxstream_ozaki_release_kernel(&ctx->kern_zgemm_block_construct_b_t);
+      libxstream_ozaki_release_kernel(&ctx->kern_zgemm_block_finalize);
+    }
+    ctx->zblock = (EXIT_SUCCESS == result) ? 1 : -1;
+  }
+  result = (0 < ctx->zblock) ? EXIT_SUCCESS : EXIT_FAILURE;
+  LIBXS_LOCK_RELEASE(LIBXS_LOCK, &ctx->kernel_lock);
+  return result;
+}
+
+
 LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const libxs_ozaki_config_t* config, int use_double)
 {
   int tm = (NULL != config ? config->tm : 0), tn = (NULL != config ? config->tn : 0);
@@ -2070,50 +2116,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       }
     }
 
-    /* complex GEMM by block embedding: precision-agnostic, always compiled */
-    if (EXIT_SUCCESS == result) {
-      cl_program program_3m = NULL;
-      char build_params_3m[512];
-
-      LIBXS_SNPRINTF(build_params_3m, sizeof(build_params_3m), "-DUSE_DOUBLE=%d", use_double ? 1 : 0);
-
-      result = libxstream_opencl_program(
-        0, OPENCL_KERNELS_SOURCE_LIBXSTREAM_OZAKI_GEMM3M, "zgemm_block", build_params_3m, build_options, NULL, NULL, NULL, 0, &program_3m);
-
-      if (NULL != program_3m && EXIT_SUCCESS == result) {
-        result = libxstream_opencl_kernel_query(program_3m, "zgemm_block_construct_a", &ctx->kern_zgemm_block_construct_a);
-      }
-      if (NULL != program_3m && EXIT_SUCCESS == result) {
-        result = libxstream_opencl_kernel_query(program_3m, "zgemm_block_construct_b_n", &ctx->kern_zgemm_block_construct_b_n);
-      }
-      if (NULL != program_3m && EXIT_SUCCESS == result) {
-        result = libxstream_opencl_kernel_query(program_3m, "zgemm_block_construct_b_t", &ctx->kern_zgemm_block_construct_b_t);
-      }
-      if (NULL != program_3m && EXIT_SUCCESS == result) {
-        result = libxstream_opencl_kernel_query(program_3m, "zgemm_block_finalize", &ctx->kern_zgemm_block_finalize);
-      }
-      if (NULL != program_3m) clReleaseProgram(program_3m);
-
-      /* a failing build is not fatal: it only disables complex GEMM on the device */
-      if (EXIT_SUCCESS != result) {
-        if (2 < verbosity) {
-          if (NULL == program_3m) {
-            fprintf(stderr, "WARN OZAKI: block-embedding kernel compilation failed (fp=%d), complex GEMM disabled\n",
-              use_double ? 64 : 32);
-          }
-          else {
-            fprintf(stderr, "WARN OZAKI: block-embedding kernel query failed (fp=%d), complex GEMM disabled\n",
-              use_double ? 64 : 32);
-          }
-        }
-        libxstream_ozaki_release_kernel(&ctx->kern_zgemm_block_construct_a);
-        libxstream_ozaki_release_kernel(&ctx->kern_zgemm_block_construct_b_n);
-        libxstream_ozaki_release_kernel(&ctx->kern_zgemm_block_construct_b_t);
-        libxstream_ozaki_release_kernel(&ctx->kern_zgemm_block_finalize);
-        result = EXIT_SUCCESS; /* non-fatal */
-      }
-    }
-
     if (EXIT_SUCCESS == result) {
       ctx->tm = tm;
       ctx->tn = tn;
@@ -2491,8 +2493,7 @@ LIBXSTREAM_API int libxstream_ozaki_gemm(libxstream_ozaki_t* ozaki, libxstream_s
         0 != device ? 1 : 0);
     }
     else if (((LIBXS_DATATYPE_C64 == datatype && 0 != isdouble) || (LIBXS_DATATYPE_C32 == datatype && 0 == isdouble))
-      && 0 == device && NULL != ozaki->kern_zgemm_block_construct_a && NULL != ozaki->kern_zgemm_block_construct_b_n
-      && NULL != ozaki->kern_zgemm_block_construct_b_t && NULL != ozaki->kern_zgemm_block_finalize)
+      && 0 == device && EXIT_SUCCESS == libxstream_ozaki_zblock(ozaki))
     {
       double alpha_d[2], beta_d[2];
       if (0 != isdouble) {

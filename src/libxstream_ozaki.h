@@ -388,6 +388,7 @@ struct libxstream_ozaki_t {
   cl_kernel kern_zgemm_block_construct_b_n;
   cl_kernel kern_zgemm_block_construct_b_t;
   cl_kernel kern_zgemm_block_finalize;
+  int zblock; /* the kernels above: 0 not built yet, 1 built, -1 failed */
   /* own stream (libxstream_ozaki_gemm with NULL), serialization of the device hook, last decline */
   libxstream_stream_t* own_stream;
   libxs_lock_t lock;
@@ -456,6 +457,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym)
 
 /** Preprocessing kernels for one modulus count, compiled on first use. */
 LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt_variant(libxstream_ozaki_t* ctx, int nmoduli);
+/** Block-embedding kernels of complex GEMM, compiled on first use; EXIT_FAILURE if unavailable. */
+LIBXSTREAM_API_INTERN int libxstream_ozaki_zblock(libxstream_ozaki_t* ctx);
 
 /** Scheme-2 flags for a modulus count and truncation, before the tile specialization. */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_base_flags(const libxstream_ozaki_t* ctx, int nmoduli, int trunc,
