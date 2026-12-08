@@ -1078,6 +1078,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   if (EXIT_SUCCESS == result) {
     const int bm_pre = 16, bn_pre = 16, bk_pre = 32;
     char build_params[2048];
+    char pp_flags[sizeof(build_params) + 96]; /* Scheme 1's preprocessing, built later */
     char build_options[128];
     const int mant_bits = use_double ? 52 : 23;
     const int bias_plus_mant = use_double ? 1075 : 150;
@@ -1094,6 +1095,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * otherwise compile the one that runs at half its row tiling.
      */
     const int scheme1_only = (1 == kind || (3 == kind && 0 == use_double && 0 == ctx->nv));
+    /* The converse: there Scheme 1 only stands in for a Scheme 2 that was not built. */
+    const int scheme2_only = (2 == kind || (3 == kind && 0 != ctx->nv));
     /**
      * Grouped reduction is the backstop for a K the chosen representation cannot accumulate:
      * symmetric residues already bought a factor of four above, and past that only a Barrett
@@ -1569,10 +1572,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     }
     {
       /**
-       * Scheme 1 is always compiled, since adaptive dispatch reaches it. The two flag bits
-       * reach the kernel separately because they name two independent properties of the pair
-       * loop, as the host implements them (ozaki1.cl: sb_start, do_mirror); one combined value
-       * read as a boolean inverts OZAKI_FLAGS and runs the loop the flag disclaims.
+       * Scheme 1 is configured always, and built below unless Scheme 2 leaves it unreachable.
+       * The two flag bits reach the kernel separately because they name two independent
+       * properties of the pair loop, as the host implements them (ozaki1.cl: sb_start,
+       * do_mirror); one combined value read as a boolean inverts OZAKI_FLAGS and runs the loop
+       * the flag disclaims.
        */
       const int tri_jit = (0 != (ozflags & LIBXSTREAM_OZAKI_TRIANGULAR)) ? 1 : 0;
       const int sym_jit = (0 != (ozflags & LIBXSTREAM_OZAKI_SYMMETRIZE)) ? 1 : 0;
@@ -1618,34 +1622,13 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       if (0 > verbosity || 2 < verbosity) {
         fprintf(stderr, "INFO OZAKI: %s\n", build_params);
       }
-      if (EXIT_SUCCESS == result) { /* Compile preprocessing + scale_beta (shared, tile/cutoff-independent) */
-        char pp_flags[sizeof(build_params) + 96];
-        cl_program program = NULL;
-        LIBXS_SNPRINTF(pp_flags, sizeof(pp_flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_CUTOFF=%d -DOZAKI_GEMM_KERNELS=0",
-          build_params, tm, tn, rtm, rtn, cutoff_jit);
-        result = libxstream_opencl_program(
-          0, OPENCL_KERNELS_SOURCE_LIBXSTREAM_OZAKI1, "ozaki1", pp_flags, build_options, NULL, NULL, NULL, 0, &program);
-        if (EXIT_SUCCESS == result) {
-          result = libxstream_opencl_kernel_query(program, "preprocess_a_dense", &ctx->kern_preprocess_a);
-        }
-        if (EXIT_SUCCESS == result) {
-          result = libxstream_opencl_kernel_query(program, "preprocess_b_dense", &ctx->kern_preprocess_b);
-        }
-        if (EXIT_SUCCESS == result) {
-          result = libxstream_opencl_kernel_query(program, "scale_beta", &ctx->kern_scale_beta);
-        }
-        if (NULL != program) clReleaseProgram(program);
-      }
-      ctx->kernel_registry = libxs_registry_create();
-      if (EXIT_SUCCESS != result) {
-        libxstream_ozaki_release_kernel(&ctx->kern_preprocess_a);
-        libxstream_ozaki_release_kernel(&ctx->kern_preprocess_b);
-        libxstream_ozaki_release_kernel(&ctx->kern_scale_beta);
-      }
+      /* preprocessing + scale_beta (shared, tile/cutoff-independent) */
+      LIBXS_SNPRINTF(pp_flags, sizeof(pp_flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_CUTOFF=%d -DOZAKI_GEMM_KERNELS=0",
+        build_params, tm, tn, rtm, rtn, cutoff_jit);
     }
     /**
-     * Scheme 2: compile the CRT kernels even when Scheme 1 was requested, so
-     * adaptive dispatch can reach them. Without fp64 this needs fp32 operands
+     * Scheme 2: configured even when Scheme 1 was requested, so that the complex 3M
+     * path can still build it on first use. Without fp64 this needs fp32 operands
      * and Garner reconstruction: only the fractional variants carry
      * unconditional double (the error-free transformations and the leaf
      * fractional sum), whereas Garner/Horner accumulate in ulong and convert
@@ -1990,8 +1973,15 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
           tm_crt, tn_crt, crt_rtm, crt_rtn, (0 != ctx->nobounds) ? 0 : 1,
           (0 != ctx->alpha_one) ? " -DOZAKI_ALPHA_ONE=1" : "", (0 != ctx->first_only) ? " -DOZAKI_FIRST=1" : "");
       }
-      /* Built here rather than on demand so that a failing build still disables Scheme 2 at init. */
-      if (EXIT_SUCCESS == result && NULL == libxstream_ozaki_crt_variant(ctx, nmoduli)) result = EXIT_FAILURE;
+      /**
+       * Built here rather than on demand so that a failing build shows at init, but only where
+       * a call can select Scheme 2: otherwise the complex 3M path alone reaches these kernels,
+       * builds them on first use, and keeps the embedded product if that fails
+       * (libxstream_ozaki_crt3m_kpad).
+       */
+      if (EXIT_SUCCESS == result && 0 == scheme1_only && NULL == libxstream_ozaki_crt_variant(ctx, nmoduli)) {
+        result = EXIT_FAILURE;
+      }
       ctx->crt_rtm = crt_rtm;
       ctx->crt_rtn = crt_rtn;
       /**
@@ -2051,6 +2041,33 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         }
       }
       if (EXIT_SUCCESS != result) libxstream_ozaki_release_kernel(&ctx->kern_crt_scale_beta);
+    }
+
+    /**
+     * Scheme 1's preprocessing, after Scheme 2's so that it can be left out where Scheme 1 only
+     * stands in for Scheme 2 and Scheme 2 is there. Without it there is no kernel registry
+     * either, which keeps the Scheme-1 path of libxstream_ozaki_enqueue closed.
+     */
+    if (EXIT_SUCCESS == result && (0 == scheme2_only || NULL == ctx->crt_registry)) {
+      cl_program program = NULL;
+      result = libxstream_opencl_program(
+        0, OPENCL_KERNELS_SOURCE_LIBXSTREAM_OZAKI1, "ozaki1", pp_flags, build_options, NULL, NULL, NULL, 0, &program);
+      if (EXIT_SUCCESS == result) {
+        result = libxstream_opencl_kernel_query(program, "preprocess_a_dense", &ctx->kern_preprocess_a);
+      }
+      if (EXIT_SUCCESS == result) {
+        result = libxstream_opencl_kernel_query(program, "preprocess_b_dense", &ctx->kern_preprocess_b);
+      }
+      if (EXIT_SUCCESS == result) {
+        result = libxstream_opencl_kernel_query(program, "scale_beta", &ctx->kern_scale_beta);
+      }
+      if (NULL != program) clReleaseProgram(program);
+      if (EXIT_SUCCESS == result) ctx->kernel_registry = libxs_registry_create();
+      else {
+        libxstream_ozaki_release_kernel(&ctx->kern_preprocess_a);
+        libxstream_ozaki_release_kernel(&ctx->kern_preprocess_b);
+        libxstream_ozaki_release_kernel(&ctx->kern_scale_beta);
+      }
     }
 
     /* complex GEMM by block embedding: precision-agnostic, always compiled */
