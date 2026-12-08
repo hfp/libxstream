@@ -1119,7 +1119,7 @@ REQD_WG(BM_PRE, 1, 1) kernel void scale_beta(
   const int row = (int)get_global_id(0);
   const int col = (int)get_global_id(1);
   if (row < M && col < N) {
-    c[col * ldc + row] *= beta;
+    c[(long)col * ldc + row] *= beta;
   }
 }
 #endif /*defined(BM_PRE) && (OZAKI_PREP_KERNELS)*/

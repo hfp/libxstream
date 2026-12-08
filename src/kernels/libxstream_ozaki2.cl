@@ -150,15 +150,16 @@
 # define OZAKI_ALPHA_MUL(A, X) ((A) * (X))
 #endif
 
+/* An operand may hold more than INT_MAX elements where the device allocates that much. */
 #if defined(OZAKI_TRANSA)
-# define OZAKI_IDX_A(ROW, COL, LD) ((OZAKI_TRANSA) ? ((ROW) * (LD) + (COL)) : ((COL) * (LD) + (ROW)))
+# define OZAKI_IDX_A(ROW, COL, LD) ((OZAKI_TRANSA) ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
 #else
-# define OZAKI_IDX_A(ROW, COL, LD) (transa ? ((ROW) * (LD) + (COL)) : ((COL) * (LD) + (ROW)))
+# define OZAKI_IDX_A(ROW, COL, LD) (transa ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
 #endif
 #if defined(OZAKI_TRANSB)
-# define OZAKI_IDX_B(ROW, COL, LD) ((OZAKI_TRANSB) ? ((ROW) * (LD) + (COL)) : ((COL) * (LD) + (ROW)))
+# define OZAKI_IDX_B(ROW, COL, LD) ((OZAKI_TRANSB) ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
 #else
-# define OZAKI_IDX_B(ROW, COL, LD) (transb ? ((ROW) * (LD) + (COL)) : ((COL) * (LD) + (ROW)))
+# define OZAKI_IDX_B(ROW, COL, LD) (transb ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
 #endif
 
 /**
@@ -2902,7 +2903,7 @@ INLINE_FORCE int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int c
 #else
         { int k0, kc;
           OZAKI_KCHUNK(col, K_chunk, K_pad, k0, kc);
-          OZAKI_EXTRACT_CRT_A(aligned, s1, dst + (long)k0 * M_pad * NMODULI * OZAKI_AS_ESZ, M_pad * kc, kc,
+          OZAKI_EXTRACT_CRT_A(aligned, s1, dst + (long)k0 * M_pad * NMODULI * OZAKI_AS_ESZ, (long)M_pad * kc, kc,
             row, col - k0);
         }
 #endif
@@ -3147,7 +3148,7 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
 #else
         { int k0, kc;
           OZAKI_KCHUNK(row, K_chunk, K_pad, k0, kc);
-          OZAKI_EXTRACT_CRT_B(aligned, s1, dst + (long)k0 * N_pad * NMODULI * OZAKI_BS_ESZ, kc * N_pad, N_pad, kc,
+          OZAKI_EXTRACT_CRT_B(aligned, s1, dst + (long)k0 * N_pad * NMODULI * OZAKI_BS_ESZ, (long)kc * N_pad, N_pad, kc,
             row - k0, col);
         }
 #endif
@@ -3197,7 +3198,7 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
         }
         { int k0, kc;
           OZAKI_KCHUNK(row, K_chunk, K_pad, k0, kc);
-          OZAKI_EXTRACT_CRT_B(aligned, s1, dst + (long)k0 * N_pad * NMODULI * OZAKI_BS_ESZ, kc * N_pad, N_pad, kc,
+          OZAKI_EXTRACT_CRT_B(aligned, s1, dst + (long)k0 * N_pad * NMODULI * OZAKI_BS_ESZ, (long)kc * N_pad, N_pad, kc,
             row - k0, col0);
         }
       }

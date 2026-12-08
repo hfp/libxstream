@@ -111,15 +111,16 @@
 # define OZAKI_ALPHA_MUL(A, X) ((A) * (X))
 #endif
 
+/* An operand may hold more than INT_MAX elements where the device allocates that much. */
 #if defined(OZAKI_TRANSA)
-# define OZAKI_IDX_A(ROW, COL, LD) ((OZAKI_TRANSA) ? ((ROW) * (LD) + (COL)) : ((COL) * (LD) + (ROW)))
+# define OZAKI_IDX_A(ROW, COL, LD) ((OZAKI_TRANSA) ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
 #else
-# define OZAKI_IDX_A(ROW, COL, LD) (transa ? ((ROW) * (LD) + (COL)) : ((COL) * (LD) + (ROW)))
+# define OZAKI_IDX_A(ROW, COL, LD) (transa ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
 #endif
 #if defined(OZAKI_TRANSB)
-# define OZAKI_IDX_B(ROW, COL, LD) ((OZAKI_TRANSB) ? ((ROW) * (LD) + (COL)) : ((COL) * (LD) + (ROW)))
+# define OZAKI_IDX_B(ROW, COL, LD) ((OZAKI_TRANSB) ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
 #else
-# define OZAKI_IDX_B(ROW, COL, LD) (transb ? ((ROW) * (LD) + (COL)) : ((COL) * (LD) + (ROW)))
+# define OZAKI_IDX_B(ROW, COL, LD) (transb ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
 #endif
 
 
@@ -412,7 +413,7 @@ preprocess_a_dense(CONSTANT const real_t* restrict a_base, int a_index, int M, i
       if (m1 != 0) {
         const int shift = (int)(max_exp - e1);
         const uint_repr_t aligned = (shift <= MANT_BITS) ? (m1 >> shift) : 0;
-        OZAKI_EXTRACT_SLICES(aligned, s1, as, M_pad * K_pad, K_pad, row, col);
+        OZAKI_EXTRACT_SLICES(aligned, s1, as, (long)M_pad * K_pad, K_pad, row, col);
         if (aligned != 0) {
           SINT s_;
           UNROLL_FORCE(NSLICES) for (s_ = 0; s_ < NSLICES; ++s_) {
@@ -485,7 +486,7 @@ preprocess_b_dense(CONSTANT const real_t* restrict b_base, int b_index, int N, i
       if (m1 != 0) {
         const int shift = (int)(max_exp - e1);
         const uint_repr_t aligned = (shift <= MANT_BITS) ? (m1 >> shift) : 0;
-        OZAKI_EXTRACT_SLICES(aligned, s1, bs, K_pad * N_pad, N_pad, row, col);
+        OZAKI_EXTRACT_SLICES(aligned, s1, bs, (long)K_pad * N_pad, N_pad, row, col);
         if (aligned != 0) {
           SINT s_;
           UNROLL_FORCE(NSLICES) for (s_ = 0; s_ < NSLICES; ++s_) {
