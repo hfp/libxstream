@@ -41,23 +41,8 @@
  * a K the accumulator cannot cover.
  */
 
-#if !defined(BM)
-# define BM 256
-#endif
-#if !defined(BN)
-# define BN 256
-#endif
-#if !defined(BK)
-# define BK 32
-#endif
 #if !defined(NMODULI)
 # define NMODULI 20
-#endif
-#if !defined(MANT_BITS)
-# define MANT_BITS 52
-#endif
-#if !defined(BIAS_PLUS_MANT)
-# define BIAS_PLUS_MANT 1075
 #endif
 #if !defined(MANT_TRUNC)
 # define MANT_TRUNC 0
@@ -67,9 +52,6 @@
 #endif
 #if !defined(KU)
 # define KU 1
-#endif
-#if !defined(SG)
-# define SG 16
 #endif
 #if !defined(OZ2_HORNER_GROUP)
 /* Moduli per Horner group whose product fits a ulong: the 8 largest. */
@@ -116,50 +98,6 @@
 # if !defined(OZAKI_HIER_L2)
 #   define OZAKI_HIER_L2 0
 # endif
-#endif
-
-/* sub-tiles per work-group dimension, after register tiling */
-#define NTM (BM / (XMX_M * RTM))
-#define NTN (BN / (XMX_N * RTN))
-
-/* Minimum strides for 2D block I/O (64 bytes for int8) */
-#if !defined(BN_A_PAD)
-# define BN_A_PAD 64
-#endif
-#if !defined(BN_B_PAD)
-# define BN_B_PAD 64
-#endif
-
-#if defined(OZAKI_BOUNDS) && (OZAKI_BOUNDS)
-# define OZAKI_IN_BOUNDS(R, M, COL, N) ((R) < (M) && (COL) < (N))
-#else
-/* consumes its arguments so a caller's index is not "unused" here */
-# define OZAKI_IN_BOUNDS(R, M, COL, N) ((void)(R), (void)(M), (void)(COL), (void)(N), 1)
-#endif
-
-/* OZAKI_FIRST overrides the runtime first argument (C = result rather than C + result) */
-#if defined(OZAKI_FIRST)
-# define OZAKI_IS_FIRST(ARG) (OZAKI_FIRST)
-#else
-# define OZAKI_IS_FIRST(ARG) (ARG)
-#endif
-
-#if defined(OZAKI_ALPHA_ONE) && (OZAKI_ALPHA_ONE)
-# define OZAKI_ALPHA_MUL(A, X) (X)
-#else
-# define OZAKI_ALPHA_MUL(A, X) ((A) * (X))
-#endif
-
-/* An operand may hold more than INT_MAX elements where the device allocates that much. */
-#if defined(OZAKI_TRANSA)
-# define OZAKI_IDX_A(ROW, COL, LD) ((OZAKI_TRANSA) ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
-#else
-# define OZAKI_IDX_A(ROW, COL, LD) (transa ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
-#endif
-#if defined(OZAKI_TRANSB)
-# define OZAKI_IDX_B(ROW, COL, LD) ((OZAKI_TRANSB) ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
-#else
-# define OZAKI_IDX_B(ROW, COL, LD) (transb ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
 #endif
 
 /**

@@ -282,6 +282,78 @@
 # define XMX_N 16
 #endif
 
+/* Work-group tile and slicing defaults shared by both schemes (KU is per scheme). */
+#if !defined(BM)
+# define BM 256
+#endif
+#if !defined(BN)
+# define BN 256
+#endif
+#if !defined(BK)
+# define BK 32
+#endif
+#if !defined(SG)
+# define SG 16
+#endif
+#if !defined(MANT_BITS)
+# define MANT_BITS 52
+#endif
+#if !defined(BIAS_PLUS_MANT)
+# define BIAS_PLUS_MANT 1075
+#endif
+
+/* sub-tiles per work-group dimension, after register tiling */
+#define NTM (BM / (XMX_M * RTM))
+#define NTN (BN / (XMX_N * RTN))
+
+/* Minimum strides for 2D block I/O (64 bytes for int8) */
+#if !defined(BN_A_PAD)
+# define BN_A_PAD 64
+#endif
+#if !defined(BN_B_PAD)
+# define BN_B_PAD 64
+#endif
+
+/* without OZAKI_BOUNDS=1 the host must pad C to tile boundaries */
+#if defined(OZAKI_BOUNDS) && (OZAKI_BOUNDS)
+# define OZAKI_IN_BOUNDS(R, M, COL, N) ((R) < (M) && (COL) < (N))
+#else
+/* consumes its arguments so a caller's index is not "unused" here */
+# define OZAKI_IN_BOUNDS(R, M, COL, N) ((void)(R), (void)(M), (void)(COL), (void)(N), 1)
+#endif
+
+/* OZAKI_FIRST overrides the runtime first argument (C = result rather than C + result) */
+#if defined(OZAKI_FIRST)
+# define OZAKI_IS_FIRST(ARG) (OZAKI_FIRST)
+#else
+# define OZAKI_IS_FIRST(ARG) (ARG)
+#endif
+
+#if defined(OZAKI_ALPHA_ONE) && (OZAKI_ALPHA_ONE)
+# define OZAKI_ALPHA_MUL(A, X) (X)
+#else
+# define OZAKI_ALPHA_MUL(A, X) ((A) * (X))
+#endif
+
+/**
+ * An operand may hold more than INT_MAX elements where the device allocates that much.
+ * Without OZAKI_TRANSA/OZAKI_TRANSB, the kernel's transa/transb argument decides.
+ */
+#if defined(OZAKI_TRANSA)
+# define OZAKI_IDX_A(ROW, COL, LD) \
+  ((OZAKI_TRANSA) ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
+#else
+# define OZAKI_IDX_A(ROW, COL, LD) \
+  (transa ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
+#endif
+#if defined(OZAKI_TRANSB)
+# define OZAKI_IDX_B(ROW, COL, LD) \
+  ((OZAKI_TRANSB) ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
+#else
+# define OZAKI_IDX_B(ROW, COL, LD) \
+  (transb ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
+#endif
+
 /**
  * Accumulator fragment: the XMX_M * XMX_N / SG outputs of one sub-tile that a
  * single work-item owns, and where each of them lands.

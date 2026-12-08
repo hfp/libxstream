@@ -12,15 +12,17 @@
 
 /**
  * Ozaki Scheme 1: A and B are sliced once over the full K into int8 planes, then one launch runs a tiled
- * int8 GEMM over the slice pairs with the i32-to-fp scaling fused; the -D parameters default below.
+ * int8 GEMM over the slice pairs with the i32-to-fp scaling fused; the -D parameters default below
+ * or, where both schemes share them, in libxstream_ozaki_common.cl.
  */
 
-#if !defined(BM)
-# define BM 256
+#if !defined(KU)
+# define KU 4
 #endif
-#if !defined(BN)
-# define BN 256
+#if !defined(NSLICES)
+# define NSLICES 8
 #endif
+
 /**
  * OZAKI_FLAGS as two defines so the kernel names the same configurations as the host pair loop:
  * OZAKI_TRI starts the inner slice at sa, OZAKI_SYM adds the transposed product of every
@@ -32,15 +34,6 @@
 #if !defined(OZAKI_SYM)
 # define OZAKI_SYM 0
 #endif
-#if !defined(BK)
-# define BK 32
-#endif
-#if !defined(KU)
-# define KU 4
-#endif
-#if !defined(NSLICES)
-# define NSLICES 8
-#endif
 /**
  * Slice blocking for the pair loop. The unblocked nest re-streams slice sa's A panel once per
  * sb, so p slices cost p*p panel loads where p distinct panels exist. Blocking sa and sb by
@@ -49,27 +42,6 @@
  */
 #if !defined(OZAKI_SB)
 # define OZAKI_SB 1
-#endif
-#if !defined(MANT_BITS)
-# define MANT_BITS 52
-#endif
-#if !defined(BIAS_PLUS_MANT)
-# define BIAS_PLUS_MANT 1075
-#endif
-#if !defined(SG)
-# define SG 16
-#endif
-
-/* sub-tiles per work-group dimension, after register tiling */
-#define NTM (BM / (XMX_M * RTM))
-#define NTN (BN / (XMX_N * RTN))
-
-/* Minimum strides for 2D block I/O (64 bytes for int8) */
-#if !defined(BN_A_PAD)
-# define BN_A_PAD 64
-#endif
-#if !defined(BN_B_PAD)
-# define BN_B_PAD 64
 #endif
 
 #if defined(INTEL) && (2 <= INTEL) && (RTM >= 2) && (RTN >= 2)
@@ -90,39 +62,6 @@
 # endif
 # define OZAKI_SLICE_BLOCKED
 #endif
-
-/* without OZAKI_BOUNDS=1 the host must pad C to tile boundaries */
-#if defined(OZAKI_BOUNDS) && (OZAKI_BOUNDS)
-# define OZAKI_IN_BOUNDS(R, M, COL, N) ((R) < (M) && (COL) < (N))
-#else
-/* consumes its arguments so a caller's index is not "unused" here */
-# define OZAKI_IN_BOUNDS(R, M, COL, N) ((void)(R), (void)(M), (void)(COL), (void)(N), 1)
-#endif
-
-#if defined(OZAKI_FIRST)
-# define OZAKI_IS_FIRST(ARG) (OZAKI_FIRST)
-#else
-# define OZAKI_IS_FIRST(ARG) (ARG)
-#endif
-
-#if defined(OZAKI_ALPHA_ONE) && (OZAKI_ALPHA_ONE)
-# define OZAKI_ALPHA_MUL(A, X) (X)
-#else
-# define OZAKI_ALPHA_MUL(A, X) ((A) * (X))
-#endif
-
-/* An operand may hold more than INT_MAX elements where the device allocates that much. */
-#if defined(OZAKI_TRANSA)
-# define OZAKI_IDX_A(ROW, COL, LD) ((OZAKI_TRANSA) ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
-#else
-# define OZAKI_IDX_A(ROW, COL, LD) (transa ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
-#endif
-#if defined(OZAKI_TRANSB)
-# define OZAKI_IDX_B(ROW, COL, LD) ((OZAKI_TRANSB) ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
-#else
-# define OZAKI_IDX_B(ROW, COL, LD) (transb ? ((long)(ROW) * (LD) + (COL)) : ((long)(COL) * (LD) + (ROW)))
-#endif
-
 
 /* DST[s * SS + ROW * RS + COL] = digit s, for every slice */
 #define OZAKI_EXTRACT_SLICES(ALIGNED, SIGN, DST, SS, RS, ROW, COL) \
