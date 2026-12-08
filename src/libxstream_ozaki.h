@@ -46,6 +46,20 @@
 #if !defined(LIBXSTREAM_OZAKI_NSLOTS)
 # define LIBXSTREAM_OZAKI_NSLOTS 2
 #endif
+/**
+ * Device scratch arena (see libxstream_ozaki_scratch_t). Sub-allocations are aligned well
+ * past what the kernels need, because the arena's whole purpose is to be handed
+ * out in a few large pieces: the residue planes are read as 16-byte vectors and
+ * the operand planes as uint4, so anything coarser than 16 is free, and a page
+ * keeps a piece from sharing a cache line with its neighbour.
+ */
+#if !defined(LIBXSTREAM_OZAKI_SCRATCH_ALIGN)
+# define LIBXSTREAM_OZAKI_SCRATCH_ALIGN 4096
+#endif
+/* Blocks of the scratch arena: one call can need more than a device allocates at once. */
+#if !defined(LIBXSTREAM_OZAKI_SCRATCH_NBLK)
+# define LIBXSTREAM_OZAKI_SCRATCH_NBLK 8
+#endif
 
 #define LIBXSTREAM_OZAKI_DEV_ALLOC(PTR, SIZE) \
     ((NULL != libxstream_opencl_config.pool_dev) \
@@ -126,12 +140,19 @@ typedef struct libxstream_ozaki_zwork_t {
  * not wait for it: it falls back to per-call allocation. That is the same property a cuBLAS
  * handle's workspace has, and it keeps the footprint one arena rather than one per thread; a
  * caller that wants concurrency without the fallback should use a context per thread.
+ *
+ * A device bounds what one allocation can be (CL_DEVICE_MAX_MEM_ALLOC_SIZE), and a large call
+ * needs more: the arena is therefore up to LIBXSTREAM_OZAKI_SCRATCH_NBLK blocks, each within
+ * that bound. A buffer is carved from the first block with room, and a call that finds none
+ * adds a block; blocks only ever grow in number, so a repeated shape allocates nothing.
  */
 typedef struct libxstream_ozaki_scratch_t {
-  void* ptr; /* arena base, NULL until first use */
-  size_t size; /* capacity of ptr */
-  size_t used; /* bump offset, meaningful only while claimed */
+  void* ptr[LIBXSTREAM_OZAKI_SCRATCH_NBLK]; /* blocks, NULL until used, the first first */
+  size_t size[LIBXSTREAM_OZAKI_SCRATCH_NBLK]; /* capacity of each block */
+  size_t used[LIBXSTREAM_OZAKI_SCRATCH_NBLK]; /* bump offsets, meaningful only while claimed */
+  size_t pending; /* what the claim announced and the call has not carved yet */
   size_t limit; /* upper bound for growth (LIBXSTREAM_OZAKI_ARENA), 0 disables the arena */
+  size_t blkmax; /* largest block, the device's allocation bound (0: none known) */
   int owned; /* 1: allocated here, grown on demand, freed at destroy; 0: caller's */
   volatile LIBXS_ATOMIC_LOCKTYPE busy;
 } libxstream_ozaki_scratch_t;
@@ -491,7 +512,7 @@ LIBXSTREAM_API size_t libxstream_ozaki_scratch_size(const libxstream_ozaki_t* ct
 LIBXSTREAM_API int libxstream_ozaki_scratch_set(libxstream_ozaki_t* ctx, void* dev_mem, size_t nbytes);
 
 /**
- * The arena as it currently stands (NULL when there is none yet), so a caller
+ * The arena's first block as it currently stands (NULL when there is none yet), so a caller
  * can see what it is holding or reuse it. Reuse is limited by what the pointer
  * is: without USM it is a token resolved to a cl_mem plus an offset rather than
  * an address, and it belongs to the OpenCL context either way - handing it to

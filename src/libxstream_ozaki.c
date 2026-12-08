@@ -2250,6 +2250,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       ctx->scratch.limit = (NULL != libxstream_opencl_config.pool_dev) ? 0 : ((size_t)-1);
     }
     else ctx->scratch.limit = (size_t)arena << 20;
+    /* a block is one device allocation, hence within the bound the device reports */
+    ctx->scratch.blkmax = (size_t)devinfo->size_maxalloc / LIBXSTREAM_OZAKI_SCRATCH_ALIGN
+                        * LIBXSTREAM_OZAKI_SCRATCH_ALIGN;
     ctx->scratch.owned = 1;
   }
 
@@ -2350,9 +2353,14 @@ LIBXSTREAM_API_INTERN void libxstream_ozaki_destroy(libxstream_ozaki_t* ctx)
         }
       }
     }
-    if (0 != ctx->scratch.owned && NULL != ctx->scratch.ptr) {
-      libxstream_mem_dev_deallocate_hint(ctx->scratch.ptr, libxstream_opencl_mem_hint_atomics);
-      ctx->scratch.ptr = NULL;
+    { int blk;
+      for (blk = 0; blk < LIBXSTREAM_OZAKI_SCRATCH_NBLK; ++blk) {
+        if (0 != ctx->scratch.owned && NULL != ctx->scratch.ptr[blk]) {
+          libxstream_mem_dev_deallocate_hint(ctx->scratch.ptr[blk], libxstream_opencl_mem_hint_atomics);
+        }
+        ctx->scratch.ptr[blk] = NULL;
+        ctx->scratch.size[blk] = 0;
+      }
     }
     libxstream_ozaki_release_kernel(&ctx->kern_preprocess_a);
     libxstream_ozaki_release_kernel(&ctx->kern_preprocess_b);

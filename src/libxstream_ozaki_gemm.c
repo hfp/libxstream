@@ -22,14 +22,6 @@
 /* Bytes of staged B a work-group may hold, which is what libxstream_ozaki_wgmma_probe validates. */
 #define LIBXSTREAM_OZAKI_WGMMA_RING_MAX 131072
 
-/**
- * Device scratch arena (see libxstream_ozaki_scratch_t). Sub-allocations are aligned well
- * past what the kernels need, because the arena's whole purpose is to be handed
- * out in a few large pieces: the residue planes are read as 16-byte vectors and
- * the operand planes as uint4, so anything coarser than 16 is free, and a page
- * keeps a piece from sharing a cache line with its neighbour.
- */
-#define LIBXSTREAM_OZAKI_SCRATCH_ALIGN 4096
 
 /* Values the 64-bit mul_hi is checked on (libxstream_ozaki_mulhi_probe). */
 #define LIBXSTREAM_OZAKI_MULHI_PROBE_N 8
@@ -475,33 +467,85 @@ static int libxstream_ozaki_wgmma_depth(const libxstream_ozaki_t* ctx, int tm, i
 
 static int libxstream_ozaki_scratch_owns(const libxstream_ozaki_t* ctx, const void* ptr)
 {
-  return (NULL != ctx->scratch.ptr && NULL != ptr && (const char*)ptr >= (const char*)ctx->scratch.ptr &&
-          (const char*)ptr < ((const char*)ctx->scratch.ptr + ctx->scratch.size));
+  int result = 0, i;
+  for (i = 0; i < LIBXSTREAM_OZAKI_SCRATCH_NBLK && 0 == result && NULL != ptr; ++i) {
+    const char *const base = (const char*)ctx->scratch.ptr[i], *const p = (const char*)ptr;
+    result = (NULL != base && p >= base && p < (base + ctx->scratch.size[i]));
+  }
+  return result;
+}
+
+
+/* Capacity of the arena's blocks, which the growth keeps within LIBXSTREAM_OZAKI_ARENA. */
+static size_t libxstream_ozaki_scratch_total(const libxstream_ozaki_t* ctx)
+{
+  size_t result = 0;
+  int i;
+  for (i = 0; i < LIBXSTREAM_OZAKI_SCRATCH_NBLK; ++i) result += ctx->scratch.size[i];
+  return result;
 }
 
 
 /**
- * Take the arena for one call and, if it is ours, make sure it holds nbytes
- * before anything is carved from it. Growth happens here and nowhere else: a
- * reallocation part-way through a call would dangle the pieces already handed
- * out. Returns 0 when the arena is unavailable (busy, disabled, or too small to
- * grow into), which is not an error - the call then allocates per buffer.
+ * Take the arena for one call and, if it is ours, grow its first block towards nbytes before
+ * anything is carved from it. Only the first block is ever reallocated, and only here: a
+ * reallocation part-way through a call would dangle the pieces already handed out. What the
+ * first block cannot hold (the device's allocation bound) is left to the carving, which adds
+ * blocks. Returns 0 when the arena is unavailable (busy, disabled, or nothing to carve from),
+ * which is not an error - the call then allocates per buffer.
  */
 static int libxstream_ozaki_scratch_claim(libxstream_ozaki_t* ctx, size_t nbytes)
 {
-  int result = 0;
+  int result = 0, i;
   if (0 != ctx->scratch.limit && 0 != LIBXS_ATOMIC_TRYLOCK(&ctx->scratch.busy, LIBXS_ATOMIC_LOCKORDER)) {
-    ctx->scratch.used = 0;
-    if (0 != ctx->scratch.owned && ctx->scratch.size < nbytes && nbytes <= ctx->scratch.limit) {
-      void* ptr = NULL;
-      if (EXIT_SUCCESS == libxstream_mem_dev_allocate_hint(&ptr, nbytes, libxstream_opencl_mem_hint_atomics)) {
-        if (NULL != ctx->scratch.ptr) libxstream_mem_dev_deallocate_hint(ctx->scratch.ptr, libxstream_opencl_mem_hint_atomics);
-        ctx->scratch.ptr = ptr;
-        ctx->scratch.size = nbytes;
+    for (i = 0; i < LIBXSTREAM_OZAKI_SCRATCH_NBLK; ++i) ctx->scratch.used[i] = 0;
+    ctx->scratch.pending = nbytes;
+    if (0 != ctx->scratch.owned) {
+      const size_t other = libxstream_ozaki_scratch_total(ctx) - ctx->scratch.size[0];
+      /* within the allocation bound, and within the cap what the other blocks leave of it */
+      size_t first = (0 != ctx->scratch.blkmax) ? LIBXS_MIN(nbytes, ctx->scratch.blkmax) : nbytes;
+      if (ctx->scratch.limit < other + first) {
+        const size_t room = (other < ctx->scratch.limit) ? (ctx->scratch.limit - other) : 0;
+        first = room / LIBXSTREAM_OZAKI_SCRATCH_ALIGN * LIBXSTREAM_OZAKI_SCRATCH_ALIGN;
+      }
+      if (ctx->scratch.size[0] < first) {
+        void* ptr = NULL;
+        if (EXIT_SUCCESS == libxstream_mem_dev_allocate_hint(&ptr, first, libxstream_opencl_mem_hint_atomics)) {
+          if (NULL != ctx->scratch.ptr[0]) libxstream_mem_dev_deallocate_hint(ctx->scratch.ptr[0], libxstream_opencl_mem_hint_atomics);
+          ctx->scratch.ptr[0] = ptr;
+          ctx->scratch.size[0] = first;
+        }
       }
     }
-    if (NULL != ctx->scratch.ptr) result = 1;
+    if (NULL != ctx->scratch.ptr[0]) result = 1;
     else LIBXS_ATOMIC_RELEASE(&ctx->scratch.busy, LIBXS_ATOMIC_LOCKORDER);
+  }
+  return result;
+}
+
+
+/**
+ * Add a block for a piece of need bytes no block has room for: sized for what the call still
+ * has to carve, within the allocation bound and the arena's limit, and never below the piece.
+ * Existing blocks stay where they are, which is what makes growth safe part-way through a call.
+ */
+static int libxstream_ozaki_scratch_grow(libxstream_ozaki_t* ctx, size_t need)
+{
+  int result = -1, i;
+  if (0 != ctx->scratch.owned && (0 == ctx->scratch.blkmax || need <= ctx->scratch.blkmax)) {
+    const size_t total = libxstream_ozaki_scratch_total(ctx);
+    size_t bsize = LIBXS_MAX(need, ctx->scratch.pending);
+    if (0 != ctx->scratch.blkmax && ctx->scratch.blkmax < bsize) bsize = ctx->scratch.blkmax;
+    if (ctx->scratch.limit < total + bsize) bsize = need;
+    for (i = 0; i < LIBXSTREAM_OZAKI_SCRATCH_NBLK && NULL != ctx->scratch.ptr[i]; ++i);
+    if (i < LIBXSTREAM_OZAKI_SCRATCH_NBLK && total + bsize <= ctx->scratch.limit
+        && EXIT_SUCCESS == libxstream_mem_dev_allocate_hint(&ctx->scratch.ptr[i], bsize,
+                             libxstream_opencl_mem_hint_atomics))
+    {
+      ctx->scratch.size[i] = bsize;
+      ctx->scratch.used[i] = 0;
+      result = i;
+    }
   }
   return result;
 }
@@ -510,7 +554,9 @@ static int libxstream_ozaki_scratch_claim(libxstream_ozaki_t* ctx, size_t nbytes
 static void libxstream_ozaki_scratch_release(libxstream_ozaki_t* ctx, int claimed)
 {
   if (0 != claimed) {
-    ctx->scratch.used = 0;
+    int i;
+    for (i = 0; i < LIBXSTREAM_OZAKI_SCRATCH_NBLK; ++i) ctx->scratch.used[i] = 0;
+    ctx->scratch.pending = 0;
     LIBXS_ATOMIC_RELEASE(&ctx->scratch.busy, LIBXS_ATOMIC_LOCKORDER);
   }
 }
@@ -525,10 +571,18 @@ static void libxstream_ozaki_scratch_release(libxstream_ozaki_t* ctx, int claime
 static int libxstream_ozaki_scratch_alloc(libxstream_ozaki_t* ctx, int claimed, void** ptr, size_t nbytes, int atomics)
 {
   const size_t need = LIBXS_UP2(nbytes, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
-  int result;
-  if (0 != claimed && need <= (ctx->scratch.size - ctx->scratch.used)) {
-    *ptr = (char*)ctx->scratch.ptr + ctx->scratch.used;
-    ctx->scratch.used += need;
+  int result, blk = -1;
+  if (0 != claimed) {
+    int i;
+    for (i = 0; i < LIBXSTREAM_OZAKI_SCRATCH_NBLK && 0 > blk; ++i) {
+      if (NULL != ctx->scratch.ptr[i] && need <= (ctx->scratch.size[i] - ctx->scratch.used[i])) blk = i;
+    }
+    if (0 > blk) blk = libxstream_ozaki_scratch_grow(ctx, need);
+    ctx->scratch.pending -= LIBXS_MIN(ctx->scratch.pending, need);
+  }
+  if (0 <= blk) {
+    *ptr = (char*)ctx->scratch.ptr[blk] + ctx->scratch.used[blk];
+    ctx->scratch.used[blk] += need;
     result = EXIT_SUCCESS;
   }
   else if (0 != atomics) {
@@ -577,21 +631,27 @@ LIBXSTREAM_API size_t libxstream_ozaki_scratch_size(const libxstream_ozaki_t* ct
 
 LIBXSTREAM_API_INTERN void* libxstream_ozaki_scratch_get(const libxstream_ozaki_t* ctx, size_t* nbytes)
 {
-  if (NULL != nbytes) *nbytes = ctx->scratch.size;
-  return ctx->scratch.ptr;
+  if (NULL != nbytes) *nbytes = ctx->scratch.size[0];
+  return ctx->scratch.ptr[0];
 }
 
 
 LIBXSTREAM_API int libxstream_ozaki_scratch_set(libxstream_ozaki_t* ctx, void* dev_mem, size_t nbytes)
 {
   int result = EXIT_SUCCESS;
+  int i;
   LIBXS_ATOMIC_ACQUIRE(&ctx->scratch.busy, LIBXS_NPAUSE_LOCK, LIBXS_ATOMIC_LOCKORDER);
-  if (0 != ctx->scratch.owned && NULL != ctx->scratch.ptr) {
-    libxstream_mem_dev_deallocate_hint(ctx->scratch.ptr, libxstream_opencl_mem_hint_atomics);
+  for (i = 0; i < LIBXSTREAM_OZAKI_SCRATCH_NBLK; ++i) {
+    if (0 != ctx->scratch.owned && NULL != ctx->scratch.ptr[i]) {
+      libxstream_mem_dev_deallocate_hint(ctx->scratch.ptr[i], libxstream_opencl_mem_hint_atomics);
+    }
+    ctx->scratch.ptr[i] = NULL;
+    ctx->scratch.size[i] = 0;
+    ctx->scratch.used[i] = 0;
   }
-  ctx->scratch.ptr = dev_mem;
-  ctx->scratch.size = (NULL != dev_mem) ? nbytes : 0;
-  ctx->scratch.used = 0;
+  /* caller's memory is one block and never grown */
+  ctx->scratch.ptr[0] = dev_mem;
+  ctx->scratch.size[0] = (NULL != dev_mem) ? nbytes : 0;
   ctx->scratch.owned = (NULL != dev_mem) ? 0 : 1;
   LIBXS_ATOMIC_RELEASE(&ctx->scratch.busy, LIBXS_ATOMIC_LOCKORDER);
   return result;

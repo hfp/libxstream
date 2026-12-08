@@ -319,12 +319,13 @@ change between calls; enable it when A or B stays constant. Only
 Scheme-1 calls on cached operands also skip the occupancy readback.
 
 `LIBXSTREAM_OZAKI_ARENA` keeps the per-call device scratch (operand planes, residue
-planes, device copy of C) in one allocation for the life of the context.
+planes, device copy of C) for the life of the context, in as few allocations as the
+device's largest allocation permits.
 Unset, it is on wherever LIBXSTREAM has no device memory pool.
 `LIBXSTREAM_OZAKI_ARENA=0` restores per-call allocation. A positive value caps the
 arena in MB and also enables it where a pool exists (e.g.
-`LIBXSTREAM_USM` on NVIDIA); a call needing more than the cap falls back
-per buffer, and a first call that exceeds it gets no arena at all.
+`LIBXSTREAM_USM` on NVIDIA); what a call needs beyond the cap falls back
+to allocating per buffer.
 `ozaki_scratch_size` reports the requirement. Planes kept by
 `LIBXSTREAM_OZAKI_CACHE` are never carved from the arena. A caller that owns device
 memory can supply it with `ozaki_scratch_size`/`ozaki_scratch_set` (the
