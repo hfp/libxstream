@@ -172,8 +172,9 @@ typedef struct libxstream_ozaki_crt_kernel_key_t {
  */
 typedef struct libxstream_ozaki_crt_variant_t {
   cl_kernel kern_preprocess_a, kern_preprocess_b;
-  /* Complex 3M on residues (OZAKI_COMPLEX_3M): NULL where the program lacks them. */
+  /* Complex 3M on residues (OZAKI_COMPLEX_3M), a program of their own: NULL until built. */
   cl_kernel kern_pre3m_a, kern_pre3m_b, kern_sum3, kern_combine3;
+  int pass3m; /* the 3M kernels: 0 not built yet, 1 built, -1 failed */
   int nmoduli, trunc;
 } libxstream_ozaki_crt_variant_t;
 
@@ -457,6 +458,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym)
 
 /** Preprocessing kernels for one modulus count, compiled on first use. */
 LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt_variant(libxstream_ozaki_t* ctx, int nmoduli);
+/** The same entry once its complex 3M kernels are compiled as well; NULL if they are unavailable. */
+LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt_variant3m(libxstream_ozaki_t* ctx, int nmoduli);
 /** Block-embedding kernels of complex GEMM, compiled on first use; EXIT_FAILURE if unavailable. */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_zblock(libxstream_ozaki_t* ctx);
 

@@ -86,9 +86,10 @@
  * so the override undefines it first rather than redefining it.
  */
 #define KERNELS_OZAKI_KGROUPS KERNELS_OZAKI_FP64 " -UKGROUPS -DKGROUPS=2"
-/* The host builds the preprocessing and the GEMM as separate programs, each without the other part. */
-#define KERNELS_OZAKI_PREP " -DOZAKI_GEMM_KERNELS=0"
-#define KERNELS_OZAKI_GEMM " -DOZAKI_PREP_KERNELS=0"
+/* The host builds the preprocessing, the GEMM and the 3M passes as separate programs. */
+#define KERNELS_OZAKI_PREP " -DOZAKI_GEMM_KERNELS=0 -DOZAKI_3M_KERNELS=0"
+#define KERNELS_OZAKI_GEMM " -DOZAKI_PREP_KERNELS=0 -DOZAKI_3M_KERNELS=0"
+#define KERNELS_OZAKI_3M " -DOZAKI_PREP_KERNELS=0 -DOZAKI_GEMM_KERNELS=0"
 /**
  * Warp-group MMA as the host emits it, shape included: SG=32, RTM=1 and RTN=BN/8 are
  * not choices here but what the instruction fixes, so this flavor cannot share
@@ -270,6 +271,7 @@ static const kernels_file_t kernel_files[] = {
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "kgroups", KERNELS_OZAKI_KGROUPS, 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "prep", KERNELS_OZAKI_FP64 KERNELS_OZAKI_PREP, 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "gemm", KERNELS_OZAKI_FP64 KERNELS_OZAKI_GEMM, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "3m", KERNELS_OZAKI_FP64 KERNELS_OZAKI_3M, 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmma", KERNELS_OZAKI_WGMMA, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmma4", KERNELS_OZAKI_WGMMA4, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "symres", KERNELS_OZAKI_SYMRES, 1, 0, 0 },

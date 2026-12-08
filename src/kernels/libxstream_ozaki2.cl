@@ -2931,6 +2931,7 @@ kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a
   (void)sq;
 #endif
 }
+#endif /* OZAKI_PREP_KERNELS */
 
 
 /**
@@ -3205,6 +3206,7 @@ INLINE_FORCE void oz2g_cert_emit_b(const ulong sq[OZAKI_CRT_RUN],
 #endif
 
 
+#if (OZAKI_PREP_KERNELS)
 /* The real operand: one part, no conjugation, one set. */
 REQD_WG(BN_PRE, BK_PRE, 1) REQD_SG
 kernel void preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b_index, int N, int K, int ldb,
@@ -3226,8 +3228,10 @@ kernel void preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b
   (void)sq;
 #endif
 }
+#endif /* OZAKI_PREP_KERNELS */
 
 
+#if (OZAKI_3M_KERNELS)
 /**
  * Complex 3M on residues (OZAKI_COMPLEX_3M): the preprocessing reads op(X) from the
  * interleaved complex operand, conjugated where asked, and writes the residues of its real
@@ -3336,7 +3340,7 @@ kernel void zgemm3m_combine(global uchar* restrict res_base, long res_index, lon
     }
   }
 }
-#endif /* OZAKI_PREP_KERNELS */
+#endif /* OZAKI_3M_KERNELS */
 
 
 #if (OZAKI_GEMM_KERNELS)

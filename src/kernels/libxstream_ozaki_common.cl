@@ -19,15 +19,18 @@
 
 /**
  * The kernels a program carries. A device compiler generates code for every kernel in a program,
- * whether or not the host ever creates it, so the host builds the preprocessing and the GEMM as
- * separate programs and turns off the other part in each. Without either flag a build has all
- * kernels, which is what a plain compile of the source checks.
+ * whether or not the host ever creates it, so the host builds the preprocessing, the GEMM and
+ * the complex 3M passes (Scheme 2) as separate programs and turns off the other parts in each.
+ * Without any of these flags a build has all kernels, which is what a plain compile checks.
  */
 #if !defined(OZAKI_PREP_KERNELS)
 # define OZAKI_PREP_KERNELS 1
 #endif
 #if !defined(OZAKI_GEMM_KERNELS)
 # define OZAKI_GEMM_KERNELS 1
+#endif
+#if !defined(OZAKI_3M_KERNELS)
+# define OZAKI_3M_KERNELS 1
 #endif
 
 

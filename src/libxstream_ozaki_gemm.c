@@ -1635,7 +1635,7 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
           options = options_grf;
         }
         if (0 != ctx->wgmma) {
-          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_WGMMA_KU=%d -DOZAKI_PREP_KERNELS=0%s%s%s",
+          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_WGMMA_KU=%d -DOZAKI_PREP_KERNELS=0 -DOZAKI_3M_KERNELS=0%s%s%s",
             base, tm, tn, rtm, rtn, wku, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "",
             0 != defer ? " -DOZAKI_WGMMA_DEFER=1" : "",
             /* The depth travels with the buffer count: a round stays in flight only if a buffer covers it. */
@@ -1655,7 +1655,7 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
           {
             lds = (0 != ctx->amd_dma) ? 2 : 1;
           }
-          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_PREP_KERNELS=0%s%s%s%s",
+          LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_PREP_KERNELS=0 -DOZAKI_3M_KERNELS=0%s%s%s%s",
             base, tm, tn, rtm, rtn, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "", 0 != lds ? " -DAMD_LDS=1" : "",
             (2 == lds) ? " -DAMD_LDS_DMA=1" : "",
             (2 == lds && 0 != ctx->pingpong && 0 == (ntm * ntn) % 2) ? " -DAMD_LDS_PINGPONG=1" : "");
@@ -1942,16 +1942,13 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt3m_kpad(libxstream_ozaki_t* ctx, i
     && NULL != ctx->crt_registry && 0 < K
     && (0 < ctx->complex3m || min3m * min3m * min3m <= (double)M * N * K))
   {
-    const libxstream_ozaki_crt_variant_t* const var = libxstream_ozaki_crt_variant(ctx, ctx->nmoduli);
-    if (NULL != var && NULL != var->kern_pre3m_a && NULL != var->kern_pre3m_b && NULL != var->kern_sum3
-      && NULL != var->kern_combine3)
-    {
-      libxstream_ozaki_tile_t rt0, tile;
-      int n_panel, rtn_g, ku_bk, kh;
-      libxstream_ozaki_crt3m_geometry(ctx, M, N, K, &n_panel, &rt0, &tile, &rtn_g, &ku_bk);
-      kh = LIBXS_UP(LIBXS_MAX(K, 64), ku_bk);
-      /* One K-group: the bit budget then covers Re = T1 - T2, a sum over 2*KH terms. */
-      if (0 >= ctx->maxk || 2 * kh <= ctx->maxk) result = kh;
+    libxstream_ozaki_tile_t rt0, tile;
+    int n_panel, rtn_g, ku_bk, kh;
+    libxstream_ozaki_crt3m_geometry(ctx, M, N, K, &n_panel, &rt0, &tile, &rtn_g, &ku_bk);
+    kh = LIBXS_UP(LIBXS_MAX(K, 64), ku_bk);
+    /* One K-group: the bit budget then covers Re = T1 - T2 (2*KH terms); only then build 3M. */
+    if ((0 >= ctx->maxk || 2 * kh <= ctx->maxk) && NULL != libxstream_ozaki_crt_variant3m(ctx, ctx->nmoduli)) {
+      result = kh;
     }
   }
   return result;
@@ -1962,7 +1959,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx
   int KH, const void* a, int lda, const void* b, int ldb, void* c2)
 {
   const libxstream_ozaki_crt_variant_t* const var = (0 < KH && KH == libxstream_ozaki_crt3m_kpad(ctx, M, N, K))
-    ? libxstream_ozaki_crt_variant(ctx, ctx->nmoduli) : NULL;
+    ? libxstream_ozaki_crt_variant3m(ctx, ctx->nmoduli) : NULL;
   int result = (NULL != var) ? EXIT_SUCCESS : EXIT_FAILURE;
   if (EXIT_SUCCESS == result) {
     const size_t elem_size = ctx->use_double ? sizeof(double) : sizeof(float);

@@ -752,6 +752,29 @@ LIBXSTREAM_API int libxstream_ozaki_crt_select(libxstream_ozaki_t* ctx, int nmod
 
 
 /**
+ * A Scheme-2 program for a modulus count: the context's flags, what the count adds, the tile
+ * the preprocessing is compiled with, and PARTS, which turns off the kernels it does not carry.
+ */
+static int libxstream_ozaki_crt_program(const libxstream_ozaki_t* ctx, int nmoduli, int trunc, const char* parts,
+  const char* pname, cl_program* program)
+{
+  char flags[sizeof(ctx->crt_flags) + 1024];
+  size_t off = libxstream_ozaki_append(0, sizeof(flags), LIBXS_SNPRINTF(flags, sizeof(flags), "%s", ctx->crt_flags));
+  int result;
+  off = libxstream_ozaki_crt_moduli_flags(flags, sizeof(flags), off, nmoduli, trunc,
+    ctx->use_double, ctx->use_sym, ctx->fraccrt, ctx->crt_hier, ctx->verbosity);
+  off = libxstream_ozaki_append(off, sizeof(flags), LIBXS_SNPRINTF(flags + off, sizeof(flags) - off, "%s%s",
+    ctx->crt_pp_tile, parts));
+  result = libxstream_ozaki_append_check(off, sizeof(flags), "Ozaki-2 moduli");
+  if (EXIT_SUCCESS == result) {
+    result = libxstream_opencl_program(
+      0, OPENCL_KERNELS_SOURCE_LIBXSTREAM_OZAKI2, pname, flags, ctx->crt_options, NULL, NULL, NULL, 0, program);
+  }
+  return result;
+}
+
+
+/**
  * The preprocessing kernels for a modulus count, compiled on first use and kept in
  * ctx->crt_variants. Both kernels write one residue plane per modulus and truncate to
  * what those moduli carry, so they cannot be shared across counts the way scale_beta
@@ -771,23 +794,16 @@ LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt
       if (NULL == var || NULL == var->kern_preprocess_a) {
         const int trunc = LIBXS_CLMP((ctx->use_double ? 53 : 24)
           - libxstream_ozaki_crt_bits(nmoduli, ctx->crt_lgk), 0, ctx->use_double ? 52 : 23);
-        char flags[sizeof(ctx->crt_flags) + 1024];
         libxstream_ozaki_crt_variant_t newvar;
         cl_program program = NULL;
         char pname[64];
-        size_t off = libxstream_ozaki_append(0, sizeof(flags), LIBXS_SNPRINTF(flags, sizeof(flags), "%s", ctx->crt_flags));
         memset(&newvar, 0, sizeof(newvar));
         newvar.nmoduli = nmoduli;
         newvar.trunc = trunc;
-        off = libxstream_ozaki_crt_moduli_flags(flags, sizeof(flags), off, nmoduli, trunc,
-          ctx->use_double, ctx->use_sym, ctx->fraccrt, ctx->crt_hier, ctx->verbosity);
-        off = libxstream_ozaki_append(off, sizeof(flags), LIBXS_SNPRINTF(flags + off, sizeof(flags) - off, "%s -DOZAKI_GEMM_KERNELS=0",
-          ctx->crt_pp_tile));
         /* One program per modulus count, so the name has to separate them in the JIT cache. */
         LIBXS_SNPRINTF(pname, sizeof(pname), "ozaki2_pp%d", nmoduli);
-        if (EXIT_SUCCESS == libxstream_ozaki_append_check(off, sizeof(flags), "Ozaki-2 moduli")
-          && EXIT_SUCCESS == libxstream_opencl_program(
-               0, OPENCL_KERNELS_SOURCE_LIBXSTREAM_OZAKI2, pname, flags, ctx->crt_options, NULL, NULL, NULL, 0, &program))
+        if (EXIT_SUCCESS == libxstream_ozaki_crt_program(ctx, nmoduli, trunc,
+              " -DOZAKI_GEMM_KERNELS=0 -DOZAKI_3M_KERNELS=0", pname, &program))
         {
           if (EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "preprocess_a_crt_dense", &newvar.kern_preprocess_a)
             || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "preprocess_b_crt_dense", &newvar.kern_preprocess_b))
@@ -797,18 +813,6 @@ LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt
           }
           else if (NULL == ctx->kern_crt_scale_beta) { /* modulus-independent, so the first variant supplies it */
             libxstream_opencl_kernel_query(program, "scale_beta", &ctx->kern_crt_scale_beta);
-          }
-          /* Optional: without them complex GEMM keeps the embedded product. */
-          if (NULL != newvar.kern_preprocess_a && 0 != ctx->complex3m
-            && (EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "preprocess_a_crt3m", &newvar.kern_pre3m_a)
-              || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "preprocess_b_crt3m", &newvar.kern_pre3m_b)
-              || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "zgemm3m_sum", &newvar.kern_sum3)
-              || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "zgemm3m_combine", &newvar.kern_combine3)))
-          {
-            libxstream_ozaki_release_kernel(&newvar.kern_pre3m_a);
-            libxstream_ozaki_release_kernel(&newvar.kern_pre3m_b);
-            libxstream_ozaki_release_kernel(&newvar.kern_sum3);
-            libxstream_ozaki_release_kernel(&newvar.kern_combine3);
           }
         }
         if (NULL != program) clReleaseProgram(program);
@@ -826,6 +830,49 @@ LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt
     }
   }
   return (NULL != var && NULL != var->kern_preprocess_a) ? var : NULL;
+}
+
+
+/**
+ * The complex 3M passes for a modulus count, compiled on the first 3M call into the count's
+ * entry of ctx->crt_variants, since a real GEMM never needs them. A failing build is not
+ * retried, and complex GEMM then keeps the embedded product. Returns NULL unless the
+ * preprocessing and all four passes exist.
+ */
+LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt_variant3m(libxstream_ozaki_t* ctx, int nmoduli)
+{
+  const libxstream_ozaki_crt_variant_t* result = NULL;
+  if (NULL != libxstream_ozaki_crt_variant(ctx, nmoduli)) {
+    libxstream_ozaki_crt_variant_t* var;
+    LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, &ctx->kernel_lock);
+    var = (libxstream_ozaki_crt_variant_t*)libxs_registry_get(ctx->crt_variants, &nmoduli,
+      sizeof(nmoduli), libxs_registry_lock(ctx->crt_variants));
+    if (NULL != var && 0 == var->pass3m) {
+      cl_program program = NULL;
+      char pname[64];
+      LIBXS_SNPRINTF(pname, sizeof(pname), "ozaki2_3m%d", nmoduli);
+      if (EXIT_SUCCESS != libxstream_ozaki_crt_program(ctx, nmoduli, var->trunc,
+            " -DOZAKI_PREP_KERNELS=0 -DOZAKI_GEMM_KERNELS=0", pname, &program)
+        || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "preprocess_a_crt3m", &var->kern_pre3m_a)
+        || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "preprocess_b_crt3m", &var->kern_pre3m_b)
+        || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "zgemm3m_sum", &var->kern_sum3)
+        || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "zgemm3m_combine", &var->kern_combine3))
+      {
+        libxstream_ozaki_release_kernel(&var->kern_pre3m_a);
+        libxstream_ozaki_release_kernel(&var->kern_pre3m_b);
+        libxstream_ozaki_release_kernel(&var->kern_sum3);
+        libxstream_ozaki_release_kernel(&var->kern_combine3);
+      }
+      if (NULL != program) clReleaseProgram(program);
+      var->pass3m = (NULL != var->kern_combine3) ? 1 : -1;
+      if (0 > ctx->verbosity || 2 < ctx->verbosity) {
+        fprintf(stderr, "INFO OZAKI: JIT crt3m moduli=%d -> %s\n", nmoduli, 0 < var->pass3m ? "OK" : "FAILED");
+      }
+    }
+    if (NULL != var && 0 < var->pass3m) result = var;
+    LIBXS_LOCK_RELEASE(LIBXS_LOCK, &ctx->kernel_lock);
+  }
+  return result;
 }
 
 
