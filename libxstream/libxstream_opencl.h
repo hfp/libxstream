@@ -492,7 +492,8 @@ typedef struct libxstream_opencl_config_t {
   size_t nhostreg, nhostreg_ok;
   /**
    * LIBXSTREAM_PIN mode: 0 off, 1 stage foreign host memory through a
-   * runtime-owned buffer, 2 register it with a loaded vendor runtime, 3 load
+   * runtime-owned buffer, 2 register it with a loaded vendor runtime (on AMD, a
+   * host buffer over it, see pinmem), 3 load
    * that runtime when the process has not. The modes are alternatives rather
    * than levels: they address different consumers of the memory. Negative until
    * an activated device resolves an unset knob (see libxstream_pin_resolve).
@@ -512,6 +513,12 @@ typedef struct libxstream_opencl_config_t {
    * from registering a range twice.
    */
   char pinreg[LIBXSTREAM_MAXNPINS];
+  /**
+   * Host buffer over the range at the same index (CL_MEM_USE_HOST_PTR), where no
+   * CUDA runtime registers it and device memory is a buffer: the runtime locks
+   * the range once, and a copy between two buffers needs no locking per transfer.
+   */
+  cl_mem pinmem[LIBXSTREAM_MAXNPINS];
   size_t npins;
   /** Transfers routed through the staging window, and bytes they carried. */
   size_t nstaged, nstaged_bytes;
@@ -648,6 +655,8 @@ LIBXSTREAM_API_INTERN void libxstream_pin_resolve(void);
 LIBXSTREAM_API_INTERN int libxstream_mpi_usm_host(void);
 /** Resolves the pin mode and applies it to every range declared so far. */
 LIBXSTREAM_API_INTERN void libxstream_mem_host_pin_apply(void);
+/** Releases the host buffers of declared ranges ahead of their context; a later activation registers again. */
+LIBXSTREAM_API_INTERN void libxstream_mem_host_pin_release(void);
 LIBXSTREAM_API_INTERN void* libxstream_mem_hst_xmalloc(size_t, const void*);
 LIBXSTREAM_API_INTERN void libxstream_mem_hst_xfree(void*, const void*);
 LIBXSTREAM_API_INTERN void* libxstream_mem_dev_xmalloc(size_t, const void*);

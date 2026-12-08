@@ -30,10 +30,10 @@ Environment variables are read when the library initializes, except those concer
 | `LIBXSTREAM_VENDOR` | Devices to keep, by vendor name (case-insensitive substring, e.g., `intel`); default: all |
 | `LIBXSTREAM_DEVSPLIT` | Split each device into equal sub-devices: the number of sub-devices, or negative for one per compute unit; 1 does not split but sets `ZE_FLAT_DEVICE_HIERARCHY=COMPOSITE` (see `LIBXSTREAM_WA`); default: 0 (no split) |
 | `LIBXSTREAM_DEVMATCH` | Device whose tuned kernel parameters are taken: a device name or ID (e.g., `[0x0bd5]`) to use another device's parameters, 0 to accept parameters of any device; default: the active device |
-| `LIBXSTREAM_PIN` | Route for host memory, see [CUDA Host Registration](#cuda-host-registration); default: resolved per device |
+| `LIBXSTREAM_PIN` | Route for host memory, see [Host Registration](#host-registration); default: resolved per device |
 | `LIBXSTREAM_STAGE` | Staging window per thread in MB, for host memory staged through a runtime-owned buffer (`LIBXSTREAM_PIN=1`); default: 32 |
 | `LIBXSTREAM_STAGE_NT` | Threads of the staging copy; default: half of the OpenMP threads, at most 32 |
-| `LIBXSTREAM_USM` | Unified Shared Memory level: 0 = off, 1 = Intel USM, 2 = OpenCL 2.0 SVM coarse-grain, 3 = OpenCL 2.0 SVM reported caps. Unset means 1 on an Intel discrete GPU, 0 on an Intel integrated GPU (which also transfers synchronously), off on NVIDIA, and 2 otherwise. Intel MPI cannot exchange Intel USM host memory without `I_MPI_OFFLOAD=1`: on a system with Intel GPUs only it is set unless given. If `I_MPI_OFFLOAD=0` is given, unset means 2, while an explicit 1 takes effect as requested (and fails). Where it could not be set, an explicit 1 takes host memory off Intel USM |
+| `LIBXSTREAM_USM` | Unified Shared Memory level: 0 = off, 1 = Intel USM, 2 = OpenCL 2.0 SVM coarse-grain, 3 = OpenCL 2.0 SVM reported caps. Unset means 1 on an Intel discrete GPU, 0 on an Intel integrated GPU (which also transfers synchronously), off on NVIDIA and AMD (buffers, see [Host Registration](#host-registration)), and 2 otherwise. Intel MPI cannot exchange Intel USM host memory without `I_MPI_OFFLOAD=1`: on a system with Intel GPUs only it is set unless given. If `I_MPI_OFFLOAD=0` is given, unset means 2, while an explicit 1 takes effect as requested (and fails). Where it could not be set, an explicit 1 takes host memory off Intel USM |
 | `LIBXSTREAM_SUBBUFFER` | Sub-buffers for offset kernel-arguments (0 = off, 1 = on); unused where USM is active; default: 0 |
 | `LIBXSTREAM_BLAS` | Plugin of the [device BLAS](#device-blas): 0 disables it, a path selects it, `ozaki` emulates its GEMMs by integer products ([Ozaki](libxstream_ozaki.md)) and keeps the default plugin for the rest; default: `libxstream_mkl.so` beside the library, in the directory it was built into, or on the library path |
 | `LIBXSTREAM_SYRK_BLAS` | 0: the [SYRK device](#syrk-device) takes its own kernel rather than the device BLAS; default: the device BLAS where it serves the device |
@@ -130,9 +130,11 @@ Enumerates floating-point atomics support: none, 32-bit, or 64-bit.
 | `libxstream_opencl_use_cmem` | As `libxstream_opencl_use_cmem_size` without a size |
 | `libxstream_opencl_set_kernel_ptr` | Set a pointer kernel argument (USM-aware) |
 
-#### CUDA Host Registration
+#### Host Registration
 
 Where the application links the CUDA runtime, host memory from `libxstream_mem_host_allocate` is registered with it (`cudaHostRegister`); otherwise, a transfer CUDA issues from such memory is pageable and slower. Nothing needs to be enabled, and there is no build or link dependency on CUDA. USM/SVM memory is registered per pool block, and blocks from plain `malloc` are not registered.
+
+On an AMD GPU, a declared range (`libxstream_mem_host_pin`) becomes a host buffer over the caller's memory (`CL_MEM_USE_HOST_PTR`), which the runtime page-locks once. A transfer within the range is then a copy between buffers, whereas a pageable transfer is locked and unlocked by the runtime per transfer, chunk by chunk. A transfer reaching past a declared range withdraws that range's buffer and stays pageable, since the runtime's own unlock would release the pages the buffer holds. This is why device memory is a buffer on AMD by default (`LIBXSTREAM_USM`).
 
 `LIBXSTREAM_PIN` selects the route for the library's own allocations and for ranges the caller declared (see below):
 
@@ -141,7 +143,7 @@ Where the application links the CUDA runtime, host memory from `libxstream_mem_h
 | unset | Recommended: resolved once a device is activated; own allocations are registered, declared ranges are staged where the vendor runtime reports no pageable access to host memory and registered otherwise |
 | 0 | Nothing is registered or staged (pageable transfers) |
 | 1 | Own allocations are registered, declared ranges are staged through a runtime-owned buffer (`LIBXSTREAM_STAGE*`) |
-| 2 | Own allocations and declared ranges are registered |
+| 2 | Own allocations and declared ranges are registered (on AMD, declared ranges become host buffers) |
 | 3 | As 2, and loads the CUDA runtime if the application did not link it, e.g., for a drop-in BLAS replacement linking only `libOpenCL` |
 
 `LIBXSTREAM_VERBOSE=2` reports how many allocations were offered and how many the CUDA runtime accepted. Memory it refused stays pageable, which shows as a slow kernel rather than as a slow copy.

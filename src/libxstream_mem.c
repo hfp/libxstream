@@ -1092,18 +1092,63 @@ LIBXSTREAM_API int libxstream_mem_host_deallocate(void* host_mem, libxstream_str
 }
 
 
+/**
+ * Whether a declared range becomes a host buffer (pinmem): no CUDA runtime registers it,
+ * and device memory is a buffer the copy can pair it with. A pointer copy from the
+ * range would leave the runtime locking it per transfer, registered or not. AMD only:
+ * its runtime uses the caller's memory in place, aligned or not, whereas a runtime may
+ * keep a copy of it, which would miss what the host writes after the declaration.
+ */
+static int libxstream_mem_pinbuf_route(void)
+{
+  const libxstream_opencl_device_t* const devinfo = &libxstream_opencl_config.device;
+  return (NULL == libxstream_opencl_config.cudaHostRegister && NULL != devinfo->context && 0 != devinfo->amd
+#if (1 >= LIBXSTREAM_USM)
+           && NULL == devinfo->clEnqueueMemcpyINTEL
+#endif
+#if (0 != LIBXSTREAM_USM)
+           && 0 == devinfo->usm
+#endif
+           ) ? 1 : 0;
+}
+
+
 LIBXSTREAM_API_INTERN void libxstream_mem_host_pin_apply(void)
 {
   libxstream_pin_resolve(); /* outside the lock: it may load a vendor runtime */
   if (2 <= libxstream_opencl_config.pin && 0 != libxstream_opencl_config.npins) {
+    const int pinbuf = libxstream_mem_pinbuf_route();
     size_t i;
     LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, libxstream_opencl_config.lock_memory);
     for (i = 0; i < libxstream_opencl_config.npins; ++i) {
       if (0 == libxstream_opencl_config.pinreg[i]) {
         void* range;
         LIBXS_UNION_ASSIGN(void*, range, const void*, libxstream_opencl_config.pinptr[i]);
-        libxstream_mem_host_register(range, libxstream_opencl_config.pinsize[i]);
+        if (0 != pinbuf) { /* failure is not an error: the range stays pageable */
+          cl_int status = CL_SUCCESS;
+          const cl_mem memory = clCreateBuffer(libxstream_opencl_config.device.context,
+            (cl_mem_flags)(CL_MEM_READ_WRITE | CL_MEM_USE_HOST_PTR), libxstream_opencl_config.pinsize[i], range, &status);
+          libxstream_opencl_config.pinmem[i] = (CL_SUCCESS == status ? memory : NULL);
+        }
+        else libxstream_mem_host_register(range, libxstream_opencl_config.pinsize[i]);
         libxstream_opencl_config.pinreg[i] = 1;
+      }
+    }
+    LIBXS_LOCK_RELEASE(LIBXS_LOCK, libxstream_opencl_config.lock_memory);
+  }
+}
+
+
+LIBXSTREAM_API_INTERN void libxstream_mem_host_pin_release(void)
+{
+  if (0 != libxstream_opencl_config.npins && NULL != libxstream_opencl_config.lock_memory) {
+    size_t i;
+    LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, libxstream_opencl_config.lock_memory);
+    for (i = 0; i < libxstream_opencl_config.npins; ++i) {
+      if (NULL != libxstream_opencl_config.pinmem[i]) {
+        LIBXS_EXPECT_DEBUG(EXIT_SUCCESS == clReleaseMemObject(libxstream_opencl_config.pinmem[i]));
+        libxstream_opencl_config.pinmem[i] = NULL;
+        libxstream_opencl_config.pinreg[i] = 0;
       }
     }
     LIBXS_LOCK_RELEASE(LIBXS_LOCK, libxstream_opencl_config.lock_memory);
@@ -1129,6 +1174,7 @@ LIBXSTREAM_API int libxstream_mem_host_pin(void* host_mem, size_t nbytes)
         libxstream_opencl_config.pinptr[i] = (const char*)host_mem;
         libxstream_opencl_config.pinsize[i] = nbytes;
         libxstream_opencl_config.pinreg[i] = 0;
+        libxstream_opencl_config.pinmem[i] = NULL;
         libxstream_opencl_config.npins = i + 1;
       }
       else result = EXIT_FAILURE;
@@ -1155,10 +1201,15 @@ LIBXSTREAM_API int libxstream_mem_host_unpin(void* host_mem)
     for (i = 0; i < libxstream_opencl_config.npins; ++i) {
       if (libxstream_opencl_config.pinptr[i] == (const char*)host_mem) {
         const size_t last = libxstream_opencl_config.npins - 1;
-        registered = libxstream_opencl_config.pinreg[i];
+        /* a copy in flight retains the buffer, so releasing it here is safe */
+        if (NULL != libxstream_opencl_config.pinmem[i]) {
+          LIBXS_EXPECT_DEBUG(EXIT_SUCCESS == clReleaseMemObject(libxstream_opencl_config.pinmem[i]));
+        }
+        else registered = libxstream_opencl_config.pinreg[i];
         libxstream_opencl_config.pinptr[i] = libxstream_opencl_config.pinptr[last];
         libxstream_opencl_config.pinsize[i] = libxstream_opencl_config.pinsize[last];
         libxstream_opencl_config.pinreg[i] = libxstream_opencl_config.pinreg[last];
+        libxstream_opencl_config.pinmem[i] = libxstream_opencl_config.pinmem[last];
         libxstream_opencl_config.npins = last;
         break;
       }
@@ -1205,7 +1256,8 @@ LIBXSTREAM_API_INTERN void CL_CALLBACK libxstream_mem_copy_notify(cl_event event
     switch (type) {
       case CL_COMMAND_WRITE_BUFFER: agrees = (libxstream_event_kind_h2d == kind); break;
       case CL_COMMAND_READ_BUFFER: agrees = (libxstream_event_kind_d2h == kind); break;
-      case CL_COMMAND_COPY_BUFFER: agrees = (libxstream_event_kind_d2d == kind); break;
+      /* a declared host range is a buffer, so its transfers are copies between buffers */
+      case CL_COMMAND_COPY_BUFFER: agrees = (libxstream_event_kind_zero != kind); break;
       case CL_COMMAND_FILL_BUFFER: agrees = (libxstream_event_kind_zero == kind); break;
       default: agrees = 1; /* not a buffer command: kind is the only source */
     }
@@ -1468,6 +1520,92 @@ static int libxstream_mem_stage_ready(const void* host_mem, size_t nbytes)
 }
 
 
+/**
+ * Host buffer of the declared range holding [host_mem, host_mem + nbytes), retained for
+ * the caller, or NULL. A copy reaching past a range drops that range's buffer first: the
+ * runtime locks and unlocks pageable memory per transfer, and its unlock would also
+ * release pages the buffer holds.
+ */
+static cl_mem libxstream_mem_pinbuf(const void* host_mem, size_t nbytes, size_t* offset)
+{
+  const char* const pointer = (const char*)host_mem;
+  cl_mem result = NULL;
+  if (0 != libxstream_opencl_config.npins) {
+    size_t i;
+    LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, libxstream_opencl_config.lock_memory);
+    for (i = 0; i < libxstream_opencl_config.npins && NULL == result; ++i) {
+      const cl_mem memory = libxstream_opencl_config.pinmem[i];
+      if (NULL != memory) {
+        const char* const lo = libxstream_opencl_config.pinptr[i];
+        const size_t size = libxstream_opencl_config.pinsize[i];
+        if (lo <= pointer && (size_t)(pointer - lo) + nbytes <= size) {
+          if (EXIT_SUCCESS == clRetainMemObject(memory)) {
+            *offset = (size_t)(pointer - lo);
+            result = memory;
+          }
+        }
+        else if (pointer < lo + size && lo < pointer + nbytes) { /* partial overlap */
+          LIBXS_EXPECT_DEBUG(EXIT_SUCCESS == clReleaseMemObject(memory));
+          libxstream_opencl_config.pinmem[i] = NULL;
+        }
+      }
+    }
+    LIBXS_LOCK_RELEASE(LIBXS_LOCK, libxstream_opencl_config.lock_memory);
+  }
+  return result;
+}
+
+
+/** Copy between two buffers, blocking when the transfer it stands for blocks. */
+static int libxstream_mem_copy_buffers(cl_command_queue queue, cl_mem src, size_t src_offset, cl_mem dst,
+  size_t dst_offset, size_t nbytes, cl_bool finish, cl_event* event)
+{
+  cl_event done = NULL;
+  int result = clEnqueueCopyBuffer(queue, src, dst, src_offset, dst_offset, nbytes, 0, NULL,
+    (finish || NULL != event) ? &done : NULL);
+  if (EXIT_SUCCESS == result && finish) result = clWaitForEvents(1, &done);
+  if (NULL != event) *event = done;
+  else if (NULL != done) LIBXS_EXPECT_DEBUG(EXIT_SUCCESS == clReleaseEvent(done));
+  return result;
+}
+
+
+/** Upload into a device buffer: from the host buffer of a declared range if there is one. */
+static int libxstream_mem_h2d_buffer(
+  const void* host_mem, void* dev_mem, size_t nbytes, cl_command_queue queue, cl_bool finish, cl_event* event)
+{
+  size_t offset = 0, host_offset = 0;
+  const cl_mem memory = libxstream_mem_devbuf(dev_mem, &nbytes, &offset, NULL);
+  const cl_mem pinned = (NULL != memory ? libxstream_mem_pinbuf(host_mem, nbytes, &host_offset) : NULL);
+  int result = EXIT_FAILURE;
+  if (NULL != pinned) {
+    result = libxstream_mem_copy_buffers(queue, pinned, host_offset, memory, offset, nbytes, finish, event);
+    LIBXS_EXPECT_DEBUG(EXIT_SUCCESS == clReleaseMemObject(pinned));
+  }
+  else if (NULL != memory) {
+    result = clEnqueueWriteBuffer(queue, memory, finish, offset, nbytes, host_mem, 0, NULL, event);
+  }
+  return result;
+}
+
+
+/** Download from a device buffer: into the host buffer of a declared range if there is one. */
+static int libxstream_mem_d2h_buffer(const void* dev_mem, void* host_mem, size_t offset, size_t nbytes,
+  cl_command_queue queue, cl_bool finish, cl_event* event)
+{
+  const cl_mem memory = (cl_mem)(uintptr_t)dev_mem;
+  size_t host_offset = 0;
+  const cl_mem pinned = libxstream_mem_pinbuf(host_mem, nbytes, &host_offset);
+  int result;
+  if (NULL != pinned) {
+    result = libxstream_mem_copy_buffers(queue, memory, offset, pinned, host_offset, nbytes, finish, event);
+    LIBXS_EXPECT_DEBUG(EXIT_SUCCESS == clReleaseMemObject(pinned));
+  }
+  else result = clEnqueueReadBuffer(queue, memory, finish, offset, nbytes, host_mem, 0, NULL, event);
+  return result;
+}
+
+
 /* like libxstream_mem_copy_h2d, but apply some async workaround. */
 LIBXSTREAM_API_INTERN int libxstream_opencl_mem_copy_h2d(const void* /*host_mem*/, void* /*dev_mem*/, size_t /*nbytes*/,
   cl_command_queue /*queue*/, int /*blocking*/, cl_event* /*event*/);
@@ -1505,12 +1643,7 @@ LIBXSTREAM_API_INTERN int libxstream_opencl_mem_copy_h2d(
   else
 #endif
   {
-    size_t offset = 0;
-    const cl_mem memory = libxstream_mem_devbuf(dev_mem, &nbytes, &offset, NULL);
-    if (NULL != memory) {
-      result = clEnqueueWriteBuffer(queue, memory, finish, offset, nbytes, host_mem, 0, NULL, event);
-    }
-    else result = EXIT_FAILURE;
+    result = libxstream_mem_h2d_buffer(host_mem, dev_mem, nbytes, queue, finish, event);
   }
   if (EXIT_SUCCESS != result && !finish) { /* retry synchronously */
     int result_sync = EXIT_FAILURE;
@@ -1533,11 +1666,7 @@ LIBXSTREAM_API_INTERN int libxstream_opencl_mem_copy_h2d(
     else
 #endif
     {
-      size_t offset = 0;
-      const cl_mem memory = libxstream_mem_devbuf(dev_mem, &nbytes, &offset, NULL);
-      if (NULL != memory) {
-        result_sync = clEnqueueWriteBuffer(queue, memory, CL_TRUE, offset, nbytes, host_mem, 0, NULL, event);
-      }
+      result_sync = libxstream_mem_h2d_buffer(host_mem, dev_mem, nbytes, queue, CL_TRUE, event);
     }
     if (EXIT_SUCCESS == result_sync) {
       libxstream_opencl_config.async &= ~1; /* retract async feature */
@@ -1692,7 +1821,7 @@ LIBXSTREAM_API_INTERN int libxstream_opencl_mem_copy_d2h(
   else
 #endif
   {
-    result = clEnqueueReadBuffer(queue, (cl_mem)(uintptr_t)dev_mem, finish, offset, nbytes, host_mem, 0, NULL, event);
+    result = libxstream_mem_d2h_buffer(dev_mem, host_mem, offset, nbytes, queue, finish, event);
   }
   if (EXIT_SUCCESS != result && !finish) { /* retry synchronously */
     int result_sync = EXIT_FAILURE;
@@ -1714,7 +1843,7 @@ LIBXSTREAM_API_INTERN int libxstream_opencl_mem_copy_d2h(
     else
 #endif
     {
-      result_sync = clEnqueueReadBuffer(queue, (cl_mem)(uintptr_t)dev_mem, CL_TRUE, offset, nbytes, host_mem, 0, NULL, event);
+      result_sync = libxstream_mem_d2h_buffer(dev_mem, host_mem, offset, nbytes, queue, CL_TRUE, event);
     }
     if (EXIT_SUCCESS == result_sync) {
       libxstream_opencl_config.async &= ~2; /* retract async feature */

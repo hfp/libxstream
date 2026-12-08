@@ -1357,6 +1357,7 @@ LIBXSTREAM_API_INTERN LIBXS_ATTRIBUTE_DTOR void libxstream_opencl_finalize(void)
       libxstream_opencl_config.launch_infos = NULL;
       libxstream_opencl_config.nlaunch_infos = 0;
       libxstream_mem_release_poll(1 /*wait*/); /* deferred releases, before pools and context */
+      libxstream_mem_host_pin_release(); /* host buffers of declared ranges, before their context */
       libxs_free_pool(libxstream_opencl_config.pool_dev);
       libxs_free_pool(libxstream_opencl_config.pool_hst);
       if (NULL != libxstream_opencl_config.pool_hst_queue) {
@@ -2027,6 +2028,7 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
             devinfo->memptr_kernel = NULL;
             devinfo->memptr_context = NULL;
           }
+          libxstream_mem_host_pin_release(); /* registered again for the next device */
           result = clReleaseContext(context);
           if (EXIT_SUCCESS == result) devinfo->context = NULL;
           context = NULL;
@@ -2250,9 +2252,10 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
               /**
                * Not queried on NVIDIA by default (vendor workaround), but an explicit
                * level is honoured. The capability is real and correct, merely slower
-               * than the default.
+               * than the default. Nor on AMD: a declared host range transfers without
+               * locking per copy only between buffers (libxstream_mem_host_pin).
                */
-              if (0 == devinfo->nv || 0 < usm_level) {
+              if ((0 == devinfo->nv && 0 == devinfo->amd) || 0 < usm_level) {
                 query_result = clGetDeviceInfo(active_id, CL_DEVICE_SVM_CAPABILITIES, sizeof(cl_device_svm_capabilities), &svmcaps, NULL);
                 assert(EXIT_SUCCESS == query_result || 0 == svmcaps);
                 if (EXIT_SUCCESS != query_result && 0 <= usm_level) result = query_result;
