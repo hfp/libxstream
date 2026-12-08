@@ -22,7 +22,7 @@ int libxstream_ozaki_sync(libxstream_ozaki_t* ozaki, libxstream_stream_t* stream
 void libxstream_ozaki_invalidate(libxstream_ozaki_t* ozaki, const void* a, const void* b);
 ```
 
-C := alpha\*op(A)\*op(B) + beta\*C (column-major) is enqueued on the stream, or on the context's own stream if NULL. Operands are host memory, or device memory (`libxstream_mem_allocate`) if `device` is nonzero (real datatypes only); C is valid after `libxstream_ozaki_sync`. Preprocessed host operands are kept across calls (`LIBXSTREAM_OZAKI_CACHE`), hence `libxstream_ozaki_invalidate` after a matrix changed in place.
+C := alpha\*op(A)\*op(B) + beta\*C (column-major) is enqueued on the stream, or on LIBXSTREAM's own stream if NULL. Operands are host memory, or device memory (`libxstream_mem_allocate`) if `device` is nonzero (real datatypes only); C is valid after `libxstream_ozaki_sync`. Preprocessed host operands are kept across calls (`LIBXSTREAM_OZAKI_CACHE`), hence `libxstream_ozaki_invalidate` after a matrix changed in place.
 
 ## Scratch
 

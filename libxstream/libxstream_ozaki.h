@@ -32,7 +32,7 @@ LIBXSTREAM_API libxstream_ozaki_t* libxstream_ozaki_create(const libxs_ozaki_con
 LIBXSTREAM_API void libxstream_ozaki_release(libxstream_ozaki_t* ozaki);
 
 /**
- * Enqueue C := alpha*op(A)*op(B) + beta*C on stream (NULL: the context's own), datatype of the
+ * Enqueue C := alpha*op(A)*op(B) + beta*C on stream (NULL: LIBXSTREAM's own), datatype of the
  * context, op given by transa and transb ('N', 'T', or 'C' if complex); alpha and beta point to
  * a value of that type. Operands are host memory, or device memory (libxstream_mem_allocate) if
  * device is nonzero (real datatypes only). C is valid after libxstream_ozaki_sync, and host
@@ -43,7 +43,7 @@ LIBXSTREAM_API int libxstream_ozaki_gemm(libxstream_ozaki_t* ozaki, libxstream_s
   char transa, char transb, int m, int n, int k, const void* alpha, const void* a, int lda, const void* b, int ldb,
   const void* beta, void* c, int ldc, int device);
 
-/** Complete what was enqueued on stream (NULL: the context's own), including the context's helper streams. */
+/** Complete what was enqueued on stream (NULL: LIBXSTREAM's own), including the context's helper streams. */
 LIBXSTREAM_API int libxstream_ozaki_sync(libxstream_ozaki_t* ozaki, libxstream_stream_t* stream);
 
 /** Host matrices a and b (either may be NULL) changed since a previous call: drop their preprocessed copies. */

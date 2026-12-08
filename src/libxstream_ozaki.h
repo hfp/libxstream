@@ -74,6 +74,14 @@
       } \
     } while (0)
 
+/**
+ * Stream of a call that passes none (libxstream_ozaki_gemm, libxstream_ozaki_sync): LIBXSTREAM's
+ * own stream of the active device, which exists anyway. A stream of the context's own would be
+ * one more queue, and a runtime with few hardware queues maps a further queue onto one that
+ * another stream already uses, where the two can wait on each other's work.
+ */
+#define LIBXSTREAM_OZAKI_STREAM (&libxstream_opencl_config.device.stream)
+
 
 /**
  * Hardware sub-tile dimensions, mirroring XMX_M/XMX_N in libxstream_ozaki_common.cl.
@@ -412,8 +420,7 @@ struct libxstream_ozaki_t {
   cl_kernel kern_zgemm_block_construct_b_t;
   cl_kernel kern_zgemm_block_finalize;
   int zblock; /* the kernels above: 0 not built yet, 1 built, -1 failed */
-  /* own stream (libxstream_ozaki_gemm with NULL), serialization of the device hook, last decline */
-  libxstream_stream_t* own_stream;
+  /* serialization of the device hook, last decline */
   libxs_lock_t lock;
   const char* declined;
 };

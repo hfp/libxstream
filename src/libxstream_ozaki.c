@@ -2521,12 +2521,6 @@ LIBXSTREAM_API libxstream_ozaki_t* libxstream_ozaki_create(const libxs_ozaki_con
       result = NULL;
       reason = "the device supports FP32 only";
     }
-    else if (EXIT_SUCCESS != libxstream_stream_create(&result->own_stream, "ozaki", LIBXSTREAM_STREAM_DEFAULT)) {
-      libxstream_ozaki_destroy(result);
-      free(result);
-      result = NULL;
-      reason = "the stream creation failed";
-    }
   }
   if (NULL != result) {
     if (0 > verbosity || 2 < verbosity) fprintf(stderr, "INFO OZAKI: device context created\n");
@@ -2542,7 +2536,6 @@ LIBXSTREAM_API void libxstream_ozaki_release(libxstream_ozaki_t* ozaki)
 {
   if (NULL != ozaki) {
     libxstream_ozaki_destroy(ozaki);
-    if (NULL != ozaki->own_stream) libxstream_stream_destroy(ozaki->own_stream);
     free(ozaki);
   }
 }
@@ -2554,7 +2547,7 @@ LIBXSTREAM_API int libxstream_ozaki_gemm(libxstream_ozaki_t* ozaki, libxstream_s
 {
   int result = EXIT_FAILURE;
   if (NULL != ozaki && 0 < m && 0 < n && 0 < k && NULL != alpha && NULL != beta && NULL != a && NULL != b && NULL != c) {
-    libxstream_stream_t *const s = (NULL != stream ? stream : ozaki->own_stream);
+    libxstream_stream_t *const s = (NULL != stream ? stream : LIBXSTREAM_OZAKI_STREAM);
     const int isdouble = ozaki->use_double;
     if ((LIBXS_DATATYPE_F64 == datatype && 0 != isdouble) || (LIBXS_DATATYPE_F32 == datatype && 0 == isdouble)) {
       const double alpha_d = (0 != isdouble ? *(const double*)alpha : (double)*(const float*)alpha);
@@ -2590,7 +2583,7 @@ LIBXSTREAM_API int libxstream_ozaki_sync(libxstream_ozaki_t* ozaki, libxstream_s
   int result = EXIT_FAILURE;
   if (NULL != ozaki) {
     /* the helper streams preprocess A and B, nothing else orders them before a next call */
-    result = libxstream_stream_sync(NULL != stream ? stream : ozaki->own_stream);
+    result = libxstream_stream_sync(NULL != stream ? stream : LIBXSTREAM_OZAKI_STREAM);
     if (EXIT_SUCCESS == result && NULL != ozaki->stream_a) result = libxstream_stream_sync(ozaki->stream_a);
     if (EXIT_SUCCESS == result && NULL != ozaki->stream_b) result = libxstream_stream_sync(ozaki->stream_b);
   }
