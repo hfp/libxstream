@@ -32,6 +32,14 @@
 #if !defined(OZAKI_3M_KERNELS)
 # define OZAKI_3M_KERNELS 1
 #endif
+/**
+ * The per-element accuracy certificate (Scheme 2 with OZAKI_GRADE) is the exception: no program
+ * the host builds otherwise carries it, so it is compiled only where asked for, into a program
+ * of its own built on first use.
+ */
+#if !defined(OZAKI_GRADE_KERNELS)
+# define OZAKI_GRADE_KERNELS 0
+#endif
 
 
 /**

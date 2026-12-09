@@ -90,6 +90,17 @@
 #define KERNELS_OZAKI_PREP " -DOZAKI_GEMM_KERNELS=0 -DOZAKI_3M_KERNELS=0"
 /* The chunked residue layout (LIBXSTREAM_OZAKI_KCHUNK), which only the preparation varies. */
 #define KERNELS_OZAKI_KCHUNK KERNELS_OZAKI_FP64 KERNELS_OZAKI_PREP " -DOZAKI_KCHUNKED=1"
+/**
+ * The statistics of the accuracy certificate (LIBXSTREAM_OZAKI_GRADE), which only the
+ * preparation emits: once per element run of one, and once with four elements in a run,
+ * where B reduces each run position over a plane of its own.
+ */
+#define KERNELS_OZAKI_GRADE KERNELS_OZAKI_FP64 KERNELS_OZAKI_PREP " -DOZAKI_GRADE=8"
+#define KERNELS_OZAKI_GRADE4 KERNELS_OZAKI_GRADE " -DOZAKI_CRT_RUN=4"
+/* The per-element certificate, a program of its own as the host builds it. */
+#define KERNELS_OZAKI_GRADE_ELEM \
+  KERNELS_OZAKI_FP64 " -DOZAKI_GRADE=8 -DOZAKI_PREP_KERNELS=0 -DOZAKI_GEMM_KERNELS=0" \
+  " -DOZAKI_3M_KERNELS=0 -DOZAKI_GRADE_KERNELS=1"
 #define KERNELS_OZAKI_GEMM " -DOZAKI_PREP_KERNELS=0 -DOZAKI_3M_KERNELS=0"
 #define KERNELS_OZAKI_3M " -DOZAKI_PREP_KERNELS=0 -DOZAKI_GEMM_KERNELS=0"
 /**
@@ -273,6 +284,9 @@ static const kernels_file_t kernel_files[] = {
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "kgroups", KERNELS_OZAKI_KGROUPS, 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "prep", KERNELS_OZAKI_FP64 KERNELS_OZAKI_PREP, 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "kchunk", KERNELS_OZAKI_KCHUNK, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "grade", KERNELS_OZAKI_GRADE, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "grade4", KERNELS_OZAKI_GRADE4, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "gradeelem", KERNELS_OZAKI_GRADE_ELEM, 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "gemm", KERNELS_OZAKI_FP64 KERNELS_OZAKI_GEMM, 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "3m", KERNELS_OZAKI_FP64 KERNELS_OZAKI_3M, 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmma", KERNELS_OZAKI_WGMMA, 1, 0, 0 },

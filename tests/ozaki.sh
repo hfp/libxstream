@@ -31,7 +31,12 @@
 # under MFMA, on the persistent shared-load GEMM; the sample's data certifies
 # fewer moduli than configured, and a run that does not, or not by the norms of
 # both operands, is a failure rather than a pass that never left the configured
-# count.
+# count. The accuracy certificate (LIBXSTREAM_OZAKI_GRADE) runs there as well, on
+# exponents spread per element (EVIL=-16): the statistics of rows and columns
+# certify no window count, the per-element certificate does (on the vector units,
+# and as one more GEMM under LIBXSTREAM_OZAKI_GRADE_ELEM=2, with the same result),
+# and a run that it does not, or whose componentwise grade is not below K, is a
+# failure.
 #
 # What ran is asserted rather than assumed, since a kernel that fails to build
 # downgrades to another path whose result is still right. A run passes if it
@@ -117,6 +122,9 @@ cases() {
     if [ -n "${VAR}" ]; then CERT="${VAR}=${LEVEL}"; fi
     if [ "LIBXSTREAM_NV" = "${VAR}" ] && [ 4 = "${LEVEL}" ]; then CERT="${CERT} LIBXSTREAM_OZAKI_WGMMA=0"; fi
     echo "oz2cert_${TAG}${LEVEL}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_CERTIFY=2 ${CERT}|${N}"
+    # the accuracy certificate on exponents spread per element: per element, two windows
+    echo "oz2grade_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 ${CERT}|${N}"
+    echo "oz2grade_gemm_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=2 ${CERT}|${N}"
     # without a level the sample test-compiles the builtins; unsigned residues leave MFMA, not WMMA
     if [ "LIBXSTREAM_AMD" = "${VAR}" ]; then
       echo "oz2_amdprobe_n${N}_double|OZAKI=2|${N}"
@@ -381,7 +389,16 @@ for SPEC in ${GPUS}; do
       if [[ "${NAME}" == oz2cert_* ]]; then
         CERTIFIED=$(sed -n 's/^INFO OZAKI: certified \([0-9]*\) of \([0-9]*\) moduli.*A norms, B norms.*/\1 \2/p' "${LOG}" 2> /dev/null | head -n1)
       fi
-      KEY=$(value OZAKI "${SETENV}")_${N}
+      # the windows the per-element certificate chose (none: it did not decide), and the grade
+      ELEMWIN="" GRADED=""
+      if [[ "${NAME}" == oz2grade_* ]]; then
+        # the variant the case names: one more GEMM must not have fallen back to the vector units
+        BY='\( by GEMM\)\{0,1\}'
+        if [[ "${NAME}" == oz2grade_gemm_* ]]; then BY='\( by GEMM\)'; fi
+        ELEMWIN=$(sed -n "s/^INFO OZAKI: per-element certificate${BY} (K=[0-9]*) -> \([0-9]*\) windows*$/\2/p" "${LOG}" 2> /dev/null | sort -u | paste -sd' ' -)
+        GRADED=$(sed -n 's/^GRADE: //p' "${LOG}" 2> /dev/null | head -n1)
+      fi
+      KEY=$(value OZAKI "${SETENV}")_$(value EVIL "${SETENV}")_${N}
       if [ "0" != "${CODE}" ]; then
         RESULT="FAIL: exit status ${CODE:-unknown}"
       elif grep -q "ERROR" "${LOG}"; then
@@ -413,6 +430,11 @@ for SPEC in ${GPUS}; do
         RESULT="FAIL: local memory lds=${LDSGOT:-none}, expected ${LDSEXP}"
       elif [[ "${NAME}" == oz2cert_* ]] && { [ -z "${CERTIFIED}" ] || [ "${CERTIFIED% *}" -ge "${CERTIFIED#* }" ]; }; then
         RESULT="FAIL: no modulus certified away (${CERTIFIED:-no certificate})"
+      elif [[ "${NAME}" == oz2grade_* ]] && { [ -z "${ELEMWIN}" ] || [ 1 -ge "${ELEMWIN%% *}" ]; }; then
+        RESULT="FAIL: no windows certified per element (${ELEMWIN:-none})"
+      elif [[ "${NAME}" == oz2grade_* ]] \
+        && { [ -z "${GRADED}" ] || ! awk -v g="${GRADED}" -v k="${N}" 'BEGIN { exit !(g + 0 < k + 0) }'; }; then
+        RESULT="FAIL: grade ${GRADED:-none} is not below K=${N}"
       elif [ -z "${DIFF}" ] || grep -q " -> " <<< "${DIFF}"; then
         RESULT="FAIL: wrong result (${DIFF:-none})"
       elif [ -z "${REFERENCE[${KEY}]}" ]; then

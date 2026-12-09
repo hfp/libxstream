@@ -378,6 +378,71 @@
 #endif
 
 /**
+ * Exponent windows (LIBXSTREAM_OZAKI_WINDOWS): window w of a row of A, or of a column of B,
+ * holds the bits that lie w * OZAKI_WIN_BITS to (w + 1) * OZAKI_WIN_BITS below its alignment,
+ * as an integer of the width one aligned value carries. Window 0 is the aligned value itself,
+ * and enough windows sum to the element exactly. A significand of a shift r below window w is
+ * the bits that remain of it once shifted right by r (r >= 0), or the low bits a window above
+ * could not take (r < 0).
+ */
+#define OZAKI_WIN_BITS (MANT_BITS + 1 - MANT_TRUNC)
+#define OZAKI_WIN_MASK ((((uint_repr_t)1) << OZAKI_WIN_BITS) - 1)
+#define OZAKI_WIN(M, R) \
+  ((0 <= (R)) ? ((MANT_BITS >= (R)) ? (((M) >> (R)) & OZAKI_WIN_MASK) : 0) \
+              : ((OZAKI_WIN_BITS > -(R)) ? (((M) << -(R)) & OZAKI_WIN_MASK) : 0))
+
+/**
+ * Accuracy certificate (LIBXSTREAM_OZAKI_GRADE, built with the count of thresholds): per row of
+ * A, or column of B, the sum of its aligned magnitudes and how many of its K elements lie below
+ * 2^-t of its alignment (zeros included), t = 1 to OZAKI_GRADE_NT. A sum rounds every element
+ * down to OZAKI_GRADE_SHIFT bits fewer; nz counts the nonzero elements, which bounds the sum
+ * from above (one unit each). The host bounds the truncation error against |A||B| by these,
+ * see libxstream_ozaki_grade.
+ */
+#if defined(OZAKI_GRADE) && (0 < OZAKI_GRADE)
+# define OZAKI_GRADE_NT OZAKI_GRADE /* the host's LIBXSTREAM_OZAKI_GRADE_NT */
+#else
+# define OZAKI_GRADE_NT 1
+#endif
+#define OZAKI_GRADE_SHIFT (OZAKI_WIN_BITS > 24 ? (OZAKI_WIN_BITS - 24) : 0)
+#define OZAKI_GRADE_THR(T) \
+  ((OZAKI_WIN_BITS > (T)) ? (((uint_repr_t)1) << (OZAKI_WIN_BITS - (T))) : (uint_repr_t)1)
+/* Packed words of a reduction: the sum, then the counters two by two (nz first). */
+#define OZAKI_GRADE_NWORDS (1 + (OZAKI_GRADE_NT + 2) / 2)
+/* Bits of positive infinity (float): the complement of a minimum is raised like a maximum. */
+#define OZAKI_GRADE_INF 0x7F800000
+/* Outputs per side of a work-group of grade_elem: the host's LIBXSTREAM_OZAKI_GRADE_TB. */
+#if !defined(OZAKI_GRADE_TB)
+# define OZAKI_GRADE_TB 16
+#endif
+/**
+ * Below OZAKI_GRADE_PMIN (2^-80), grade_elem certifies nothing, so that what float rounds in
+ * absolute terms past the normal range stays far below its relative margins; S takes
+ * OZAKI_GRADE_SMIN (2^-100) in addition for what flushes to zero. The exponent of the
+ * comparison is capped at OZAKI_GRADE_EMAX, which keeps it finite, and P or S past
+ * OZAKI_GRADE_XMAX (2^64) certify nothing either.
+ */
+#define OZAKI_GRADE_PMIN 8.2718061255302767487140869206996e-25f
+#define OZAKI_GRADE_SMIN 7.8886090522101180541172856528279e-31f
+#define OZAKI_GRADE_EMAX 80
+#define OZAKI_GRADE_XMAX 1.8446744073709551616e19f
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+# define OZAKI_GRADE_ARG , global int* restrict grade_base, int grade_index
+# define OZAKI_GRADE_TRACK(G, Q, NONZERO) \
+    do { \
+      SINT g_; \
+      (G).s += (ulong)((Q) >> OZAKI_GRADE_SHIFT); \
+      (G).nz += (NONZERO); \
+      UNROLL_FORCE(OZAKI_GRADE_NT) for (g_ = 0; g_ < OZAKI_GRADE_NT; ++g_) { \
+        (G).c[g_] += ((Q) < OZAKI_GRADE_THR(g_ + 1)) ? 1u : 0u; \
+      } \
+    } while (0)
+#else
+# define OZAKI_GRADE_ARG
+# define OZAKI_GRADE_TRACK(G, Q, NONZERO) ((void)(G))
+#endif
+
+/**
  * Mod-reduce one accumulator fragment into the uint residues of modulus PIDX,
  * stored at slot LIDX (the modulus's index within the array, which is the global
  * index for the flat path and the index within the group for the hierarchical
@@ -2348,6 +2413,13 @@
 #define OZ2G_POW2_MASK64 0xFFul
 
 
+/* Statistics of one vector for the accuracy certificate (see OZAKI_GRADE_NT). */
+typedef struct oz2g_grade_t {
+  ulong s;
+  uint nz, c[OZAKI_GRADE_NT];
+} oz2g_grade_t;
+
+
 /**
  * CRT moduli, Barrett constants, pow32_mod, and Garner inverse table. Snake-draft interleaving
  * balances the HIER group products; the power-of-two modulus sits at POW2_PIDX (last in group
@@ -2742,8 +2814,140 @@ inline void oz2g_hier_tree_accumulate(const uint* restrict gval, real_t alpha, i
 #endif /* OZAKI_HIER */
 
 
+/* An empty certificate share. */
+INLINE_FORCE void oz2g_grade_zero(oz2g_grade_t* restrict g)
+{
+  SINT t;
+  g->s = 0;
+  g->nz = 0;
+  UNROLL_FORCE(OZAKI_GRADE_NT) for (t = 0; t < OZAKI_GRADE_NT; ++t) g->c[t] = 0;
+}
+
+
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+/* Word w of a share: the sum, then the counters two by two (nz first), each total below 2^32. */
+INLINE_FORCE ulong oz2g_grade_word(const oz2g_grade_t* restrict g, int w)
+{
+  const int lo = 2 * w - 3, hi = lo + 1; /* counter indexes, -1 being nz */
+  ulong word;
+  if (0 == w) word = g->s;
+  else {
+    const uint l = (0 > lo) ? g->nz : g->c[lo];
+    const uint h = (OZAKI_GRADE_NT > hi) ? g->c[hi] : 0u;
+    word = (ulong)l | ((ulong)h << 32);
+  }
+  return word;
+}
+
+
+/* Inverse of oz2g_grade_word into total. */
+INLINE_FORCE void oz2g_grade_unword(oz2g_grade_t* restrict total, int w, ulong word)
+{
+  const int lo = 2 * w - 3, hi = lo + 1;
+  if (0 == w) total->s = word;
+  else {
+    if (0 > lo) total->nz = (uint)word;
+    else total->c[lo] = (uint)word;
+    if (OZAKI_GRADE_NT > hi) total->c[hi] = (uint)(word >> 32);
+  }
+}
+
+
 /**
- * preprocess_a_crt_dense: A into dense per-modulus residue planes As[p][M_pad][K_pad], sign
+ * Sums the shares of every vector (row of A, column of B) in local memory: ng shares per
+ * work-item, share t in plane t of red (plane entries apart), the work-item's entry e being
+ * number i of the count entries, istride apart, that one vector has. Halving trees leave a
+ * vector's total in its first entry, which the work-item with i == 0 takes (total[t]). red is
+ * not restrict: the other work-items write it between the barriers, which a compiler holding
+ * it to that promise may read past.
+ */
+INLINE_FORCE void oz2g_grade_reduce(const oz2g_grade_t* restrict g, int ng, OZAKI_LOCAL_PARAM ulong* red,
+  int plane, int e, int i, int istride, int count, oz2g_grade_t* restrict total)
+{
+  SINT w;
+  UNROLL_FORCE(OZAKI_GRADE_NWORDS) for (w = 0; w < OZAKI_GRADE_NWORDS; ++w) {
+    int t, n, h;
+    for (t = 0; t < ng; ++t) red[t * plane + e] = oz2g_grade_word(g + t, w);
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (n = count; 1 < n; n = h) {
+      h = (n + 1) >> 1;
+      if (i < n - h) {
+        for (t = 0; t < ng; ++t) red[t * plane + e] += red[t * plane + e + h * istride];
+      }
+      barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if (0 == i) {
+      for (t = 0; t < ng; ++t) oz2g_grade_unword(total + t, w, red[t * plane + e]);
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+}
+
+
+/**
+ * Raises the certificate by one vector's totals: the largest sum rounded up (with one unit per
+ * nonzero element), the smallest sum rounded down (as its complement), and the largest counts.
+ * Non-negative floats order as their bits do. A vector of zeros has no product to certify.
+ */
+INLINE_FORCE void oz2g_grade_store(const oz2g_grade_t* restrict total, global int* restrict out)
+{
+  if (0 != total->nz) {
+    int t;
+    atomic_max(out, as_int(convert_float_rtp(total->s + total->nz)));
+    atomic_max(out + 1, OZAKI_GRADE_INF - as_int(convert_float_rtn(total->s)));
+    for (t = 0; t < OZAKI_GRADE_NT; ++t) atomic_max(out + 2 + t, (int)total->c[t]);
+  }
+}
+
+
+/**
+ * An element's magnitude in units of its vector's alignment emax at window 0, as the
+ * preprocessing aligns it (below one, a subnormal being zero there too), and whether it is
+ * nonzero.
+ */
+INLINE_FORCE float oz2g_grade_mag(real_t x, int emax, float* restrict nonzero)
+{
+  float result = 0;
+  int sign;
+  short e;
+  uint_repr_t m;
+  ieee_decompose(x, &sign, &e, &m);
+  *nonzero = 0;
+  if (0 != m) {
+    result = (float)ldexp((float)m, (int)e - emax - (MANT_BITS + 1));
+    *nonzero = 1;
+  }
+  return result;
+}
+
+
+/**
+ * The fewest windows, at most nmax, that meet the target for one output with a product of two
+ * nonzero factors, else nmax + 1: P from below, S and N from above, in units of the alignments
+ * of its row and column (see grade_elem). shrink and grow bound what rounded P and S, which
+ * are at most 2K unless something was not finite.
+ */
+INLINE_FORCE int oz2g_grade_need(float p, float s, float n, int wbits, int nmax, float target,
+  float rstep, float grow, float shrink)
+{
+  int result = nmax + 1;
+  if (OZAKI_GRADE_PMIN <= p && p <= OZAKI_GRADE_XMAX && s <= OZAKI_GRADE_XMAX) {
+    const float plo = p * shrink;
+    int w;
+    for (w = 1; w <= nmax && nmax < result; ++w) {
+      const float t = target - rstep * (float)(w * (w + 1) / 2);
+      const int e = min(w * wbits - (MANT_BITS + 1), OZAKI_GRADE_EMAX);
+      const float loss = (s + (float)(2 * (w - 1)) * n) * grow + OZAKI_GRADE_SMIN;
+      if (0 < t && loss <= ldexp(plo * t, e)) result = w;
+    }
+  }
+  return result;
+}
+#endif
+
+
+/**
+ * preprocess_a_crt_dense:A into dense per-modulus residue planes As[p][M_pad][K_pad], sign
  * folded in. Work-group (BK_PRE, BM_PRE, 1), one per row block, looping over K.
  *
  * Lanes walk columns in the store pass, which is the axis the NMODULI stores are contiguous
@@ -2768,7 +2972,8 @@ inline void oz2g_hier_tree_accumulate(const uint* restrict gval, real_t alpha, i
  */
 INLINE_FORCE int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int conj,
   int M, int K, int lda, int transa, global char* restrict as, long set_stride, global int* restrict expa,
-  int K_pad, int M_pad, int K_chunk, OZAKI_LOCAL_PARAM int* restrict row_max_exp, ulong* restrict sq)
+  int K_pad, int M_pad, int K_chunk, int window, OZAKI_LOCAL_PARAM int* restrict row_max_exp, ulong* restrict sq,
+  oz2g_grade_t* restrict grade)
 {
   const int kk = (int)get_local_id(0);
   const int mi = (int)get_local_id(1);
@@ -2780,6 +2985,7 @@ INLINE_FORCE int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int c
   const int rrow_ok = (row_base + rrow < M);
   int col, part, emax = 0, lmin = OZAKI_TZ_NONE;
   ulong sqsum = 0;
+  oz2g_grade_zero(grade);
 
 #if defined(OZAKI_APROBE) && (0 != ((OZAKI_APROBE) & 1))
   if (0 == kk) row_max_exp[mi] = MANT_BITS;
@@ -2810,7 +3016,8 @@ INLINE_FORCE int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int c
 #endif
   barrier(CLK_LOCAL_MEM_FENCE);
 
-  if (0 == kk && row < M) expa[row] = row_max_exp[mi];
+  /* A window's values are an alignment of the row lower, which its exponent states. */
+  if (0 == kk && row < M) expa[row] = row_max_exp[mi] - window * OZAKI_WIN_BITS;
 
   /* K_pad is a multiple of BK, so a run never straddles the end of a row. */
   if (row < M) {
@@ -2838,12 +3045,13 @@ INLINE_FORCE int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int c
             uint_repr_t m1;
             ieee_decompose(OZAKI_CRT_ELEM(t_, x[npart * (long)OZAKI_IDX_A(row, col + t_, lda) + part]), &s1[t_], &e1, &m1);
             if (m1 != 0) {
-              const int shift = (int)(max_exp - e1);
-              aligned[t_] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
+              const int shift = (int)(max_exp - e1) + MANT_TRUNC - window * OZAKI_WIN_BITS;
+              aligned[t_] = OZAKI_WIN(m1, shift);
               OZAKI_TZ_TRACK(lmin, aligned[t_]);
               OZAKI_CERT_TRACK(sqsum, aligned[t_]);
               s1[t_] ^= (part & conj);
             }
+            OZAKI_GRADE_TRACK(*grade, aligned[t_], (0 != m1) ? 1u : 0u);
           }
 #endif
         }
@@ -2895,20 +3103,35 @@ REQD_WG(BK_PRE, BM_PRE, 1) REQD_SG
 kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a_index, int M, int K, int lda,
   int transa, global char* restrict as_base, /* [NMODULI * M_pad * K_pad] by K_chunk */ long as_index,
   global int* restrict expa_base, /* [M] per-row max exponent (int for atomic_max) */ int expa_index,
-  int K_pad, int M_pad, int K_chunk OZAKI_TZ_ARG OZAKI_CERT_ARG)
+  int K_pad, int M_pad, int K_chunk, int window OZAKI_TZ_ARG OZAKI_CERT_ARG OZAKI_GRADE_ARG)
 {
   local int row_max_exp[BM_PRE];
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
   local ulong row_sq[BM_PRE * BK_PRE];
 #endif
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+  local ulong row_red[BM_PRE * BK_PRE];
+#endif
+  oz2g_grade_t grade;
   ulong sq = 0;
   const int lmin = oz2g_prep_a(a_base + a_index, 1, 0, M, K, lda, transa, as_base + as_index, 0,
-    expa_base + expa_index, K_pad, M_pad, K_chunk, row_max_exp, &sq);
+    expa_base + expa_index, K_pad, M_pad, K_chunk, window, row_max_exp, &sq, &grade);
   OZAKI_TZ_EMIT(lmin);
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
   oz2g_cert_emit(sq, row_sq, cert_base + cert_index);
 #else
   (void)sq;
+#endif
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+  /* Window 0 is the aligned operand the certificate speaks of (uniform per launch). */
+  if (0 == window) {
+    const int kk = (int)get_local_id(0), mi = (int)get_local_id(1);
+    oz2g_grade_t total;
+    oz2g_grade_reduce(&grade, 1, row_red, 0, BK_PRE * mi + kk, kk, 1, BK_PRE, &total);
+    if (0 == kk && (int)get_group_id(1) * BM_PRE + mi < M) oz2g_grade_store(&total, grade_base + grade_index);
+  }
+#else
+  (void)grade;
 #endif
 }
 #endif /* OZAKI_PREP_KERNELS */
@@ -2921,14 +3144,18 @@ kernel void preprocess_a_crt_dense(CONSTANT const real_t* restrict a_base, int a
  */
 INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int conj,
   int N, int K, int ldb, int transb, global char* restrict bs, long set_stride, global int* restrict expb,
-  int K_pad, int N_pad, int K_chunk, OZAKI_LOCAL_PARAM int* restrict col_max_exp, ulong sq[OZAKI_CRT_RUN])
+  int K_pad, int N_pad, int K_chunk, int window, OZAKI_LOCAL_PARAM int* restrict col_max_exp, ulong sq[OZAKI_CRT_RUN],
+  oz2g_grade_t grade[OZAKI_CRT_RUN])
 {
   const int nj = OZAKI_BLANE_N((int)get_local_id(0), (int)get_local_id(1));
   const int kk = OZAKI_BLANE_K((int)get_local_id(0), (int)get_local_id(1));
   const int col = (int)get_group_id(0) * BN_PRE + nj;
   int row, part, emax = 0, lmin = OZAKI_TZ_NONE;
   { SINT t;
-    UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) sq[t] = 0;
+    UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) {
+      sq[t] = 0;
+      oz2g_grade_zero(grade + t);
+    }
   }
 
 #if defined(OZAKI_BPROBE) && (0 != ((OZAKI_BPROBE) & 1))
@@ -2965,7 +3192,7 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
 #endif
   barrier(CLK_LOCAL_MEM_FENCE);
 
-  if (0 == kk && col < N) expb[col] = col_max_exp[nj];
+  if (0 == kk && col < N) expb[col] = col_max_exp[nj] - window * OZAKI_WIN_BITS;
 
   /* Pass 2: compute and store CRT residues using the true max exponent */
 #if defined(OZAKI_BBLOCK) && (OZAKI_BBLOCK)
@@ -3004,12 +3231,13 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
             uint_repr_t m1;
             ieee_decompose(x[npart * (long)OZAKI_IDX_B(krow, col, ldb) + part], &s1, &e1, &m1);
             if (m1 != 0) {
-              const int shift = (int)(max_exp - e1);
-              aligned[i] = (shift + MANT_TRUNC <= MANT_BITS) ? (ulong)(m1 >> (shift + MANT_TRUNC)) : 0;
+              const int shift = (int)(max_exp - e1) + MANT_TRUNC - window * OZAKI_WIN_BITS;
+              aligned[i] = (ulong)OZAKI_WIN(m1, shift);
               OZAKI_TZ_TRACK(lmin, aligned[i]);
               OZAKI_CERT_TRACK(sq[0], aligned[i]);
               sign[i] = s1 ^ (part & conj);
             }
+            OZAKI_GRADE_TRACK(grade[0], aligned[i], (0 != m1) ? 1u : 0u);
           }
 #endif
         }
@@ -3083,12 +3311,13 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
             uint_repr_t m1;
             ieee_decompose(OZAKI_CRT_ELEM(t, x[npart * (long)OZAKI_IDX_B(row + t, col, ldb) + part]), &s1[t], &e1, &m1);
             if (m1 != 0) {
-              const int shift = (int)(max_exp - e1);
-              aligned[t] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
+              const int shift = (int)(max_exp - e1) + MANT_TRUNC - window * OZAKI_WIN_BITS;
+              aligned[t] = OZAKI_WIN(m1, shift);
               OZAKI_TZ_TRACK(lmin, aligned[t]);
               OZAKI_CERT_TRACK(sq[0], aligned[t]);
               s1[t] ^= (part & conj);
             }
+            OZAKI_GRADE_TRACK(grade[0], aligned[t], (0 != m1) ? 1u : 0u);
           }
 #endif
         }
@@ -3139,12 +3368,13 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
             uint_repr_t m1;
             ieee_decompose(OZAKI_CRT_ELEM(t, x[npart * (long)OZAKI_IDX_B(row, col0 + t, ldb) + part]), &s1[t], &e1, &m1);
             if (m1 != 0) {
-              const int shift = (int)(max_exp - e1);
-              aligned[t] = (shift + MANT_TRUNC <= MANT_BITS) ? (m1 >> (shift + MANT_TRUNC)) : 0;
+              const int shift = (int)(max_exp - e1) + MANT_TRUNC - window * OZAKI_WIN_BITS;
+              aligned[t] = OZAKI_WIN(m1, shift);
               OZAKI_TZ_TRACK(lmin, aligned[t]);
               OZAKI_CERT_TRACK(sq[t], aligned[t]);
               s1[t] ^= (part & conj);
             }
+            OZAKI_GRADE_TRACK(grade[t], aligned[t], (0 != m1) ? 1u : 0u);
           }
         }
         { int k0, kc;
@@ -3197,29 +3427,202 @@ INLINE_FORCE void oz2g_cert_emit_b(const ulong sq[OZAKI_CRT_RUN],
 #endif
 
 
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+/**
+ * The B side of the certificate: where a lane walks one column, its share is summed like a
+ * row's; where the rank is remapped, a lane holds shares of the RUN columns of its run, which
+ * are summed side by side, one plane per run position.
+ */
+INLINE_FORCE void oz2g_grade_emit_b(const oz2g_grade_t grade[OZAKI_CRT_RUN],
+  OZAKI_LOCAL_PARAM ulong* red, int N, global int* restrict out)
+{
+  const int nj = OZAKI_BLANE_N((int)get_local_id(0), (int)get_local_id(1));
+  const int kk = OZAKI_BLANE_K((int)get_local_id(0), (int)get_local_id(1));
+  const int col_base = (int)get_group_id(0) * BN_PRE;
+#if (defined(OZAKI_BBLOCK) && (OZAKI_BBLOCK)) || OZAKI_BS_KRUN
+  oz2g_grade_t total;
+  oz2g_grade_reduce(grade, 1, red, 0, BN_PRE * kk + nj, kk, BN_PRE, BK_PRE, &total);
+  if (0 == kk && col_base + nj < N) oz2g_grade_store(&total, out);
+#else
+  /* rank rt holds the run of columns (rt % nrun) * RUN, hence ranks nrun apart one column each */
+  const int nrun = BN_PRE / OZAKI_CRT_RUN, rt = nj + BN_PRE * kk;
+  oz2g_grade_t total[OZAKI_CRT_RUN];
+  oz2g_grade_reduce(grade, OZAKI_CRT_RUN, red, BN_PRE * BK_PRE, rt, rt / nrun, nrun, (BN_PRE * BK_PRE) / nrun, total);
+  if (rt < nrun) {
+    SINT t;
+    UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) {
+      if (col_base + rt * OZAKI_CRT_RUN + t < N) oz2g_grade_store(total + t, out);
+    }
+  }
+#endif
+}
+#endif
+
+
 #if (OZAKI_PREP_KERNELS)
 /* The real operand: one part, no conjugation, one set. */
 REQD_WG(BN_PRE, BK_PRE, 1) REQD_SG
 kernel void preprocess_b_crt_dense(CONSTANT const real_t* restrict b_base, int b_index, int N, int K, int ldb,
   int transb, global char* restrict bs_base, /* [NMODULI * K_pad * N_pad] by K_chunk */ long bs_index,
   global int* restrict expb_base, /* [N] per-column max exponent (int for atomic_max) */ int expb_index,
-  int K_pad, int N_pad, int K_chunk OZAKI_TZ_ARG OZAKI_CERT_ARG)
+  int K_pad, int N_pad, int K_chunk, int window OZAKI_TZ_ARG OZAKI_CERT_ARG OZAKI_GRADE_ARG)
 {
   local int col_max_exp[BN_PRE];
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
   local ulong col_sq[BN_PRE * BK_PRE];
 #endif
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+# if (defined(OZAKI_BBLOCK) && (OZAKI_BBLOCK)) || OZAKI_BS_KRUN
+  local ulong col_red[BN_PRE * BK_PRE];
+# else
+  local ulong col_red[OZAKI_CRT_RUN * BN_PRE * BK_PRE]; /* a plane per run position */
+# endif
+#endif
+  oz2g_grade_t grade[OZAKI_CRT_RUN];
   ulong sq[OZAKI_CRT_RUN];
   const int lmin = oz2g_prep_b(b_base + b_index, 1, 0, N, K, ldb, transb, bs_base + bs_index, 0,
-    expb_base + expb_index, K_pad, N_pad, K_chunk, col_max_exp, sq);
+    expb_base + expb_index, K_pad, N_pad, K_chunk, window, col_max_exp, sq, grade);
   OZAKI_TZ_EMIT(lmin);
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
   oz2g_cert_emit_b(sq, col_sq, cert_base + cert_index);
 #else
   (void)sq;
 #endif
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+  if (0 == window) oz2g_grade_emit_b(grade, col_red, N, grade_base + grade_index);
+#else
+  (void)grade;
+#endif
 }
 #endif /* OZAKI_PREP_KERNELS */
+
+
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE) && (OZAKI_GRADE_KERNELS)
+/**
+ * Per-element accuracy certificate of one K-group and panel, where the statistics of rows and
+ * columns do not suffice (libxstream_ozaki_grade_elem). Per output and in units of the
+ * alignments of its row and column (expa and expb at window 0): P = sum |a||b| from below, and
+ * over the products whose factors are both nonzero, S = sum |a| + |b| and their count N from
+ * above. n windows of wbits lose less than 2^-(n * wbits) * (S + 2 * (n - 1) * N), see
+ * libxstream_ozaki_grade, which meets the target where it is at most
+ * (target - rstep * n * (n + 1) / 2) * u * P. An output without such a product is exact.
+ * Raises out to the fewest windows any output needs, nmax + 1 for none. grow and shrink bound
+ * what float rounds over K terms. Work-group TB x TB outputs, K in steps of TB.
+ */
+REQD_WG(OZAKI_GRADE_TB, OZAKI_GRADE_TB, 1)
+kernel void grade_elem(CONSTANT const real_t* restrict a_base, int a_index, int M, int K, int lda,
+  int transa, CONSTANT const real_t* restrict b_base, int b_index, int N, int ldb, int transb,
+  global const int* restrict expa_base, int expa_index, global const int* restrict expb_base,
+  int expb_index, global int* restrict out_base, int out_index, int wbits, int nmax, float target,
+  float rstep, float grow, float shrink)
+{
+  local float xa[OZAKI_GRADE_TB][OZAKI_GRADE_TB], fa[OZAKI_GRADE_TB][OZAKI_GRADE_TB];
+  local float xb[OZAKI_GRADE_TB][OZAKI_GRADE_TB], fb[OZAKI_GRADE_TB][OZAKI_GRADE_TB];
+  local int wg_need;
+  CONSTANT const real_t* const a = a_base + a_index;
+  CONSTANT const real_t* const b = b_base + b_index;
+  const int li = (int)get_local_id(0), lj = (int)get_local_id(1);
+  const int i = (int)get_group_id(0) * OZAKI_GRADE_TB + li;
+  const int j = (int)get_group_id(1) * OZAKI_GRADE_TB + lj;
+  const int ea = (i < M) ? expa_base[expa_index + i] : 0;
+  const int eb = (j < N) ? expb_base[expb_index + j] : 0;
+  float p = 0, s = 0, n = 0;
+  int k0, need = 0;
+  if (0 == li && 0 == lj) wg_need = 0;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  /* lane (li, lj) stages A(i, k0 + lj) and B(k0 + li, j) */
+  for (k0 = 0; k0 < K; k0 += OZAKI_GRADE_TB) {
+    float va = 0, vb = 0, za = 0, zb = 0;
+    int kk;
+    if (i < M && k0 + lj < K) va = oz2g_grade_mag(a[OZAKI_IDX_A(i, k0 + lj, lda)], ea, &za);
+    if (j < N && k0 + li < K) vb = oz2g_grade_mag(b[OZAKI_IDX_B(k0 + li, j, ldb)], eb, &zb);
+    xa[li][lj] = va;
+    fa[li][lj] = za;
+    xb[li][lj] = vb;
+    fb[li][lj] = zb;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (kk = 0; kk < OZAKI_GRADE_TB; ++kk) {
+      const float x = xa[li][kk], y = xb[kk][lj], fx = fa[li][kk], fy = fb[kk][lj];
+      p += x * y;
+      s += fy * x + fx * y;
+      n += fx * fy;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+  if (i < M && j < N && 0 < n) need = oz2g_grade_need(p, s, n, wbits, nmax, target, rstep, grow, shrink);
+  atomic_max(&wg_need, need);
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (0 == li && 0 == lj && 0 < wg_need) atomic_max(out_base + out_index, wg_need);
+}
+
+
+/**
+ * Operands of the per-element certificate on the matrix engines (libxstream_ozaki_grade_mm):
+ * the R x K matrix X (row v at x[v * ldx + k] if vrow, else at x[k * ldx + v]) in units of the
+ * alignment of its row (exp at window 0) above its nonzero indicator, element (v, k) of the
+ * two at y[v * sv + k * sk] and R * sv further. With [|A|; F_A] (sv=1, sk=2M) and
+ * [|B|^T; F_B^T] stored as [|B|, F_B] (sv=K, sk=1), one GEMM yields P, both halves of S, and N
+ * of grade_elem in its four blocks. A subnormal is zero as in the preprocessing. Dimension 0 of
+ * the launch walks k where vrow (the contiguous axis), else v.
+ */
+kernel void grade_stack(CONSTANT const real_t* restrict x_base, int x_index, int R, int K, int ldx,
+  int vrow, global const int* restrict exp_base, int exp_index, global real_t* restrict y_base,
+  int y_index, int sv, int sk)
+{
+  const int v = (int)get_global_id(0 != vrow ? 1 : 0), k = (int)get_global_id(0 != vrow ? 0 : 1);
+  if (v < R && k < K) {
+    CONSTANT const real_t* const x = x_base + x_index;
+    global real_t* const y = y_base + y_index + (long)v * sv + (long)k * sk;
+    const real_t xv = x[0 != vrow ? ((long)v * ldx + k) : ((long)k * ldx + v)];
+    real_t mag = 0, nonzero = 0;
+    int sign;
+    short e;
+    uint_repr_t m;
+    ieee_decompose(xv, &sign, &e, &m);
+    if (0 != m) {
+      mag = ldexp((real_t)m, (int)e - exp_base[exp_index + v] - (MANT_BITS + 1));
+      nonzero = 1;
+    }
+    y[0] = mag;
+    y[(long)R * sv] = nonzero;
+  }
+}
+
+
+/**
+ * The decision of grade_elem from the product C (2M x 2N, ldc) of grade_stack's operands:
+ * P, S = X + Y, and N in the blocks (0, 0), (0, 1) + (1, 0), and (1, 1). Every stacked element
+ * of a row or column lies below one, so the product's operands lose less than tail = 2^-wbits
+ * per element, which only lowers what C holds: S gains 2 * tail per product counted by N, and
+ * P stays a lower bound. grow and shrink bound the product's reconstruction and the rounding
+ * here. Work-group TB x TB outputs.
+ */
+REQD_WG(OZAKI_GRADE_TB, OZAKI_GRADE_TB, 1)
+kernel void grade_check(global const real_t* restrict c_base, int c_index, int M, int N, int ldc,
+  global int* restrict out_base, int out_index, int wbits, int nmax, float target, float rstep,
+  float grow, float shrink, float tail)
+{
+  local int wg_need;
+  const int li = (int)get_local_id(0), lj = (int)get_local_id(1);
+  const int i = (int)get_group_id(0) * OZAKI_GRADE_TB + li;
+  const int j = (int)get_group_id(1) * OZAKI_GRADE_TB + lj;
+  int need = 0;
+  if (0 == li && 0 == lj) wg_need = 0;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (i < M && j < N) {
+    global const real_t* const c = c_base + c_index;
+    const float n = (float)c[(long)(N + j) * ldc + M + i];
+    if (0.5f <= n) {
+      const float p = (float)c[(long)j * ldc + i];
+      const float s = (float)c[(long)(N + j) * ldc + i] + (float)c[(long)j * ldc + M + i] + 2 * n * tail;
+      need = oz2g_grade_need(p, s, n, wbits, nmax, target, rstep, grow, shrink);
+    }
+  }
+  atomic_max(&wg_need, need);
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (0 == li && 0 == lj && 0 < wg_need) atomic_max(out_base + out_index, wg_need);
+}
+#endif
 
 
 #if (OZAKI_3M_KERNELS)
@@ -3238,10 +3641,12 @@ kernel void preprocess_a_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
   global int* restrict expa_base, int expa_index, int K_pad, int M_pad)
 {
   local int row_max_exp[BM_PRE];
+  oz2g_grade_t grade; /* no certificate of the 3M operands */
   ulong sq = 0;
   (void)oz2g_prep_a(z_base + z_index, 2, conj, M, K, lda, transa, as_base + as_index, set_stride,
-    expa_base + expa_index, K_pad, M_pad, K_pad /*one chunk*/, row_max_exp, &sq);
+    expa_base + expa_index, K_pad, M_pad, K_pad /*one chunk*/, 0 /*window*/, row_max_exp, &sq, &grade);
   (void)sq;
+  (void)grade;
 }
 
 
@@ -3252,10 +3657,12 @@ kernel void preprocess_b_crt3m(CONSTANT const real_t* restrict z_base, int z_ind
   global int* restrict expb_base, int expb_index, int K_pad, int N_pad)
 {
   local int col_max_exp[BN_PRE];
+  oz2g_grade_t grade[OZAKI_CRT_RUN]; /* no certificate of the 3M operands */
   ulong sq[OZAKI_CRT_RUN];
   (void)oz2g_prep_b(z_base + z_index, 2, conj, N, K, ldb, transb, bs_base + bs_index, set_stride,
-    expb_base + expb_index, K_pad, N_pad, K_pad /*one chunk*/, col_max_exp, sq);
+    expb_base + expb_index, K_pad, N_pad, K_pad /*one chunk*/, 0 /*window*/, col_max_exp, sq, grade);
   (void)sq;
+  (void)grade;
 }
 
 

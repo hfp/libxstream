@@ -13,6 +13,7 @@
 #include <libxstream/libxstream_opencl.h>
 #include <libxs/libxs_timer.h>
 #include <libxs/libxs_rng.h>
+#include <libxs/libxs_math.h>
 #if defined(__CUBLAS)
 # include <cuda_runtime_api.h>
 # include <cublas_v2.h>
@@ -94,10 +95,10 @@ int main(int argc, char* argv[])
   const char* const env_xref = getenv("XREF");
   const int xref = (NULL != env_xref && 0 != *env_xref) ? atoi(env_xref) : 0;
   /**
-   * EVIL=N (N>0) is the per-column exponent span of the libxs harness (samples/ozaki/gemm.c):
-   * column j of A scaled by a ramp over 2N binades, B by its inverse. The per-element mode
-   * (N<0) is not implemented here and is refused rather than ignored: a row labelled with a
-   * span it never had is indistinguishable from a measurement.
+   * EVIL=N spans exponents as the libxs harness does (samples/ozaki/gemm.c): per column
+   * (N>0), column j of A scaled by a ramp over 2N binades and B by its inverse, or per element
+   * (N<0), element i of A scaled by 2^e with e in [0, -N) from a coprime shuffle of i, and
+   * B's elements by 2^-e in the same way.
    */
   const char* const env_evil = getenv("EVIL");
   const int evil = (NULL != env_evil && 0 != *env_evil) ? atoi(env_evil) : 0;
@@ -121,10 +122,6 @@ int main(int argc, char* argv[])
   memset(&ozinfo, 0, sizeof(ozinfo)); /* exceeds LIBXS_MEMZERO scope */
   if (1 > M || 1 > N || 1 > K || lda < (0 == ta ? M : K) || ldb < (0 == tb ? K : N) || ldc < M) {
     fprintf(stderr, "Invalid dimensions: M=%d N=%d K=%d lda=%d ldb=%d ldc=%d\n", M, N, K, lda, ldb, ldc);
-    result = EXIT_FAILURE;
-  }
-  if (0 > evil) {
-    fprintf(stderr, "ERROR: EVIL=%i (per-element) is not supported by this driver\n", evil);
     result = EXIT_FAILURE;
   }
 
@@ -224,15 +221,30 @@ int main(int argc, char* argv[])
       result = EXIT_FAILURE;
     }
     else {
+      const int espan = LIBXS_MAX(evil, 0);
       if (use_double) {
-        LIBXS_MATRNG(int, double, evil, a, a_rows, a_cols, lda, 1.0);
-        LIBXS_MATRNG(int, double, -evil, b, b_rows, b_cols, ldb, 1.0);
+        LIBXS_MATRNG(int, double, espan, a, a_rows, a_cols, lda, 1.0);
+        LIBXS_MATRNG(int, double, -espan, b, b_rows, b_cols, ldb, 1.0);
         LIBXS_MATRNG(int, double, 0, c_oz, M, N, ldc, 1.0);
       }
       else {
-        LIBXS_MATRNG(int, float, evil, a, a_rows, a_cols, lda, 1.0);
-        LIBXS_MATRNG(int, float, -evil, b, b_rows, b_cols, ldb, 1.0);
+        LIBXS_MATRNG(int, float, espan, a, a_rows, a_cols, lda, 1.0);
+        LIBXS_MATRNG(int, float, -espan, b, b_rows, b_cols, ldb, 1.0);
         LIBXS_MATRNG(int, float, 0, c_oz, M, N, ldc, 1.0);
+      }
+      if (0 > evil) { /* per element; padding is zero and stays zero */
+        int side;
+        for (side = 0; side < 2; ++side) {
+          void* const xs = (0 == side) ? a : b;
+          const size_t ns = (0 == side) ? ((size_t)lda * a_cols) : ((size_t)ldb * b_cols);
+          const size_t coprime = libxs_coprime2(ns);
+          size_t i;
+          for (i = 0; i < ns; ++i) {
+            const int e = (int)((size_t)(-evil) * (coprime * i % ns) / ns);
+            if (use_double) ((double*)xs)[i] = ldexp(((double*)xs)[i], 0 == side ? e : -e);
+            else ((float*)xs)[i] = (float)ldexp((double)((float*)xs)[i], 0 == side ? e : -e);
+          }
+        }
       }
       /* stamped by the driver, so a row records the data it was given and not what was asked */
       fprintf(stderr, "DATA: matrng=%i evil=%i tame=%i scale=0\n", LIBXS_MATRNG_VERSION, evil, tame);

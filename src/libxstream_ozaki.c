@@ -212,6 +212,66 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_certified(const libxstream_ozaki_
 
 
 /**
+ * Accuracy certificate (LIBXSTREAM_OZAKI_GRADE): the fewest exponent windows, at most nmax, for
+ * which the truncation of one K-group of k elements keeps |C - C'| below target * u * |A||B|
+ * everywhere (u the unit roundoff), else 0. sa and sb are the statistics of A's rows and of
+ * B's columns (OZAKI_GRADE_* in ozaki2.cl): the largest sum of a vector's magnitudes rounded up,
+ * the complement of the smallest rounded down, and the largest counts of elements below 2^-t.
+ *
+ * In units of each vector's alignment (elements below one) and with W bits a window, n windows
+ * lose less than 2^-nW per element, and the window pairs left out (p + q >= n) less than 2^-nW
+ * each per product, hence E < 2^-nW * (|a|_1 + |b|_1 + 2 * (n - 1) * k) for a row a and a
+ * column b. An element at or above 2^-t holds the layers 2^-t - 2^-(t+1) below it, and at most
+ * c_a(t) + c_b(s) of the k products miss a layer pair, which bounds a.b from below (Frechet);
+ * so does |b|_1 - c_a(t) per layer of a, b's elements being below one. Every pass rounds the
+ * result once more, which the target pays twice per pass. A zero operand is exact.
+ */
+LIBXSTREAM_API_INTERN int libxstream_ozaki_grade(const libxstream_ozaki_t* ctx, const int sa[], const int sb[], int k,
+  int trunc, double target, int nmax, int ngroups)
+{
+  int result = 0;
+  if (0 == sa[0] || 0 == sb[0]) result = 1;
+  else if (0 < k) {
+    const int sig = ctx->use_double ? 53 : 24, width = sig - trunc, unit = width - LIBXS_MAX(width - 24, 0);
+    const int inf = 0x7F800000; /* bits of positive infinity (float), see OZAKI_GRADE_INF */
+    const int *const ca = sa + 2, *const cb = sb + 2;
+    double ah, al, bh, bl, wl[LIBXSTREAM_OZAKI_GRADE_NT], plo = 0, fr = 0, mx = 0, my = 0;
+    int bits[4], t, u, n;
+    float f[4];
+    bits[0] = sa[0]; bits[1] = inf - sa[1]; bits[2] = sb[0]; bits[3] = inf - sb[1];
+    memcpy(f, bits, sizeof(f));
+    ah = ldexp((double)f[0], -unit);
+    al = ldexp((double)f[1], -unit);
+    bh = ldexp((double)f[2], -unit);
+    bl = ldexp((double)f[3], -unit);
+    for (t = 0; t < LIBXSTREAM_OZAKI_GRADE_NT; ++t) {
+      wl[t] = ldexp(1.0, -(t + 1)) - ((t + 1 < LIBXSTREAM_OZAKI_GRADE_NT) ? ldexp(1.0, -(t + 2)) : 0.0);
+    }
+    for (t = 0; t < LIBXSTREAM_OZAKI_GRADE_NT; ++t) {
+      for (u = 0; u < LIBXSTREAM_OZAKI_GRADE_NT; ++u) {
+        const double both = (double)k - ca[t] - cb[u];
+        if (0 < both) fr += wl[t] * wl[u] * both;
+      }
+      if (ca[t] < bl) mx += wl[t] * (bl - ca[t]);
+      if (cb[t] < al) my += wl[t] * (al - cb[t]);
+    }
+    plo = LIBXS_MAX(fr, LIBXS_MAX(mx, my)) * (1.0 - ldexp(1.0, -40)); /* margin for this arithmetic */
+    for (n = 1; n <= nmax && 0 == result && 0 < plo; ++n) {
+      const double rounding = 2.0 * ngroups * (n * (n + 1) / 2);
+      const double bound = ldexp(ah + bh + 2.0 * (n - 1) * k, sig - n * width);
+      if (bound <= (target - rounding) * plo) result = n;
+    }
+    if (0 > ctx->verbosity || 2 < ctx->verbosity) {
+      fprintf(stderr, "INFO OZAKI: certified grade %.3g of %.3g (K=%d) -> %s%d window%s\n",
+        0 < plo ? (ldexp(ah + bh, sig - width) / plo + 2.0 * ngroups) : -1.0, target, k,
+        0 != result ? "" : "none up to ", 0 != result ? result : nmax, 1 != (0 != result ? result : nmax) ? "s" : "");
+    }
+  }
+  return result;
+}
+
+
+/**
  * Largest K one pass accumulates exactly, which is the accumulator width divided by the square
  * of the widest residue. It is not the bit budget above and no modulus count widens it: the
  * budget says the reconstructed value does not wrap, this says no single accumulator overflows
@@ -754,9 +814,10 @@ LIBXSTREAM_API int libxstream_ozaki_crt_select(libxstream_ozaki_t* ctx, int nmod
 /**
  * A Scheme-2 program for a modulus count: the context's flags, what the count adds, the tile
  * the preprocessing is compiled with, and PARTS, which turns off the kernels it does not carry.
+ * OPTIONS are the build options (the context's crt_options unless the kernels need others).
  */
 static int libxstream_ozaki_crt_program(const libxstream_ozaki_t* ctx, int nmoduli, int trunc, const char* parts,
-  const char* pname, cl_program* program)
+  const char* options, const char* pname, cl_program* program)
 {
   char flags[sizeof(ctx->crt_flags) + 1024];
   size_t off = libxstream_ozaki_append(0, sizeof(flags), LIBXS_SNPRINTF(flags, sizeof(flags), "%s", ctx->crt_flags));
@@ -768,7 +829,7 @@ static int libxstream_ozaki_crt_program(const libxstream_ozaki_t* ctx, int nmodu
   result = libxstream_ozaki_append_check(off, sizeof(flags), "Ozaki-2 moduli");
   if (EXIT_SUCCESS == result) {
     result = libxstream_opencl_program(
-      0, OPENCL_KERNELS_SOURCE_LIBXSTREAM_OZAKI2, pname, flags, ctx->crt_options, NULL, NULL, NULL, 0, program);
+      0, OPENCL_KERNELS_SOURCE_LIBXSTREAM_OZAKI2, pname, flags, options, NULL, NULL, NULL, 0, program);
   }
   return result;
 }
@@ -803,7 +864,7 @@ LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt
         /* One program per modulus count, so the name has to separate them in the JIT cache. */
         LIBXS_SNPRINTF(pname, sizeof(pname), "ozaki2_pp%d", nmoduli);
         if (EXIT_SUCCESS == libxstream_ozaki_crt_program(ctx, nmoduli, trunc,
-              " -DOZAKI_GEMM_KERNELS=0 -DOZAKI_3M_KERNELS=0", pname, &program))
+              " -DOZAKI_GEMM_KERNELS=0 -DOZAKI_3M_KERNELS=0", ctx->crt_options, pname, &program))
         {
           if (EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "preprocess_a_crt_dense", &newvar.kern_preprocess_a)
             || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "preprocess_b_crt_dense", &newvar.kern_preprocess_b))
@@ -852,7 +913,7 @@ LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt
       char pname[64];
       LIBXS_SNPRINTF(pname, sizeof(pname), "ozaki2_3m%d", nmoduli);
       if (EXIT_SUCCESS != libxstream_ozaki_crt_program(ctx, nmoduli, var->trunc,
-            " -DOZAKI_PREP_KERNELS=0 -DOZAKI_GEMM_KERNELS=0", pname, &program)
+            " -DOZAKI_PREP_KERNELS=0 -DOZAKI_GEMM_KERNELS=0", ctx->crt_options, pname, &program)
         || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "preprocess_a_crt3m", &var->kern_pre3m_a)
         || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "preprocess_b_crt3m", &var->kern_pre3m_b)
         || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "zgemm3m_sum", &var->kern_sum3)
@@ -872,6 +933,45 @@ LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt
     if (NULL != var && 0 < var->pass3m) result = var;
     LIBXS_LOCK_RELEASE(LIBXS_LOCK, &ctx->kernel_lock);
   }
+  return result;
+}
+
+
+/**
+ * The per-element accuracy certificate (grade_elem, or grade_stack and grade_check around one
+ * more GEMM), compiled on the first call whose statistics certify no window count, since data
+ * that pass them never need it. Its program carries nothing else, and is built without the
+ * context's relaxed math: the kernels' margins rest on IEEE rounding and finite comparisons. The
+ * window width is an argument, so one program serves every modulus count. A failing build is not
+ * retried.
+ */
+LIBXSTREAM_API_INTERN cl_kernel libxstream_ozaki_grade_kernel(libxstream_ozaki_t* ctx, int which)
+{
+  cl_kernel result = NULL;
+  LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, &ctx->kernel_lock);
+  if (0 == ctx->grade_elem) {
+    cl_program program = NULL;
+    if (EXIT_SUCCESS != libxstream_ozaki_crt_program(ctx, ctx->nmoduli, ctx->crt_trunc,
+          " -DOZAKI_PREP_KERNELS=0 -DOZAKI_GEMM_KERNELS=0 -DOZAKI_3M_KERNELS=0 -DOZAKI_GRADE_KERNELS=1",
+          "" /*options*/, "ozaki2_grade", &program)
+      || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "grade_elem", &ctx->kern_grade_elem)
+      || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "grade_stack", &ctx->kern_grade_stack)
+      || EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "grade_check", &ctx->kern_grade_check))
+    {
+      libxstream_ozaki_release_kernel(&ctx->kern_grade_elem);
+      libxstream_ozaki_release_kernel(&ctx->kern_grade_stack);
+      libxstream_ozaki_release_kernel(&ctx->kern_grade_check);
+    }
+    if (NULL != program) clReleaseProgram(program);
+    ctx->grade_elem = (NULL != ctx->kern_grade_elem) ? 1 : -1;
+    if (0 > ctx->verbosity || 2 < ctx->verbosity) {
+      fprintf(stderr, "INFO OZAKI: JIT grade -> %s\n", 0 < ctx->grade_elem ? "OK" : "FAILED");
+    }
+  }
+  if (0 < ctx->grade_elem) {
+    result = (0 == which) ? ctx->kern_grade_elem : (1 == which ? ctx->kern_grade_stack : ctx->kern_grade_check);
+  }
+  LIBXS_LOCK_RELEASE(LIBXS_LOCK, &ctx->kernel_lock);
   return result;
 }
 
@@ -1919,6 +2019,19 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
             LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TZDETECT=1"));
         }
         ctx->certify = (NULL != env_cert && '\0' != *env_cert) ? LIBXS_CLMP(atoi(env_cert), 0, 2) : 1;
+        { const char *const env_win = getenv("LIBXSTREAM_OZAKI_WINDOWS");
+          const char *const env_grade = getenv("LIBXSTREAM_OZAKI_GRADE");
+          ctx->nwindows = (NULL != env_win && '\0' != *env_win) ? LIBXS_MAX(atoi(env_win), 0) : 0;
+          ctx->grade = (NULL != env_grade && '\0' != *env_grade) ? atof(env_grade) : -1.0;
+          if (0 > ctx->grade) ctx->grade = -1.0; /* K, the native GEMM's bound */
+          { const char *const env_elem = getenv("LIBXSTREAM_OZAKI_GRADE_ELEM");
+            ctx->grade_kind = (NULL != env_elem && '\0' != *env_elem) ? LIBXS_CLMP(atoi(env_elem), 0, 2) : 1;
+          }
+          if (0 != ctx->grade) {
+            coff = libxstream_ozaki_append(coff, sizeof(build_params),
+              LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_GRADE=%d", LIBXSTREAM_OZAKI_GRADE_NT));
+          }
+        }
         if (1 < ctx->certify) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params),
             LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_CERTIFY=1"));
@@ -2382,6 +2495,9 @@ LIBXSTREAM_API_INTERN void libxstream_ozaki_destroy(libxstream_ozaki_t* ctx)
       libxs_registry_destroy(ctx->kernel_registry);
     }
     libxstream_ozaki_release_kernel(&ctx->kern_crt_scale_beta);
+    libxstream_ozaki_release_kernel(&ctx->kern_grade_elem);
+    libxstream_ozaki_release_kernel(&ctx->kern_grade_stack);
+    libxstream_ozaki_release_kernel(&ctx->kern_grade_check);
     if (NULL != ctx->crt_variants) {
       const void* rkey = NULL;
       size_t cursor = 0;
@@ -2639,7 +2755,9 @@ static int libxstream_ozaki_device_gemm(void* ctx, libxs_data_t datatype, char t
         alpha, a, lda, b, ldb, beta, c, ldc, 0 /*host operands*/);
       /* synchronous: the caller of a BLAS GEMM expects C upon return */
       if (EXIT_SUCCESS == result) result = libxstream_ozaki_sync(ozaki, NULL);
-      if (EXIT_SUCCESS != result) {
+      /* Declined for accuracy (C untouched or rewritten anyway): LIBXS leaves C to the native GEMM. */
+      if (EXIT_SUCCESS != result && NULL != ozaki->native) result = LIBXS_OZAKI_NATIVE;
+      else if (EXIT_SUCCESS != result) {
         /**
          * Falling through to the host is correct but must not be quiet: a device path failing
          * every call still returns the right answer, so the only symptom is a slower one that

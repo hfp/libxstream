@@ -60,6 +60,26 @@
 #if !defined(LIBXSTREAM_OZAKI_SCRATCH_NBLK)
 # define LIBXSTREAM_OZAKI_SCRATCH_NBLK 8
 #endif
+/**
+ * Accuracy certificate (LIBXSTREAM_OZAKI_GRADE): thresholds 2^-1 to 2^-NT below an alignment
+ * whose element counts the preprocessing reports (the kernels' OZAKI_GRADE_NT), and the most
+ * exponent windows the certificate escalates to unless LIBXSTREAM_OZAKI_WINDOWS says otherwise.
+ */
+#if !defined(LIBXSTREAM_OZAKI_GRADE_NT)
+# define LIBXSTREAM_OZAKI_GRADE_NT 8
+#endif
+#define LIBXSTREAM_OZAKI_GRADE_NSTATS (2 + LIBXSTREAM_OZAKI_GRADE_NT)
+#if !defined(LIBXSTREAM_OZAKI_WINDOWS_AUTO)
+# define LIBXSTREAM_OZAKI_WINDOWS_AUTO 3
+#endif
+/**
+ * Per-element certificate (grade_elem in ozaki2.cl): outputs per side of its work-group (the
+ * kernel's OZAKI_GRADE_TB), and the largest K of one group its float margins are set up for.
+ */
+#if !defined(LIBXSTREAM_OZAKI_GRADE_TB)
+# define LIBXSTREAM_OZAKI_GRADE_TB 16
+#endif
+#define LIBXSTREAM_OZAKI_GRADE_KMAX (1 << 20)
 
 #define LIBXSTREAM_OZAKI_DEV_ALLOC(PTR, SIZE) \
     ((NULL != libxstream_opencl_config.pool_dev) \
@@ -104,6 +124,7 @@ typedef struct libxstream_ozaki_cache_side_t {
   void* d_exp;
   size_t slices_size, exp_size;
   unsigned int fingerprint; /* content fingerprint to detect in-place modifications */
+  int grade[LIBXSTREAM_OZAKI_GRADE_NSTATS], graded; /* certificate statistics of the cached operand, if any */
 } libxstream_ozaki_cache_side_t;
 
 typedef struct libxstream_ozaki_cache_t {
@@ -352,6 +373,37 @@ struct libxstream_ozaki_t {
    * exact integer.
    */
   int certify;
+  /**
+   * Exponent windows (LIBXSTREAM_OZAKI_WINDOWS): a row of A or a column of B is taken as up to
+   * this many operands, window w holding the bits w aligned widths below its alignment, and the
+   * GEMM runs once per pair of windows whose indexes sum below the count, into the same C.
+   * Elements below the first window then still count, which an operand spanning more binades
+   * than one aligned value needs. 1 is the plain alignment, 0 leaves the count to the
+   * certificate (up to LIBXSTREAM_OZAKI_WINDOWS_AUTO), and without a certificate it is the count.
+   */
+  int nwindows;
+  /**
+   * Accuracy certificate (LIBXSTREAM_OZAKI_GRADE): per K-group and N-panel, the fewest windows
+   * whose truncation error stays below grade * u * |A||B| everywhere (u the unit roundoff),
+   * else the device's BLAS computes that part, else the host's (the call declines, see native).
+   * Negative is K, the bound of the native GEMM, and 0 disables the certificate.
+   */
+  double grade;
+  /* The last call declined for accuracy (NULL otherwise): the host's native GEMM computes it. */
+  const char* native;
+  /**
+   * The per-element certificate (LIBXSTREAM_OZAKI_GRADE_ELEM): none (0), on the vector units (1),
+   * or as one more GEMM of stacked operands on the matrix engines (2), which falls back to 1.
+   */
+  int grade_kind;
+  /* Its kernels, compiled on first use: built (1), not yet (0), or failed (-1). */
+  cl_kernel kern_grade_elem, kern_grade_stack, kern_grade_check;
+  int grade_elem;
+  /**
+   * Parts of GEMMs (K-group and panel) by how they were certified: windows > 1 by the statistics,
+   * per element, the device's BLAS, none.
+   */
+  size_t ngraded[4];
   int pb; /* CRT modulus batching factor (compiled into kernel) */
   int hier; /* Hierarchical CRT: two-level Garner (compiled into kernel) */
   int crt_hier; /* resolved hierarchical reconstruction, as compiled */
@@ -484,6 +536,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_lgk(int maxk);
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_certified(const libxstream_ozaki_t* ctx, int cert_a, int cert_b, int k,
   int trunc, int nmoduli);
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym);
+/** libxstream_ozaki_grade: fewest windows (at most nmax) the accuracy certificate admits, else 0. */
+LIBXSTREAM_API_INTERN int libxstream_ozaki_grade(const libxstream_ozaki_t* ctx, const int sa[], const int sb[], int k,
+  int trunc, double target, int nmax, int ngroups);
+/**
+ * libxstream_ozaki_grade_kernel: a kernel of the per-element certificate (0: grade_elem,
+ * 1: grade_stack, 2: grade_check), compiled on first use; NULL if unavailable.
+ */
+LIBXSTREAM_API_INTERN cl_kernel libxstream_ozaki_grade_kernel(libxstream_ozaki_t* ctx, int which);
 
 /** Preprocessing kernels for one modulus count, compiled on first use. */
 LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt_variant(libxstream_ozaki_t* ctx, int nmoduli);
@@ -628,7 +688,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_npanel(const libxstream_ozaki_t* ctx,
  * libxstream_ozaki_enqueue enqueues the entire GEMM pipeline on stream and returns without
  * synchronizing: the caller must sync the stream before consuming the result. Helper streams
  * (ctx->stream_a/b) and events persist in the context, so no call creates them. On the pool's
- * grow path, the wrapped deallocator syncs all streams before reallocating.
+ * grow path, the wrapped deallocator syncs all streams before reallocating. dev: 0 for host
+ * operands, 1 for device operands, 2 for the per-element certificate's own GEMM (device
+ * operands, see libxstream_ozaki_grade_mm), and 3 for the same carving from the arena its
+ * caller holds.
  */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K, double alpha,
   const void* a, int lda, const void* b, int ldb, double beta, void* c, int ldc, int dev);

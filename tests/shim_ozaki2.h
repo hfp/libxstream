@@ -60,6 +60,9 @@
 #define BM_PRE 1
 #define BN_PRE 1
 #define BK_PRE 1
+/* The per-element certificate shares its tile through local memory as well. */
+#define OZAKI_GRADE_TB 1
+#define OZAKI_GRADE_KERNELS 1
 #define PB 1
 #define CONSTANT global
 #define LU 0
@@ -97,6 +100,12 @@
 # define SHIM_OZ2_CERT_ARGS(CERT) , CERT, 0
 #else
 # define SHIM_OZ2_CERT_ARGS(CERT)
+#endif
+/* The accuracy certificate's statistics, where the flavor builds the kernels for them (OZAKI_GRADE). */
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+# define SHIM_OZ2_GRADE_ARGS(GRADE) , GRADE, 0
+#else
+# define SHIM_OZ2_GRADE_ARGS(GRADE)
 #endif
 
 /**
@@ -141,6 +150,9 @@ static void shim_oz2_fill(real_t z[], size_t n, int kind, unsigned int* seed);
 static int shim_oz2_kpad(const char as[], const char bs[], int M, int N, int K, int k_pad, int k_chunk, int m_pad, int n_pad);
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
 static int shim_oz2_cert(const real_t x[], int n, int K, int ld, int trans, int cert);
+#endif
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+static int shim_oz2_grade(const real_t x[], int n, int K, int ld, int trans, const int stats[]);
 #endif
 static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed);
 static int shim_ozaki2(const char flavor[]);
@@ -253,6 +265,231 @@ static int shim_oz2_cert(const real_t x[], int n, int K, int ld, int trans, int 
 #endif
 
 
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+static int shim_oz2_need(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int i, int j, int K,
+  double target, int nmax, long double* pabs);
+static int shim_oz2_stacked(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int M, int N, int K,
+  const int expa[], const int expb[], double target, int nmax);
+static int shim_oz2_elem(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int M, int N, int K,
+  const int expa[], const int expb[]);
+static int shim_oz2_sound(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int M, int N, int K,
+  const real_t c[], const real_t c0[], int ldc, int first, real_t alpha, real_t beta);
+#endif
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+/**
+ * The certificate's statistics against those formed here from the same alignment, over n
+ * vectors as shim_oz2_cert takes them: the largest sum of the aligned magnitudes, rounded
+ * down OZAKI_GRADE_SHIFT bits per element, with one unit per nonzero element (rounded up to a
+ * float), the smallest sum without (rounded down, as its complement), and the largest counts
+ * of elements below 2^-t of the alignment. Vectors of zeros take no part. All exact.
+ */
+static int shim_oz2_grade(const real_t x[], int n, int K, int ld, int trans, const int stats[])
+{
+  const int width = MANT_BITS + 1 - MANT_TRUNC;
+  int expect[2 + OZAKI_GRADE_NT], result = EXIT_SUCCESS, i, k, t;
+  memset(expect, 0, sizeof(expect));
+  for (i = 0; i < n; ++i) {
+    double s = 0;
+    int emax = 0, nz = 0, e, c[OZAKI_GRADE_NT];
+    memset(c, 0, sizeof(c));
+    for (k = 0; k < K; ++k) {
+      const double v = (double)(trans ? x[k + (size_t)i * ld] : x[i + (size_t)k * ld]);
+      if (0 != v) {
+        (void)frexp(v, &e);
+        if (0 == nz || emax < e) emax = e;
+        ++nz;
+      }
+    }
+    for (k = 0; k < K && 0 != nz; ++k) {
+      const double v = (double)(trans ? x[k + (size_t)i * ld] : x[i + (size_t)k * ld]);
+      const double q = floor(ldexp(fabs(v), width - emax));
+      s += floor(ldexp(q, -OZAKI_GRADE_SHIFT));
+      for (t = 0; t < OZAKI_GRADE_NT; ++t) {
+        if (q < ((width > t + 1) ? ldexp(1.0, width - t - 1) : 1.0)) ++c[t];
+      }
+    }
+    if (0 != nz) {
+      const int hi = libxstream_cpu_as_int(libxstream_cpu_float_rtp((libxstream_cpu_ulong_t)(s + nz)));
+      const int lo = OZAKI_GRADE_INF - libxstream_cpu_as_int(libxstream_cpu_float_rtn((libxstream_cpu_ulong_t)s));
+      if (expect[0] < hi) expect[0] = hi;
+      if (expect[1] < lo) expect[1] = lo;
+      for (t = 0; t < OZAKI_GRADE_NT; ++t) {
+        if (expect[2 + t] < c[t]) expect[2 + t] = c[t];
+      }
+    }
+  }
+  for (t = 0; t < 2 + OZAKI_GRADE_NT && EXIT_SUCCESS == result; ++t) {
+    if (expect[t] != stats[t]) {
+      fprintf(stderr, "shim: ozaki2 %dx%d statistic %d is %d instead of %d\n", n, K, t, stats[t], expect[t]);
+      result = EXIT_FAILURE;
+    }
+  }
+  return result;
+}
+#endif
+
+
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+/**
+ * Windows output (i, j) needs by the per-element certificate (grade_elem), formed here in long
+ * double from its row of A and column of B, each in units of its own alignment, with one K-group
+ * (rstep 2): 0 without a product of two nonzero factors, nmax + 1 for none. pabs receives the
+ * sum of |a||b| itself.
+ */
+static int shim_oz2_need(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int i, int j, int K,
+  double target, int nmax, long double* pabs)
+{
+  const int width = MANT_BITS + 1 - MANT_TRUNC, sig = MANT_BITS + 1;
+  long double p = 0, s = 0;
+  int ea = 0, eb = 0, ha = 0, hb = 0, e, k, n = 0, w, need = 0;
+  *pabs = 0;
+  for (k = 0; k < K; ++k) {
+    const double x = (double)(ta ? a[k + (size_t)i * lda] : a[i + (size_t)k * lda]);
+    const double y = (double)(tb ? b[j + (size_t)k * ldb] : b[k + (size_t)j * ldb]);
+    if (0 != x) {
+      (void)frexp(x, &e);
+      if (0 == ha++ || ea < e) ea = e;
+    }
+    if (0 != y) {
+      (void)frexp(y, &e);
+      if (0 == hb++ || eb < e) eb = e;
+    }
+  }
+  for (k = 0; k < K; ++k) {
+    const double x = (double)(ta ? a[k + (size_t)i * lda] : a[i + (size_t)k * lda]);
+    const double y = (double)(tb ? b[j + (size_t)k * ldb] : b[k + (size_t)j * ldb]);
+    if (0 != x && 0 != y) {
+      const long double xa = ldexp(fabs(x), -ea), yb = ldexp(fabs(y), -eb);
+      p += xa * yb;
+      s += xa + yb;
+      *pabs += (long double)fabs(x) * fabs(y);
+      ++n;
+    }
+  }
+  if (0 != n) {
+    need = nmax + 1;
+    for (w = 1; w <= nmax && nmax < need; ++w) {
+      const long double t = target - w * (w + 1);
+      if (0 < t && ldexp(1.0, -w * width) * (s + 2 * (w - 1) * n) <= t * ldexp(1.0, -sig) * p) need = w;
+    }
+  }
+  return need;
+}
+
+
+/**
+ * The per-element certificate as one more GEMM (grade_stack, grade_check), with the product of
+ * the stacked operands formed here in long double where the host has the emulation form it:
+ * the windows it certifies, nmax + 1 for none, -1 if out of memory.
+ */
+static int shim_oz2_stacked(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int M, int N, int K,
+  const int expa[], const int expb[], double target, int nmax)
+{
+  const int width = MANT_BITS + 1 - MANT_TRUNC, m2 = 2 * M, n2 = 2 * N, vrow_b = (0 == tb ? 1 : 0);
+  const double margin = ldexp((double)K + 1024, -(MANT_BITS + 1)) + ldexp(1.0, -20);
+  const float ftarget = (float)(target * (1.0 - ldexp(1.0, -20)));
+  real_t *const ys = (real_t*)malloc(sizeof(real_t) * m2 * K), *const zs = (real_t*)malloc(sizeof(real_t) * K * n2);
+  real_t *const cs = (real_t*)malloc(sizeof(real_t) * m2 * n2);
+  int result = -1, i, j, k;
+  if (NULL != ys && NULL != zs && NULL != cs) {
+    result = 0;
+    SHIM_OZ2_LAUNCH(0 != ta ? K : M, 0 != ta ? M : K, 1, 1, 1, grade_stack(a, 0, M, K, lda, ta, expa, 0, ys, 0, 1, m2));
+    SHIM_OZ2_LAUNCH(0 != vrow_b ? K : N, 0 != vrow_b ? N : K, 1, 1, 1, grade_stack(b, 0, N, K, ldb, vrow_b, expb, 0, zs, 0, K, 1));
+    for (j = 0; j < n2; ++j) {
+      for (i = 0; i < m2; ++i) {
+        long double c = 0;
+        for (k = 0; k < K; ++k) c += (long double)ys[i + (size_t)k * m2] * zs[k + (size_t)j * K];
+        cs[i + (size_t)j * m2] = (real_t)c;
+      }
+    }
+    SHIM_OZ2_LAUNCH(M, N, 1, 1, 1, grade_check(cs, 0, M, N, m2, &result, 0, width, nmax, ftarget, 2.f,
+      (float)(1.0 + margin), (float)(1.0 - margin), (float)ldexp(1.0, -width)));
+  }
+  free(ys);
+  free(zs);
+  free(cs);
+  return result;
+}
+
+
+/**
+ * The per-element certificate against the windows formed here (shim_oz2_need), at the native
+ * target K and at targets tight enough to need more windows or none: never fewer than the
+ * largest need (sound), and no more than at a target smaller by 2^-10 (its margins are small).
+ */
+static int shim_oz2_elem(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int M, int N, int K,
+  const int expa[], const int expb[])
+{
+  const double targets[] = { 0, 8, 2.5 };
+  const int nmax = 3, width = MANT_BITS + 1 - MANT_TRUNC;
+  const double margin = ldexp((double)K + 9, -23);
+  int result = EXIT_SUCCESS, t, i, j;
+  for (t = 0; t < (int)(sizeof(targets) / sizeof(*targets)) && EXIT_SUCCESS == result; ++t) {
+    const double target = (0 != targets[t]) ? targets[t] : (double)K;
+    const float ftarget = (float)(target * (1.0 - ldexp(1.0, -20)));
+    int got = 0, lo = 0, hi = 0, stacked;
+    SHIM_OZ2_LAUNCH(M, N, 1, 1, 1, grade_elem(a, 0, M, K, lda, ta, b, 0, N, ldb, tb, expa, 0, expb, 0, &got, 0, width,
+      nmax, ftarget, 2.f, (float)(1.0 + margin), (float)(1.0 - margin)));
+    for (j = 0; j < N; ++j) {
+      for (i = 0; i < M; ++i) {
+        long double pabs;
+        const int nlo = shim_oz2_need(a, lda, ta, b, ldb, tb, i, j, K, target, nmax, &pabs);
+        const int nhi = shim_oz2_need(a, lda, ta, b, ldb, tb, i, j, K, target * (1.0 - ldexp(1.0, -10)), nmax, &pabs);
+        if (lo < nlo) lo = nlo;
+        if (hi < nhi) hi = nhi;
+      }
+    }
+    if (got < lo || hi < got) {
+      fprintf(stderr, "shim: ozaki2 %dx%dx%d target %g: %d windows certified per element instead of %d to %d\n", M, N, K,
+        target, got, lo, hi);
+      result = EXIT_FAILURE;
+    }
+    stacked = shim_oz2_stacked(a, lda, ta, b, ldb, tb, M, N, K, expa, expb, target, nmax);
+    if (EXIT_SUCCESS == result && 0 <= stacked && (stacked < lo || hi < stacked)) {
+      fprintf(stderr, "shim: ozaki2 %dx%dx%d target %g: %d windows certified by GEMM instead of %d to %d\n", M, N, K,
+        target, stacked, lo, hi);
+      result = EXIT_FAILURE;
+    }
+  }
+  return result;
+}
+
+
+/**
+ * What the certificate promises, against the result of one window: where an output needs no
+ * more at the native target (shim_oz2_need), its error stays below K * u * |alpha| * |a||b|, and
+ * the rounding of the update by beta.
+ */
+static int shim_oz2_sound(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int M, int N, int K,
+  const real_t c[], const real_t c0[], int ldc, int first, real_t alpha, real_t beta)
+{
+  const long double u = ldexp(1.0, -(MANT_BITS + 1));
+  int result = EXIT_SUCCESS, i, j, k;
+  for (j = 0; j < N && EXIT_SUCCESS == result; ++j) {
+    for (i = 0; i < M && EXIT_SUCCESS == result; ++i) {
+      long double pabs, s = 0;
+      if (1 >= shim_oz2_need(a, lda, ta, b, ldb, tb, i, j, K, (double)K, 1, &pabs)) {
+        const long double cij = (0 == first ? (long double)beta * c0[i + (size_t)j * ldc] : 0);
+        long double ref, err, bound;
+        for (k = 0; k < K; ++k) {
+          s += (long double)(ta ? a[k + (size_t)i * lda] : a[i + (size_t)k * lda])
+             * (tb ? b[j + (size_t)k * ldb] : b[k + (size_t)j * ldb]);
+        }
+        ref = (long double)alpha * s + cij;
+        err = (long double)c[i + (size_t)j * ldc] - ref;
+        bound = K * u * (alpha < 0 ? -alpha : alpha) * pabs + 2 * u * (cij < 0 ? -cij : cij);
+        if (bound < (err < 0 ? -err : err)) {
+          fprintf(stderr, "shim: ozaki2 %dx%dx%d c(%d,%d) is off by %.3Lg, certified %.3Lg\n", M, N, K, i, j, err, bound);
+          result = EXIT_FAILURE;
+        }
+      }
+    }
+  }
+  return result;
+}
+#endif
+
+
 /**
  * One call of libxstream_ozaki_enqueue's scheme-2 path for a single K-group and panel: the
  * padding, the zeroing, and the launch geometry are the host's.
@@ -288,6 +525,11 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
   int cert_a = 0, cert_b = 0;
 #endif
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+  int grade_a[2 + OZAKI_GRADE_NT], grade_b[2 + OZAKI_GRADE_NT];
+  memset(grade_a, 0, sizeof(grade_a));
+  memset(grade_b, 0, sizeof(grade_b));
+#endif
   if (NULL == a || NULL == b || NULL == c || NULL == c0 || NULL == as || NULL == bs || NULL == res
     || NULL == expa || NULL == expb)
   {
@@ -308,13 +550,20 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
       SHIM_OZ2_LAUNCH(M, N, 1, 1, 1, scale_beta(c, 0, M, N, ldc, cs->beta));
     }
     SHIM_OZ2_LAUNCH(1, M, 1, 1, 1,
-      preprocess_a_crt_dense(a, 0, M, K, lda, ta, as, 0, expa, 0, k_pad, m_pad, kc SHIM_OZ2_CERT_ARGS(&cert_a)));
+      preprocess_a_crt_dense(a, 0, M, K, lda, ta, as, 0, expa, 0, k_pad, m_pad, kc, 0 /*window*/
+        SHIM_OZ2_CERT_ARGS(&cert_a) SHIM_OZ2_GRADE_ARGS(grade_a)));
     SHIM_OZ2_LAUNCH(N, 1, 1, 1, 1,
-      preprocess_b_crt_dense(b, 0, N, K, ldb, tb, bs, 0, expb, 0, k_pad, n_pad, kc SHIM_OZ2_CERT_ARGS(&cert_b)));
+      preprocess_b_crt_dense(b, 0, N, K, ldb, tb, bs, 0, expb, 0, k_pad, n_pad, kc, 0 /*window*/
+        SHIM_OZ2_CERT_ARGS(&cert_b) SHIM_OZ2_GRADE_ARGS(grade_b)));
     result = shim_oz2_kpad(as, bs, M, N, K, k_pad, kc, m_pad, n_pad);
 #if defined(OZAKI_CERTIFY) && (OZAKI_CERTIFY)
     if (EXIT_SUCCESS == result) result = shim_oz2_cert(a, M, K, lda, ta, cert_a);
     if (EXIT_SUCCESS == result) result = shim_oz2_cert(b, N, K, ldb, !tb, cert_b);
+#endif
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+    if (EXIT_SUCCESS == result) result = shim_oz2_grade(a, M, K, lda, ta, grade_a);
+    if (EXIT_SUCCESS == result) result = shim_oz2_grade(b, N, K, ldb, !tb, grade_b);
+    if (EXIT_SUCCESS == result) result = shim_oz2_elem(a, lda, ta, b, ldb, tb, M, N, K, expa, expb);
 #endif
   }
   if (EXIT_SUCCESS == result) {
@@ -373,6 +622,9 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
         }
       }
     }
+#if defined(OZAKI_GRADE) && (OZAKI_GRADE)
+    if (EXIT_SUCCESS == result) result = shim_oz2_sound(a, lda, ta, b, ldb, tb, M, N, K, c, c0, ldc, first, cs->alpha, cs->beta);
+#endif
   }
   free(a);
   free(b);

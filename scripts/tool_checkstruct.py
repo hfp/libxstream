@@ -180,6 +180,7 @@ EXEMPT = (
     ("section-order", "tests/shim_ozaki2_fp32f.c"),
     ("section-order", "tests/shim_ozaki2_fp64.c"),
     ("section-order", "tests/shim_ozaki2_fp64f.c"),
+    ("section-order", "tests/shim_ozaki2_grade.c"),
     ("section-order", "tests/shim_ozaki2_kgrp.c"),
     ("section-order", "tests/shim_ozaki2_sym.c"),
     ("section-order", "tests/shim_norms.c"),
