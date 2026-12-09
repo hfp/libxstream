@@ -234,7 +234,7 @@ int libxstream_mem_host_unpin(void* host_mem);
 memory from `libxstream_mem_host_allocate` directly (requires an active
 device). `libxstream_mem_host_pin` declares a host range the application
 allocated for faster transfers, see
-[CUDA Host Registration](libxstream_opencl.md#cuda-host-registration).
+[Host Registration](libxstream_opencl.md#host-registration).
 
 The `_hint` variants take `LIBXSTREAM_MEM_POOLED` or `LIBXSTREAM_MEM_UNPOOLED`
 (`libxstream_mem_pool_t`), optionally combined with a

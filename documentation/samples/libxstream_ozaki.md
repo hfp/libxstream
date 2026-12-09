@@ -77,11 +77,14 @@ Scheme 2, and in fp32 on other devices Scheme 1.
 | Variable                  | Default | Description                                                                                                             |
 |---------------------------|---------|-------------------------------------------------------------------------------------------------------------------------|
 | OZAKI_FLAGS               | 3       | Sch.1 bitmask: 1=Triangular, 2=Symmetrize, 0=full S^2. No Sch.2 (OZAKI=2 defaults to 0)                                 |
-| OZAKI_TRIM                | 0       | Levels to trim (0=default). ~7 bits (Sch.1), ~4 bits (Sch.2); negative buys precision back                              |
+| OZAKI_TRIM                | 0       | Levels to trim (0=default). ~7 bits (Sch.1), ~4 bits (Sch.2); negative buys Sch.1 precision back                        |
 | OZAKI_MAXK                | 32768   | Largest K one preprocessing pass covers; sizes the moduli and the K-grouping. 0 or negative=default                     |
 | LIBXSTREAM_OZAKI_FRACCRT  | (auto)  | Sch.2: 0=Garner, 1=flat fractional (not exact), 2=fractional CRT. Auto: 0 if unfused, on NV MMA or without fp64, else 2 |
 | LIBXSTREAM_OZAKI_TZDETECT | 0       | Sch.2: report the largest `OZAKI_TRIM` that stays exact for the data (reporting only)                                   |
 | LIBXSTREAM_OZAKI_CERTIFY  | 1       | Sch.2: run the GEMM on the fewest moduli that hold the product, 1=by K, 2=by norms, 0=as configured                     |
+| LIBXSTREAM_OZAKI_WINDOWS  | (auto)  | Sch.2: most exponent windows per row of A and column of B, one GEMM per pair into the same C; see below                 |
+| LIBXSTREAM_OZAKI_GRADE    | (K)     | Sch.2: accuracy target, the error below GRADE x u x \|A\|\|B\| (u the unit roundoff), 0=off; see below                  |
+| LIBXSTREAM_OZAKI_GRADE_ELEM | 1     | Sch.2: per-element certificate where the statistics fail: 0=none, 1=vector units, 2=one more GEMM (matrix engines) |
 
 Under OZAKI=3, a positive `OZAKI_TRIM` applies to Scheme 1 only; a
 negative one applies to both schemes. There is no unbounded
@@ -105,6 +108,33 @@ and adds a device-to-host readback per panel; a cached operand is bounded by
 its width alone. All reconstruct the same exact integer, hence the accuracy is
 the configured count's. `OZAKI_BF16` and warp-group MMA keep the configured
 count.
+
+Scheme 2 aligns each row of A and each column of B to its largest exponent
+and keeps one significand width below it, so a row or column spanning more
+binades than that loses its small entries, whatever the modulus count: a
+negative `OZAKI_TRIM` adds moduli but no bits. `LIBXSTREAM_OZAKI_WINDOWS=n`
+takes each as n windows of that width, one below the other, and runs the GEMM
+once per pair of windows (p of A, q of B) with p + q below n, into the same C:
+n(n+1)/2 GEMMs, 3 for n=2. A pair contributes 2^-(p+q) widths of the aligned
+product, which is why the deeper pairs are left out.
+
+`LIBXSTREAM_OZAKI_GRADE` certifies the result per K-group and N-panel: the
+preprocessing also counts how far each row of A and each column of B lies
+below its alignment, which bounds the error of the truncation from above and
+\|A\|\|B\| from below. Data the bound admits takes one window, and the
+certificate costs nothing measurable. Otherwise the panel takes the fewest
+windows that meet the target (up to `LIBXSTREAM_OZAKI_WINDOWS`, 3 by default),
+else the device's BLAS computes it (`LIBXSTREAM_BLAS`), else the call declines,
+and the caller's native GEMM computes C (LIBXS counts these as `native`). The
+default target, K, is the bound of a native GEMM; 0 disables the certificate,
+and then `LIBXSTREAM_OZAKI_WINDOWS` is the count (1 by default). A bound from
+row and column statistics cannot see which entries meet, which is why a panel
+they fail is checked per element before anything else
+(`LIBXSTREAM_OZAKI_GRADE_ELEM`): on the vector units, or as one more GEMM of
+the stacked operands [\|A\|; F_A] and [\|B\|, F_B] (F the nonzero pattern) on
+the matrix engines, which costs four times the GEMM at one window. With beta, a panel that fails after an earlier panel has
+updated host C, and without a device BLAS, takes the most windows and warns
+that it is not certified.
 
 ### Scheme 2 (CRT)
 
