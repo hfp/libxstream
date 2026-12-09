@@ -84,7 +84,7 @@ Scheme 2, and in fp32 on other devices Scheme 1.
 | LIBXSTREAM_OZAKI_CERTIFY  | 1       | Sch.2: run the GEMM on the fewest moduli that hold the product, 1=by K, 2=by norms, 0=as configured                     |
 | LIBXSTREAM_OZAKI_WINDOWS  | (auto)  | Sch.2: most exponent windows per row of A and column of B, one GEMM per pair into the same C; see below                 |
 | LIBXSTREAM_OZAKI_GRADE    | (K)     | Sch.2: accuracy target, the error below GRADE x u x \|A\|\|B\| (u the unit roundoff), 0=off; see below                  |
-| LIBXSTREAM_OZAKI_GRADE_ELEM | 1     | Sch.2: per-element certificate where the statistics fail: 0=none, 1=vector units, 2=one more GEMM (matrix engines) |
+| LIBXSTREAM_OZAKI_GRADE_ELEM | 2     | Sch.2: per-element certificate where the statistics fail: 0=none, 1=vector units, 2=one more GEMM (matrix engines) |
 
 Under OZAKI=3, a positive `OZAKI_TRIM` applies to Scheme 1 only; a
 negative one applies to both schemes. There is no unbounded
@@ -130,11 +130,12 @@ default target, K, is the bound of a native GEMM; 0 disables the certificate,
 and then `LIBXSTREAM_OZAKI_WINDOWS` is the count (1 by default). A bound from
 row and column statistics cannot see which entries meet, which is why a panel
 they fail is checked per element before anything else
-(`LIBXSTREAM_OZAKI_GRADE_ELEM`): on the vector units, or as one more GEMM of
-the stacked operands [\|A\|; F_A] and [\|B\|, F_B] (F the nonzero pattern) on
-the matrix engines, which costs four times the GEMM at one window. With beta, a panel that fails after an earlier panel has
-updated host C, and without a device BLAS, takes the most windows and warns
-that it is not certified.
+(`LIBXSTREAM_OZAKI_GRADE_ELEM`): by default as one more GEMM of the stacked
+operands [\|A\|; F_A] and [\|B\|, F_B] (F the nonzero pattern) on the matrix
+engines, which costs four times the GEMM at one window, else on the vector
+units. With beta, a panel that fails after an earlier panel has updated host
+C, and without a device BLAS, takes the most windows and warns that it is not
+certified.
 
 ### Scheme 2 (CRT)
 

@@ -393,7 +393,8 @@ struct libxstream_ozaki_t {
   const char* native;
   /**
    * The per-element certificate (LIBXSTREAM_OZAKI_GRADE_ELEM): none (0), on the vector units (1),
-   * or as one more GEMM of stacked operands on the matrix engines (2), which falls back to 1.
+   * or as one more GEMM of stacked operands on the matrix engines (2, the default), which falls
+   * back to 1.
    */
   int grade_kind;
   /* Its kernels, compiled on first use: built (1), not yet (0), or failed (-1). */

@@ -2025,7 +2025,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
           ctx->grade = (NULL != env_grade && '\0' != *env_grade) ? atof(env_grade) : -1.0;
           if (0 > ctx->grade) ctx->grade = -1.0; /* K, the native GEMM's bound */
           { const char *const env_elem = getenv("LIBXSTREAM_OZAKI_GRADE_ELEM");
-            ctx->grade_kind = (NULL != env_elem && '\0' != *env_elem) ? LIBXS_CLMP(atoi(env_elem), 0, 2) : 1;
+            ctx->grade_kind = (NULL != env_elem && '\0' != *env_elem) ? LIBXS_CLMP(atoi(env_elem), 0, 2) : 2;
           }
           if (0 != ctx->grade) {
             coff = libxstream_ozaki_append(coff, sizeof(build_params),

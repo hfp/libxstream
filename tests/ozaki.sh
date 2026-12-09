@@ -33,8 +33,8 @@
 # both operands, is a failure rather than a pass that never left the configured
 # count. The accuracy certificate (LIBXSTREAM_OZAKI_GRADE) runs there as well, on
 # exponents spread per element (EVIL=-16): the statistics of rows and columns
-# certify no window count, the per-element certificate does (on the vector units,
-# and as one more GEMM under LIBXSTREAM_OZAKI_GRADE_ELEM=2, with the same result),
+# certify no window count, the per-element certificate does (as one more GEMM,
+# and on the vector units under LIBXSTREAM_OZAKI_GRADE_ELEM=1, with the same result),
 # and a run that it does not, or whose componentwise grade is not below K, is a
 # failure.
 #
@@ -123,7 +123,7 @@ cases() {
     if [ "LIBXSTREAM_NV" = "${VAR}" ] && [ 4 = "${LEVEL}" ]; then CERT="${CERT} LIBXSTREAM_OZAKI_WGMMA=0"; fi
     echo "oz2cert_${TAG}${LEVEL}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_CERTIFY=2 ${CERT}|${N}"
     # the accuracy certificate on exponents spread per element: per element, two windows
-    echo "oz2grade_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 ${CERT}|${N}"
+    echo "oz2grade_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=1 ${CERT}|${N}"
     echo "oz2grade_gemm_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=2 ${CERT}|${N}"
     # without a level the sample test-compiles the builtins; unsigned residues leave MFMA, not WMMA
     if [ "LIBXSTREAM_AMD" = "${VAR}" ]; then
