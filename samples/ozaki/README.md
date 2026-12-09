@@ -378,7 +378,7 @@ With `transb`, B is uploaded whole. The panel slots are `OZAKI_NSLOTS`
 | NREPEAT       | 1       | Number of benchmark repetitions                                                    |
 | OZAKI_VERBOSE | 0       | 0=silent, non-zero=notes and warnings, 3+=all, negative=all                        |
 | GRADE         | 0       | Componentwise grade of every result (non-zero=on)                                  |
-| EVIL          | 0       | Per-column exponent span of 2n binades (n>0 only)                                  |
+| EVIL          | 0       | Exponent span: n>0 per column over 2n binades, n<0 per element over -n binades      |
 | TAME          | 0       | Keep n mantissa bits of A and B, clear the rest                                    |
 | XREF          | 0       | Compensated reference on n rows (negative=all)                                     |
 | OZAKI_SCRATCH | 0       | Non-zero=supply caller-owned device scratch (ozaki_scratch_size/ozaki_scratch_set) |
