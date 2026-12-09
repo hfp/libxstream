@@ -401,10 +401,12 @@ struct libxstream_ozaki_t {
   cl_kernel kern_grade_elem, kern_grade_stack, kern_grade_check;
   int grade_elem;
   /**
-   * Parts of GEMMs (K-group and panel) by how they were certified: windows > 1 by the statistics,
-   * per element, the device's BLAS, none.
+   * Parts of GEMMs (K-group and panel) the certificate graded: all of them, then by outcome:
+   * windows from the statistics, windows per element, the device's BLAS, declined to the native
+   * GEMM, not certified. Reported at teardown (libxstream_ozaki_destroy) with the most windows.
    */
-  size_t ngraded[4];
+  size_t ngraded[6];
+  int nwin_peak;
   int pb; /* CRT modulus batching factor (compiled into kernel) */
   int hier; /* Hierarchical CRT: two-level Garner (compiled into kernel) */
   int crt_hier; /* resolved hierarchical reconstruction, as compiled */

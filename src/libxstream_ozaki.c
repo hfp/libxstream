@@ -2460,6 +2460,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
 LIBXSTREAM_API_INTERN void libxstream_ozaki_destroy(libxstream_ozaki_t* ctx)
 {
   if (NULL != ctx) {
+    if (0 != ctx->verbosity && 0 != ctx->ngraded[0]) { /* parts by how the certificate settled them */
+      fprintf(stderr, "INFO OZAKI: certificate parts=%lu stats=%lu elem=%lu blas=%lu native=%lu none=%lu windows=%i\n",
+        (unsigned long)ctx->ngraded[0], (unsigned long)ctx->ngraded[1], (unsigned long)ctx->ngraded[2],
+        (unsigned long)ctx->ngraded[3], (unsigned long)ctx->ngraded[4], (unsigned long)ctx->ngraded[5], ctx->nwin_peak);
+    }
     { /* the complex path's workspace outlives its calls, so it is released here */
       int slot;
       for (slot = 0; slot < (int)(sizeof(ctx->zwork.ptr) / sizeof(*ctx->zwork.ptr)); ++slot) {

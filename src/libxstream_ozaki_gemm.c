@@ -1492,7 +1492,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
           if (EXIT_SUCCESS == result && 0 == cache_hit_b) result = libxstream_stream_sync(stream_b);
           if (EXIT_SUCCESS == result) {
             nwin = libxstream_ozaki_grade(ctx, grade_a, grade_b, K_len, crt_var->trunc, grade_target, nwin_cert, n_kgroups);
-            if (1 < nwin) ++ctx->ngraded[0];
+            ++ctx->ngraded[0];
+            if (0 < nwin) ++ctx->ngraded[1];
           }
           /* Per element where the statistics fail, from the operands still on the device. */
           if (EXIT_SUCCESS == result && 0 == nwin && NULL != d_ag && NULL != d_bg && 0 != ctx->grade_kind) {
@@ -1507,9 +1508,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
               nwin = libxstream_ozaki_grade_elem(ctx, stream, d_ak, M, K_len, lda, ta, d_bk, N_len, ldb, tb, d_expa_g,
                 d_expb_s, d_need, width, grade_target, nwin_cert, n_kgroups);
             }
-            if (0 < nwin) ++ctx->ngraded[1];
+            if (0 < nwin) ++ctx->ngraded[2];
           }
-          if (0 < nwin) npairs_pj[pj] = nwin * (nwin + 1) / 2;
+          if (0 < nwin) {
+            npairs_pj[pj] = nwin * (nwin + 1) / 2;
+            if (ctx->nwin_peak < nwin) ctx->nwin_peak = nwin;
+          }
           else if (EXIT_SUCCESS == result) {
             const int native_ok = (NULL != d_ag && NULL != d_bg && (0.0 == beta || 0 == dev));
             if (0 > devblas && 0 != native_ok) {
@@ -1527,7 +1531,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
                   beta, (char*)d_cg + cp_off, ldc);
               }
               npairs_pj[pj] = 0;
-              ++ctx->ngraded[2];
+              ++ctx->ngraded[3];
               if (0 > ctx->verbosity || 2 < ctx->verbosity) {
                 fprintf(stderr, "INFO OZAKI: panel %d of %d computed by the device's BLAS (%s)\n", pj + 1, npanels,
                   EXIT_SUCCESS == result ? "done" : "failed");
@@ -1535,13 +1539,15 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
             }
             else if (0 == dev && (0 == nd2h || 0.0 == beta)) {
               decline = 1;
+              ++ctx->ngraded[4];
             }
             else { /* the most windows, uncertified */
               npairs_pj[pj] = nwin_cert * (nwin_cert + 1) / 2;
-              if (0 == ctx->ngraded[3] && 0 != ctx->verbosity) {
+              if (ctx->nwin_peak < nwin_cert) ctx->nwin_peak = nwin_cert;
+              if (0 == ctx->ngraded[5] && 0 != ctx->verbosity) {
                 fprintf(stderr, "WARN OZAKI: accuracy not certified (no device BLAS, C already updated)\n");
               }
-              ++ctx->ngraded[3];
+              ++ctx->ngraded[5];
             }
           }
           if (0 == decline && npairs_g < npairs_pj[pj]) npairs_g = npairs_pj[pj];

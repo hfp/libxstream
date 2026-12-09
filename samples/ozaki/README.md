@@ -135,7 +135,9 @@ operands [\|A\|; F_A] and [\|B\|, F_B] (F the nonzero pattern) on the matrix
 engines, which costs four times the GEMM at one window, else on the vector
 units. With beta, a panel that fails after an earlier panel has updated host
 C, and without a device BLAS, takes the most windows and warns that it is not
-certified.
+certified. With `OZAKI_VERBOSE`, the context reports at teardown how the
+certificate settled its parts (statistics, per element, BLAS, native, none)
+and the most windows a part took.
 
 ### Scheme 2 (CRT)
 
