@@ -135,7 +135,9 @@ operands [\|A\|; F_A] and [\|B\|, F_B] (F the nonzero pattern) on the matrix
 engines, which costs four times the GEMM at one window, else on the vector
 units. With beta, a panel that fails after an earlier panel has updated host
 C, and without a device BLAS, takes the most windows and warns that it is not
-certified.
+certified. With `OZAKI_VERBOSE`, the context reports at teardown how the
+certificate settled its parts (statistics, per element, BLAS, native, none)
+and the most windows a part took.
 
 ### Scheme 2 (CRT)
 
@@ -155,7 +157,7 @@ certified.
 | LIBXSTREAM_OZAKI_COMPLEX_3M_MIN | (auto)  | Cube root of M*N*K from which auto takes 3M (1024 coherent, 4096 discrete)                                                           |
 | LIBXSTREAM_OZAKI_SWIZZLE        | 0       | Work-group rasterization width (0=launch order)                                                                                      |
 | LIBXSTREAM_OZAKI_KCHUNK         | 0       | Unfused GEMM in launches of this many K (0=all of K at once), rounded up to the K-step; see below                                    |
-| LIBXSTREAM_OZAKI_PERSIST        | (auto)  | Shared-load MFMA GEMM: work-groups per CU taking (modulus, tile) units in turn; <0: in all, 0: one per tile; auto: 1 if direct loads |
+| LIBXSTREAM_OZAKI_PERSIST        | (auto)  | Unfused GEMM: work-groups per CU taking (modulus, tile) units in turn; <0: in all, 0: one per tile; auto: 1 on NVIDIA and for the shared-load MFMA GEMM with direct loads, else 0 |
 | LIBXSTREAM_OZAKI_PINGPONG       | 0       | Shared-load MFMA GEMM with direct loads: half the waves run a phase behind, matrix instructions against loads                        |
 | LIBXSTREAM_OZAKI_NOBOUNDS       | 0       | Drop output range checks (whole-tile shapes only)                                                                                    |
 | LIBXSTREAM_OZAKI_ALPHA_ONE      | 0       | Specialize the GEMM for alpha=1                                                                                                      |
@@ -221,7 +223,8 @@ The complex variables take effect through the LIBXS interceptor
 | LIBXSTREAM_OZAKI_WGMMA_RESIDE     | (auto)  | Sch.2: tiles per SM below which 128x128 runs two per SM (0=off)                                                 |
 | LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT | 2.5E8   | Sch.2: bound on M*K*tiles per SM for 128x128 (0=no bound)                                                       |
 | LIBXSTREAM_OZAKI_MAXNREG          | 0       | Sch.2 wgmma: registers per thread of the GEMM (0=derived)                                                       |
-| LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1)                                            |
+| LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1); tcgen05 ignores it (A by bulk copy into shared memory) |
+| LIBXSTREAM_OZAKI_TC_WS            | 0       | tcgen05: a producer and an issuer warp of their own, and two accumulators, so a unit's MMAs overlap the previous unit's readout |
 | LIBXSTREAM_OZAKI_BVNNI            | 1       | Sch.2: pre-interleave B so each operand is one aligned uint. Not with wgmma or LIBXSTREAM_OZAKI_BKMAJOR         |
 | LIBXSTREAM_OZAKI_BKMAJOR          | 0       | Sch.2 without wgmma: transpose B to [N][K] instead (see below)                                                  |
 | LIBXSTREAM_OZAKI_BKLANE           | (auto)  | Sch.2: lanes of the B preparation along K, where B's layout runs along K (not plain, not blocked); auto: MFMA   |
@@ -252,8 +255,8 @@ The wide tile is also kept once M\*K\*(tiles per SM) exceeds
 bound.
 
 `LIBXSTREAM_OZAKI_TCGEN05=1` takes the warp-group tile with the fifth-generation
-instructions (`tcgen05`, accumulators in tensor memory, A from registers
-through tensor memory, B by bulk copies). int8 needs `sm_100a` (not
+instructions (`tcgen05`, accumulators in tensor memory, A and B by bulk
+copies into shared memory, one thread issuing). int8 needs `sm_100a` (not
 `sm_103a`), `OZAKI_BF16=1` runs on every part with tensor memory. It is on
 by default from `LIBXSTREAM_NV=5` (compute capability 10.x and 11.x, e.g.,
 B200, GB200, B300) and a request below; it is not probed: a failed patch
