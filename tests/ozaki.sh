@@ -182,10 +182,10 @@ cases() {
       echo "oz2int8_tcgen05wide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
       echo "oz2int8_tcgen05persist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       echo "oz2int8_tcgen05refill_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_WGMMA_KU=1|${N}"
-      echo "oz2int8_tcgen05ws_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=1|${N}"
-      echo "oz2int8_tcgen05wswide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=1 ${WIDE}|${N}"
-      echo "oz2int8_tcgen05wspersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
-      echo "oz2int8_tcgen05wsrefill_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=1 LIBXSTREAM_OZAKI_WGMMA_KU=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      echo "oz2int8_tcgen05loop_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0|${N}"
+      echo "oz2int8_tcgen05loopwide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0 ${WIDE}|${N}"
+      echo "oz2int8_tcgen05looppersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      echo "oz2int8_tcgen05looprefill_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0 LIBXSTREAM_OZAKI_WGMMA_KU=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
     fi
     if [ -n "${TC}" ]; then
       # level 6 takes bf16 by default, and without a level the carrier probe decides 5 or 6;
@@ -208,6 +208,19 @@ cases() {
       echo "oz2bf16_tcgen05ws_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       echo "oz2bf16u8_tcgen05ws_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       echo "oz2bf16_tcgen05wswide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=1 ${WIDE}|${N}"
+      # accumulators by turns within a unit (TC_WS=2): K long enough that each is folded more than once,
+      # an odd and an even number of segments (258 of K each unsigned, 1032 symmetric); "M N K"
+      echo "oz2bf16u8_tcgen05ws2_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=2 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      if [ 256 = "${N}" ]; then
+        TCK="OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3"
+        echo "oz2bf16u8_tcgen05_k1088_double|${TCK}|128 128 1088"
+        echo "oz2bf16u8_tcgen05ws_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=1|128 128 1088"
+        echo "oz2bf16u8_tcgen05ws2_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 1088"
+        echo "oz2bf16u8_tcgen05ws2_k832_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 832"
+        echo "oz2bf16u8_tcgen05ws2wide_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2 ${WIDE}|128 256 1088"
+        echo "oz2bf16u8_tcgen05ws2refill_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2 LIBXSTREAM_OZAKI_WGMMA_KU=1|128 128 1088"
+        echo "oz2bf16_tcgen05ws2_k2112_double|${TCK} LIBXSTREAM_OZAKI_SYMRES=1 LIBXSTREAM_OZAKI_TC_WS=2|128 128 2112"
+      fi
     fi
   done
 }
@@ -339,12 +352,17 @@ for SPEC in ${GPUS}; do
       # unpatched, the fifth generation spins on mbarriers nothing arrives at, hence a step budget,
       # which ends the run by an abort: without a core file, and without the shell reporting it
       # shellcheck disable=SC2086
-      { (ulimit -c 0 && exec env ${SETENV} VGPU_MAX_STEPS="${PRIME_STEPS:-20000000}" "${BIN}/ozaki.x" "${N}" > "${PRIME}" 2>&1); } 2> /dev/null
+      { (ulimit -c 0 && exec env ${SETENV} VGPU_MAX_STEPS="${PRIME_STEPS:-20000000}" "${BIN}/ozaki.x" ${N} > "${PRIME}" 2>&1); } 2> /dev/null
       SPLICED=0
       # the register cap the library would splice in: explicit, or what a warp-specialized work-group
-      # of ten warps leaves (registers go to warps in groups of four, 65536 / (12 * 32) rounded to 8)
+      # of ten warps leaves (registers go to warps in groups of four, 65536 / (12 * 32) rounded to 8);
+      # tcgen05 is warp-specialized when asked, else by default with the int8 carrier
       MAXNREG=$(value LIBXSTREAM_OZAKI_MAXNREG "${SETENV}")
-      if [ -z "${MAXNREG}" ] && [ -n "$(value LIBXSTREAM_OZAKI_TC_WS "${SETENV}")" ]; then MAXNREG=168; fi
+      WS=$(value LIBXSTREAM_OZAKI_TC_WS "${SETENV}")
+      if [ -z "${WS}" ] && [ -n "$(value LIBXSTREAM_OZAKI_TCGEN05 "${SETENV}")" ] \
+        && [ -z "$(value OZAKI_BF16 "${SETENV}")" ]; then WS=1;
+      fi
+      if [ -z "${MAXNREG}" ] && [ -n "${WS}" ] && [ "0" != "${WS}" ]; then MAXNREG=168; fi
       while read -r PTX; do
         if "${BIN}/ozaki_splice.x" "${PTX}" "${PTX}" gemm_crt_fused "${MAXNREG:-0}" >> "${PRIME}" 2>&1; then
           SPLICED=$((SPLICED + 1))
@@ -359,7 +377,7 @@ for SPEC in ${GPUS}; do
     if [ -z "${RESULT}" ] && [ "local" = "${GPU}" ]; then
       CODE=0
       # shellcheck disable=SC2086
-      (cd "${DUMPDIR:-.}" && exec env ${SETENV} ${DUMPENV} "${BIN}/ozaki.x" "${N}") > "${LOG}" 2>&1 || CODE=$?
+      (cd "${DUMPDIR:-.}" && exec env ${SETENV} ${DUMPENV} "${BIN}/ozaki.x" ${N}) > "${LOG}" 2>&1 || CODE=$?
     elif [ -z "${RESULT}" ]; then
       printf '%s|ozaki.x|%s|%s\n' "${NAME}" "${SETENV} ${DUMPENV}" "${N}" > "${BIN}/case"
       (cd "${DUMPDIR:-.}" && CASES="" CASELIST=${BIN}/case exec "${ROOT}/scripts/tool_collect.sh" count "${BIN}/out") > /dev/null 2>&1

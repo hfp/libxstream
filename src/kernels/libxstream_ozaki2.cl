@@ -1501,7 +1501,13 @@
  * OZAKI_TC_WS (unfused): warp-specialized. Two warps more than the tile
  * takes, one to produce and one to issue, and two accumulators in tensor memory, so the
  * MMAs of one unit run while the tile's warps drain the previous one (see gemm_crt_fused).
+ * OZAKI_TC_WS=2 (bf16 carrier): the accumulators take turns within a unit instead, one
+ * fold segment each, so the MMAs run while the tile's warps fold the other accumulator.
  */
+#   if defined(OZAKI_TC_WS) && (2 == OZAKI_TC_WS) && !(defined(OZAKI_BF16) && (OZAKI_BF16))
+#     undef OZAKI_TC_WS
+#     define OZAKI_TC_WS 1 /* no folds to overlap */
+#   endif
 #   if defined(OZAKI_TC_WS) && (OZAKI_TC_WS) && defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
 #     define OZAKI_TC_NACC 2
 #   else
@@ -1718,6 +1724,35 @@
             } \
             __asm__ volatile("// SPLICE tcgen05.st.sync.aligned.16x256b.x8.b32 [%0], {%1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31, %32};" \
               :: "r"((RL) + fb_ * 64), "r"(v_[0]), "r"(v_[1]), "r"(v_[2]), "r"(v_[3]), "r"(v_[4]), "r"(v_[5]), "r"(v_[6]), "r"(v_[7]), "r"(v_[8]), "r"(v_[9]), "r"(v_[10]), "r"(v_[11]), "r"(v_[12]), "r"(v_[13]), "r"(v_[14]), "r"(v_[15]), "r"(v_[16]), "r"(v_[17]), "r"(v_[18]), "r"(v_[19]), "r"(v_[20]), "r"(v_[21]), "r"(v_[22]), "r"(v_[23]), "r"(v_[24]), "r"(v_[25]), "r"(v_[26]), "r"(v_[27]), "r"(v_[28]), "r"(v_[29]), "r"(v_[30]), "r"(v_[31]) : "memory"); \
+          } \
+          __asm__ volatile("// SPLICE tcgen05.wait::st.sync.aligned;" ::: "memory"); \
+        } while (0)
+/* Fold accumulator RX into RY, both reduced (each below the modulus, so their sum is exact), eight blocks at a time. */
+#     define OZAKI_TC_FOLD2_BODY(RX, RY, PIDX) \
+        do { \
+          int fb_, fj_; \
+          UNROLL_FORCE(RTN / 8) for (fb_ = 0; fb_ < RTN / 8; ++fb_) { \
+            int4 x_[8], y_[8]; \
+            uint w_[32]; \
+            OZAKI_TC_LOAD8((RX) + fb_ * 64, x_); \
+            OZAKI_TC_LOAD8((RY) + fb_ * 64, y_); \
+            UNROLL_FORCE(8) for (fj_ = 0; fj_ < 8; ++fj_) { \
+              uint r0_, r1_, r2_, r3_, s0_, s1_, s2_, s3_; \
+              OZAKI_MOD_REDUCE_ELEM(x_[fj_].x, (PIDX), r0_); \
+              OZAKI_MOD_REDUCE_ELEM(x_[fj_].y, (PIDX), r1_); \
+              OZAKI_MOD_REDUCE_ELEM(x_[fj_].z, (PIDX), r2_); \
+              OZAKI_MOD_REDUCE_ELEM(x_[fj_].w, (PIDX), r3_); \
+              OZAKI_MOD_REDUCE_ELEM(y_[fj_].x, (PIDX), s0_); \
+              OZAKI_MOD_REDUCE_ELEM(y_[fj_].y, (PIDX), s1_); \
+              OZAKI_MOD_REDUCE_ELEM(y_[fj_].z, (PIDX), s2_); \
+              OZAKI_MOD_REDUCE_ELEM(y_[fj_].w, (PIDX), s3_); \
+              w_[4 * fj_] = (uint)OZAKI_ACC_OF(r0_ + s0_); \
+              w_[4 * fj_ + 1] = (uint)OZAKI_ACC_OF(r1_ + s1_); \
+              w_[4 * fj_ + 2] = (uint)OZAKI_ACC_OF(r2_ + s2_); \
+              w_[4 * fj_ + 3] = (uint)OZAKI_ACC_OF(r3_ + s3_); \
+            } \
+            __asm__ volatile("// SPLICE tcgen05.st.sync.aligned.16x256b.x8.b32 [%0], {%1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31, %32};" \
+              :: "r"((RY) + fb_ * 64), "r"(w_[0]), "r"(w_[1]), "r"(w_[2]), "r"(w_[3]), "r"(w_[4]), "r"(w_[5]), "r"(w_[6]), "r"(w_[7]), "r"(w_[8]), "r"(w_[9]), "r"(w_[10]), "r"(w_[11]), "r"(w_[12]), "r"(w_[13]), "r"(w_[14]), "r"(w_[15]), "r"(w_[16]), "r"(w_[17]), "r"(w_[18]), "r"(w_[19]), "r"(w_[20]), "r"(w_[21]), "r"(w_[22]), "r"(w_[23]), "r"(w_[24]), "r"(w_[25]), "r"(w_[26]), "r"(w_[27]), "r"(w_[28]), "r"(w_[29]), "r"(w_[30]), "r"(w_[31]) : "memory"); \
           } \
           __asm__ volatile("// SPLICE tcgen05.wait::st.sync.aligned;" ::: "memory"); \
         } while (0)
@@ -3900,7 +3935,10 @@ kernel void gemm_crt_fused(
    * other fills. A handoff of accumulator X: the issuer commits its MMAs so far to tc_accf[X],
    * and the tile's warps arrive on tc_acce[X] once they read it; a bf16 fold is a handoff in the
    * middle of a unit. Every unit takes NH handoffs, so where one stands follows from the units
-   * the work-group took (LU), and each role waits on its mbarriers in order.
+   * the work-group took (LU), and each role waits on its mbarriers in order. OZAKI_TC_WS=2 hands
+   * over by fold segment instead: segment S of a unit goes into accumulator S%2, the tile's warps
+   * fold one while the other fills, and the readout folds the last two into one; both roles
+   * count each accumulator's handoffs as they go.
    */
   (void)nb_base; /* every role derives its tile from the unit */
   { const int ngrp = (int)(get_num_groups(0) * get_num_groups(1));
@@ -3914,7 +3952,10 @@ kernel void gemm_crt_fused(
 #endif
     const int nh = 1 + (nr - 1) / nfold;
     const int u0 = (int)get_group_id(0) + (int)get_num_groups(0) * (int)get_group_id(1);
-    int u, lu, pu, r;
+    int u, pu, r;
+#if (2 != OZAKI_TC_WS)
+    int lu;
+#endif
     if (NTM * NTN == sg_id) { /* the producer */
       if (0 == sg_lid) {
         int g = 0;
@@ -3929,6 +3970,76 @@ kernel void gemm_crt_fused(
         }
       }
     }
+#if (2 == OZAKI_TC_WS)
+    else if (NTM * NTN + 1 == sg_id) { /* the issuer: segment S of a unit (NFOLD rounds) into accumulator S%2 */
+      if (0 == sg_lid) {
+        int g = 0, h0 = 0, h1 = 0; /* handoffs of either accumulator so far */
+        for (u = u0; u < nunit; u += ngrp) {
+          int s;
+          for (s = 0; s < nh; ++s) {
+            const int ac = s & 1, r1 = min((s + 1) * nfold, nr);
+            const int hc = (0 == ac ? h0 : h1);
+            const uint ta = tc_taddr + (uint)(ac * BN);
+            if (0 < hc) { /* the tile's warps folded or read what it held */
+              OZAKI_TC_WAIT(tc_acce + ac, (hc - 1) & 1);
+              OZAKI_TC_FENCE_AFTER();
+            }
+            for (r = s * nfold; r < r1; ++r) { /* a unit's first two segments start their accumulators */
+              OZAKI_TC_ISSUE(g + r, 2 > s && s * nfold == r, wg_sb, wg_sa, ta, tc_full, tc_empty);
+            }
+            OZAKI_TC_COMMIT(tc_accf + ac);
+            if (0 == ac) ++h0; else ++h1;
+          }
+          g += nr;
+        }
+      }
+    }
+    else { /* the tile's warps: fold every segment but the last two, which the readout combines */
+      const uint rl = tc_taddr + ((uint)(32 * (sg_id % 4) + 16 * (sg_id / 4)) << 16);
+      int h0 = 0, h1 = 0;
+      for (u = u0; u < nunit; u += ngrp) {
+        int s;
+        pu = u / ntile;
+        OZAKI_TILE_IDX(u - pu * ntile, M, N, ib_idx, jb_idx);
+        for (s = 0; s < nh - 2; ++s) {
+          const int ac = s & 1;
+          const uint ra = rl + (uint)(ac * BN);
+          OZAKI_TC_WAIT(tc_accf + ac, (0 == ac ? h0 : h1) & 1);
+          OZAKI_TC_SYNCWARP();
+          OZAKI_TC_FENCE_AFTER();
+          OZAKI_TC_FOLD_BODY(ra, pu);
+          OZAKI_TC_FENCE_BEFORE();
+          OZAKI_TC_SYNCWARP();
+          if (0 == sg_lid) OZAKI_TC_ARRIVE(tc_acce + ac);
+          if (0 == ac) ++h0; else ++h1;
+        }
+        { /* the readout: the last segment's accumulator folded into the other one's, if two */
+          const int ay = (1 < nh ? ((nh - 2) & 1) : 0), ax = 1 - ay;
+          const uint ry = rl + (uint)(ay * BN);
+          OZAKI_ACC_DECL(acc);
+          int rn;
+          OZAKI_TC_WAIT(tc_accf + ay, (0 == ay ? h0 : h1) & 1);
+          if (1 < nh) OZAKI_TC_WAIT(tc_accf + ax, (0 == ax ? h0 : h1) & 1);
+          OZAKI_TC_SYNCWARP();
+          OZAKI_TC_FENCE_AFTER();
+          if (1 < nh) OZAKI_TC_FOLD2_BODY(rl + (uint)(ax * BN), ry, pu);
+          UNROLL_FORCE(RTN / 8) for (rn = 0; rn < RTN / 8; ++rn) {
+            OZAKI_TC_LOAD8(ry + rn * 64, OZAKI_ACC_FRAGS(acc) + rn * 8);
+          }
+          OZAKI_TC_FENCE_BEFORE();
+          OZAKI_TC_SYNCWARP();
+          if (0 == sg_lid) {
+            OZAKI_TC_ARRIVE(tc_acce + ay);
+            if (1 < nh) OZAKI_TC_ARRIVE(tc_acce + ax);
+          }
+          ++h0;
+          if (1 < nh) ++h1;
+          OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pu,
+            res_base + res_index + OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid) + (long)pu * OZAKI_RES_TILE, racc);
+        }
+      }
+    }
+#else
     else if (NTM * NTN + 1 == sg_id) { /* the issuer */
       if (0 == sg_lid) {
         int g = 0;
@@ -3990,6 +4101,7 @@ kernel void gemm_crt_fused(
         }
       }
     }
+#endif
   }
 #else
   /* the tile's bases are the unit's, which the K-loop reads by name */
