@@ -223,7 +223,7 @@ The complex variables take effect through the LIBXS interceptor
 | LIBXSTREAM_OZAKI_WGMMA_RESIDE     | (auto)  | Sch.2: tiles per SM below which 128x128 runs two per SM (0=off)                                                 |
 | LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT | 2.5E8   | Sch.2: bound on M*K*tiles per SM for 128x128 (0=no bound)                                                       |
 | LIBXSTREAM_OZAKI_MAXNREG          | 0       | Sch.2 wgmma: registers per thread of the GEMM (0=derived)                                                       |
-| LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1); tcgen05: 2 (A via tensor memory) or 3 (A by bulk copy into shared memory, one thread issues) |
+| LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1); tcgen05: 3 (A by bulk copy into shared memory, one thread issues; default) or 2 (A via tensor memory) |
 | LIBXSTREAM_OZAKI_TC_WS            | 0       | tcgen05 with ABLOCK=3: a producer and an issuer warp of their own, and two accumulators, so a unit's MMAs overlap the previous unit's readout |
 | LIBXSTREAM_OZAKI_BVNNI            | 1       | Sch.2: pre-interleave B so each operand is one aligned uint. Not with wgmma or LIBXSTREAM_OZAKI_BKMAJOR         |
 | LIBXSTREAM_OZAKI_BKMAJOR          | 0       | Sch.2 without wgmma: transpose B to [N][K] instead (see below)                                                  |

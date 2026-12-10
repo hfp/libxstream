@@ -1932,11 +1932,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
           }
         }
         /**
-         * A in the fragment layout: one vector load per lane instead of four scalar ones; tcgen05 stores
-         * its own (2), or stages A by bulk copies into shared memory in the blocked layout (3).
+         * A in the fragment layout: one vector load per lane instead of four scalar ones; tcgen05 stages
+         * A by bulk copies into shared memory in the blocked layout (3, default), or stores its own (2).
          */
         { const char *const env_ab = getenv("LIBXSTREAM_OZAKI_ABLOCK");
-          ablock = (0 != ctx->tcgen05) ? ((NULL != env_ab && 3 == atoi(env_ab)) ? 3 : 2)
+          ablock = (0 != ctx->tcgen05) ? ((NULL != env_ab && 2 == atoi(env_ab)) ? 2 : 3)
                                        : ((NULL == env_ab || 0 != atoi(env_ab)) ? 1 : 0);
           ctx->tc_asmem = (3 == ablock) ? 1 : 0;
           if (0 != ablock) {
