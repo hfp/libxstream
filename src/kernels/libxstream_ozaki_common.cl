@@ -162,34 +162,13 @@
  * B, in bands of the instruction's 128 rows. A 16-byte K block holds the band's rows at 16
  * bytes each, so a stage of A is one contiguous run and the descriptor reads 8x16-byte core
  * matrices (LBO the band, SBO 8 rows), either carrier (OZAKI_BS_BLOG). Within a band the rows
- * are permuted as OZAKI_ABLOCK=2 stores them (row 16b+r at 32(b%4)+16(b/4)+r): the MMA writes
- * output row p to lane p, which is where the readout of warp b finds its rows.
+ * are permuted (row 16b+r at 32(b%4)+16(b/4)+r): the MMA writes output row p to lane p, and
+ * warp b reaches only the lanes 32(b%4) onwards, which is where its readout finds its rows.
  */
 # define OZAKI_TC_APERM(ROW) (((ROW) & 15) | (((ROW) >> 2) & 16) | (((ROW) << 1) & 96))
 # define OZAKI_IDX_AS(ROW, COL, K_PAD) \
     (((((((long)(ROW) >> 7) * ((K_PAD) >> OZAKI_BS_BLOG) + ((COL) >> OZAKI_BS_BLOG)) << 7) \
       | OZAKI_TC_APERM((ROW) & 127)) << OZAKI_BS_BLOG) | ((COL) & (OZAKI_BS_BLK - 1)))
-#elif defined(OZAKI_ABLOCK) && (2 == OZAKI_ABLOCK)
-/**
- * OZAKI_ABLOCK=2 (tensor-memory MMA): the fragment a tcgen05.st.16x256b stores, the same
- * 16x32-byte blocks with the bytes a lane holds chosen for it: rows r and r+8 (r = lane/4),
- * eight bytes of K each from 8*(lane%4), i.e., the two 32-bit columns 2*(lane%4) and +1 of
- * both rows. One 16-byte load per lane and instruction, whole sectors, one store per stage.
- */
-# if defined(OZAKI_BF16) && (OZAKI_BF16)
-/* An ELEMENT index, 16 of K per 32 bytes: a register holds two adjacent K, the store's pair. */
-#  define OZAKI_IDX_AS(ROW, COL, K_PAD) \
-    (((((long)(ROW) >> 4) * ((K_PAD) >> 4) + ((COL) >> 4)) << 8) \
-      | ((long)((((ROW) & 7) << 2) | (((COL) & 15) >> 2)) << 3) \
-      | ((long)(((((ROW) >> 3) & 1) << 1) | (((COL) >> 1) & 1)) << 1) \
-      | ((COL) & 1))
-# else
-#  define OZAKI_IDX_AS(ROW, COL, K_PAD) \
-    (((((long)(ROW) >> 4) * ((K_PAD) >> 5) + ((COL) >> 5)) << 9) \
-      | ((long)((((ROW) & 7) << 2) | (((COL) & 31) >> 3)) << 4) \
-      | ((long)(((((ROW) >> 3) & 1) << 1) | (((COL) >> 2) & 1)) << 2) \
-      | ((COL) & 3))
-# endif
 #elif defined(OZAKI_ABLOCK) && (OZAKI_ABLOCK)
 # if defined(OZAKI_BF16) && (OZAKI_BF16)
 /**

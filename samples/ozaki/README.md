@@ -223,8 +223,8 @@ The complex variables take effect through the LIBXS interceptor
 | LIBXSTREAM_OZAKI_WGMMA_RESIDE     | (auto)  | Sch.2: tiles per SM below which 128x128 runs two per SM (0=off)                                                 |
 | LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT | 2.5E8   | Sch.2: bound on M*K*tiles per SM for 128x128 (0=no bound)                                                       |
 | LIBXSTREAM_OZAKI_MAXNREG          | 0       | Sch.2 wgmma: registers per thread of the GEMM (0=derived)                                                       |
-| LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1); tcgen05: 3 (A by bulk copy into shared memory, one thread issues; default) or 2 (A via tensor memory) |
-| LIBXSTREAM_OZAKI_TC_WS            | 0       | tcgen05 with ABLOCK=3: a producer and an issuer warp of their own, and two accumulators, so a unit's MMAs overlap the previous unit's readout |
+| LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1); tcgen05 ignores it (A by bulk copy into shared memory) |
+| LIBXSTREAM_OZAKI_TC_WS            | 0       | tcgen05: a producer and an issuer warp of their own, and two accumulators, so a unit's MMAs overlap the previous unit's readout |
 | LIBXSTREAM_OZAKI_BVNNI            | 1       | Sch.2: pre-interleave B so each operand is one aligned uint. Not with wgmma or LIBXSTREAM_OZAKI_BKMAJOR         |
 | LIBXSTREAM_OZAKI_BKMAJOR          | 0       | Sch.2 without wgmma: transpose B to [N][K] instead (see below)                                                  |
 | LIBXSTREAM_OZAKI_BKLANE           | (auto)  | Sch.2: lanes of the B preparation along K, where B's layout runs along K (not plain, not blocked); auto: MFMA   |
@@ -255,8 +255,8 @@ The wide tile is also kept once M\*K\*(tiles per SM) exceeds
 bound.
 
 `LIBXSTREAM_OZAKI_TCGEN05=1` takes the warp-group tile with the fifth-generation
-instructions (`tcgen05`, accumulators in tensor memory, A from registers
-through tensor memory, B by bulk copies). int8 needs `sm_100a` (not
+instructions (`tcgen05`, accumulators in tensor memory, A and B by bulk
+copies into shared memory, one thread issuing). int8 needs `sm_100a` (not
 `sm_103a`), `OZAKI_BF16=1` runs on every part with tensor memory. It is on
 by default from `LIBXSTREAM_NV=5` (compute capability 10.x and 11.x, e.g.,
 B200, GB200, B300) and a request below; it is not probed: a failed patch

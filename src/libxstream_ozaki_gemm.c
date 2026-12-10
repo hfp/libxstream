@@ -458,18 +458,9 @@ static int libxstream_ozaki_wgmma_depth(const libxstream_ozaki_t* ctx, int tm, i
   int wku_r;
   if (NULL != defer) *defer = dfr;
   if (NULL != stages) *stages = stg;
-  if (0 != ctx->tcgen05 && 0 != ctx->tc_asmem) { /* tensor memory holds the accumulators only, both rings share local memory */
+  if (0 != ctx->tcgen05) { /* tensor memory holds the accumulators only, both rings share local memory */
     wku_r = (0 != ku_pin) ? ku_pin : 16;
     while (1 < wku_r && LIBXSTREAM_OZAKI_TC_RING_MAX < (size_t)stg * (tn + tm) * wku_r * ctx->bk_pre) wku_r >>= 1;
-  }
-  else if (0 != ctx->tcgen05) {
-    const int ncols = (128 >= tn) ? 256 : 512;
-    wku_r = (0 != ku_pin) ? ku_pin : 16;
-    while (1 < wku_r && (ncols < tn + stg * wku_r * ctx->bk_pre / 4
-      || LIBXSTREAM_OZAKI_WGMMA_RING_MAX < (size_t)stg * tn * wku_r * ctx->bk_pre))
-    {
-      wku_r >>= 1;
-    }
   }
   else { /* static local memory up to what the probe validated, shared by resident work-groups */
     const size_t ring_max = (0 != libxstream_ozaki_wgmma_resident(ctx, tm, tn)) ? (LIBXSTREAM_OZAKI_WGMMA_RING_MAX / 2) : LIBXSTREAM_OZAKI_WGMMA_RING_MAX;

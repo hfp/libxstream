@@ -1933,12 +1933,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         }
         /**
          * A in the fragment layout: one vector load per lane instead of four scalar ones; tcgen05 stages
-         * A by bulk copies into shared memory in the blocked layout (3, default), or stores its own (2).
+         * A by bulk copies into shared memory in the blocked layout of B (3).
          */
         { const char *const env_ab = getenv("LIBXSTREAM_OZAKI_ABLOCK");
-          ablock = (0 != ctx->tcgen05) ? ((NULL != env_ab && 2 == atoi(env_ab)) ? 2 : 3)
-                                       : ((NULL == env_ab || 0 != atoi(env_ab)) ? 1 : 0);
-          ctx->tc_asmem = (3 == ablock) ? 1 : 0;
+          ablock = (0 != ctx->tcgen05) ? 3 : ((NULL == env_ab || 0 != atoi(env_ab)) ? 1 : 0);
           if (0 != ablock) {
             coff = libxstream_ozaki_append(coff, sizeof(build_params),
               LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_ABLOCK=%i", ablock));
@@ -2053,7 +2051,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_UNFUSE=1"));
           { /* warp-specialized tcgen05 (opt-in): needs A in shared memory and the unfused GEMM */
             const char *const env_ws = getenv("LIBXSTREAM_OZAKI_TC_WS");
-            ctx->tc_ws = (0 != ctx->tc_asmem && NULL != env_ws && 0 != atoi(env_ws)) ? 1 : 0;
+            ctx->tc_ws = (0 != ctx->tcgen05 && NULL != env_ws && 0 != atoi(env_ws)) ? 1 : 0;
             if (0 != ctx->tc_ws) {
               coff = libxstream_ozaki_append(coff, sizeof(build_params),
                 LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TC_WS=1"));
