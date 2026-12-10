@@ -1543,9 +1543,14 @@
 #   define OZAKI_TC_IDESC \
       (((uint)OZAKI_TC_DFMT << 4) | ((uint)OZAKI_TC_EFMT << 7) | ((uint)OZAKI_TC_EFMT << 10) \
         | ((uint)(BN >> 3) << 17) | ((uint)(BM >> 4) << 24))
-/* Shared-memory descriptor without the address: LBO and SBO as for wgmma, version bit 46. */
-#   define OZAKI_TC_BDESC (((ulong)1 << 46) | ((ulong)8 << 32) | ((ulong)(BN) << 16))
-#   define OZAKI_TC_ADESC (((ulong)1 << 46) | ((ulong)8 << 32) | ((ulong)(BM) << 16))
+/**
+ * Shared-memory descriptor as two 32-bit words: the low word holds the address (bits 4-17
+ * in 0-13) and the SBO (BN or BM 16-byte rows), the high word the LBO and version bit 46.
+ * Shared memory ends below 256 KB, so an address field plus an offset within it never
+ * carries into the SBO, and the descriptor needs no 64-bit arithmetic.
+ */
+#   define OZAKI_TC_DESC_HI ((1u << 14) | 8u)
+#   define OZAKI_TC_DESC_LO(ADDR, SBO) ((((uint)(size_t)(ADDR) >> 4) & 16383u) | ((uint)(SBO) << 16))
 /* Arrivals that complete "full": the one producing thread (the copies complete it by their bytes). */
 #   define OZAKI_TC_NFULL 1u
 #   define OZAKI_TC_STR(X) OZAKI_WGMMA_STR(X)
@@ -1628,17 +1633,16 @@
 #   define OZAKI_TC_ISSUE(G, FIRST, SB, SA, TADDR, FULL, EMPTY) \
       do { \
         const int si_ = (G) % OZAKI_WGMMA_STAGES; \
-        const ulong ad_ = OZAKI_TC_ADESC, bd_ = OZAKI_TC_BDESC; \
+        const uint al_ = OZAKI_TC_DESC_LO((SA) + si_ * OZAKI_TC_WASZ, BM); \
+        const uint bl_ = OZAKI_TC_DESC_LO((SB) + si_ * WBSZ, BN); \
         int ci_; \
         OZAKI_TC_WAIT((FULL) + si_, ((G) / OZAKI_WGMMA_STAGES) & 1); \
         OZAKI_TC_FENCE_AFTER(); \
         UNROLL_FORCE(OZAKI_TC_WBB / 32) for (ci_ = 0; ci_ < OZAKI_TC_WBB / 32; ++ci_) { \
-          __asm__ volatile("// SPLICE { .reg .b64 %%a, %%d; .reg .pred %%p; shr.u64 %%a, %1, 4; and.b64 %%a, %%a, 16383;" \
-            " or.b64 %%a, %%a, %2; shr.u64 %%d, %3, 4; and.b64 %%d, %%d, 16383; or.b64 %%d, %%d, %4;" \
-            " setp.ne.u32 %%p, %5, 0; tcgen05.mma.cta_group::1." OZAKI_TC_KIND " [%0], %%a, %%d, %6, %%p; }" \
-            :: "r"(TADDR), "l"((SA) + si_ * OZAKI_TC_WASZ + ci_ * 2 * BM), "l"(ad_), \
-               "l"((SB) + si_ * WBSZ + ci_ * 2 * BN), "l"(bd_), "r"((uint)(0 == (FIRST) || 0 != ci_)), \
-               "r"((uint)OZAKI_TC_IDESC) : "memory"); \
+          __asm__ volatile("// SPLICE { .reg .b64 %%a, %%d; .reg .pred %%p; mov.b64 %%a, {%1, %3}; mov.b64 %%d, {%2, %3};" \
+            " setp.ne.u32 %%p, %4, 0; tcgen05.mma.cta_group::1." OZAKI_TC_KIND " [%0], %%a, %%d, %5, %%p; }" \
+            :: "r"(TADDR), "r"(al_ + ci_ * 2 * BM), "r"(bl_ + ci_ * 2 * BN), "r"(OZAKI_TC_DESC_HI), \
+               "r"((uint)(0 == (FIRST) || 0 != ci_)), "r"((uint)OZAKI_TC_IDESC) : "memory"); \
         } \
         __asm__ volatile("// SPLICE tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%0];" \
           :: "l"((EMPTY) + si_) : "memory"); \

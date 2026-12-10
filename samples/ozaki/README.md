@@ -224,7 +224,7 @@ The complex variables take effect through the LIBXS interceptor
 | LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT | 2.5E8   | Sch.2: bound on M*K*tiles per SM for 128x128 (0=no bound)                                                       |
 | LIBXSTREAM_OZAKI_MAXNREG          | 0       | Sch.2 wgmma: registers per thread of the GEMM (0=derived)                                                       |
 | LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1); tcgen05 ignores it (A by bulk copy into shared memory) |
-| LIBXSTREAM_OZAKI_TC_WS            | 0       | tcgen05: a producer and an issuer warp of their own, and two accumulators, so a unit's MMAs overlap the previous unit's readout |
+| LIBXSTREAM_OZAKI_TC_WS            | int8    | tcgen05: a producer and an issuer warp of their own, and two accumulators, so a unit's MMAs overlap the previous unit's readout; default with the int8 carrier, not with bf16 (its folds pause the issuer) |
 | LIBXSTREAM_OZAKI_BVNNI            | 1       | Sch.2: pre-interleave B so each operand is one aligned uint. Not with wgmma or LIBXSTREAM_OZAKI_BKMAJOR         |
 | LIBXSTREAM_OZAKI_BKMAJOR          | 0       | Sch.2 without wgmma: transpose B to [N][K] instead (see below)                                                  |
 | LIBXSTREAM_OZAKI_BKLANE           | (auto)  | Sch.2: lanes of the B preparation along K, where B's layout runs along K (not plain, not blocked); auto: MFMA   |

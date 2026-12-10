@@ -2049,9 +2049,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         }
         if (0 != ctx->unfuse) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_UNFUSE=1"));
-          { /* warp-specialized tcgen05 (opt-in): needs A in shared memory and the unfused GEMM */
+          { /* warp-specialized tcgen05 (unfused GEMM): by default for the integer carrier only, where
+             * it pays; a bf16 carrier pauses the issuer at every fold, which costs more than it saves */
             const char *const env_ws = getenv("LIBXSTREAM_OZAKI_TC_WS");
-            ctx->tc_ws = (0 != ctx->tcgen05 && NULL != env_ws && 0 != atoi(env_ws)) ? 1 : 0;
+            ctx->tc_ws = (0 != ctx->tcgen05 && (NULL != env_ws ? (0 != atoi(env_ws)) : (0 == ctx->use_bf16))) ? 1 : 0;
             if (0 != ctx->tc_ws) {
               coff = libxstream_ozaki_append(coff, sizeof(build_params),
                 LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TC_WS=1"));
