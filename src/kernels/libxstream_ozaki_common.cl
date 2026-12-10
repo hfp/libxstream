@@ -156,7 +156,20 @@
  * holds one k=32 fragment; within it the byte for (row, k) belongs to the lane and register
  * that OZAKI_WGMMA_ALOAD reads it from.
  */
-#if defined(OZAKI_ABLOCK) && (2 == OZAKI_ABLOCK)
+#if defined(OZAKI_ABLOCK) && (3 == OZAKI_ABLOCK)
+/**
+ * OZAKI_ABLOCK=3 (tensor-memory MMA, A by bulk copy into shared memory): the blocked layout of
+ * B, in bands of the instruction's 128 rows. A 16-byte K block holds the band's rows at 16
+ * bytes each, so a stage of A is one contiguous run and the descriptor reads 8x16-byte core
+ * matrices (LBO the band, SBO 8 rows), either carrier (OZAKI_BS_BLOG). Within a band the rows
+ * are permuted as OZAKI_ABLOCK=2 stores them (row 16b+r at 32(b%4)+16(b/4)+r): the MMA writes
+ * output row p to lane p, which is where the readout of warp b finds its rows.
+ */
+# define OZAKI_TC_APERM(ROW) (((ROW) & 15) | (((ROW) >> 2) & 16) | (((ROW) << 1) & 96))
+# define OZAKI_IDX_AS(ROW, COL, K_PAD) \
+    (((((((long)(ROW) >> 7) * ((K_PAD) >> OZAKI_BS_BLOG) + ((COL) >> OZAKI_BS_BLOG)) << 7) \
+      | OZAKI_TC_APERM((ROW) & 127)) << OZAKI_BS_BLOG) | ((COL) & (OZAKI_BS_BLK - 1)))
+#elif defined(OZAKI_ABLOCK) && (2 == OZAKI_ABLOCK)
 /**
  * OZAKI_ABLOCK=2 (tensor-memory MMA): the fragment a tcgen05.st.16x256b stores, the same
  * 16x32-byte blocks with the bytes a lane holds chosen for it: rows r and r+8 (r = lane/4),

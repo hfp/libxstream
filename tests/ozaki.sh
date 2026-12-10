@@ -181,6 +181,10 @@ cases() {
       echo "oz2sym_tcgen05_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
       echo "oz2int8_tcgen05wide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
       echo "oz2int8_tcgen05persist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      echo "oz2int8_tcgen05asmem_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3|${N}"
+      echo "oz2int8_tcgen05asmemwide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 ${WIDE}|${N}"
+      echo "oz2int8_tcgen05asmempersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      echo "oz2int8_tcgen05asmemrefill_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 LIBXSTREAM_OZAKI_WGMMA_KU=1|${N}"
     fi
     if [ -n "${TC}" ]; then
       # level 6 takes bf16 by default, and without a level the carrier probe decides 5 or 6;
@@ -200,6 +204,9 @@ cases() {
       echo "oz2bf16u8_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
       echo "oz2bf16_tcgen05wide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
       echo "oz2bf16_tcgen05persist_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      echo "oz2bf16_tcgen05asmem_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3|${N}"
+      echo "oz2bf16u8_tcgen05asmem_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3|${N}"
+      echo "oz2bf16_tcgen05asmemwide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 ${WIDE}|${N}"
     fi
   done
 }

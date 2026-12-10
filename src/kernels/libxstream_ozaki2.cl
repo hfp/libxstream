@@ -1495,8 +1495,20 @@
 #   if (128 != BM) || ((16 != RTN) && (32 != RTN))
 #     error OZAKI_TCGEN05 implies BM=128 and BN=128 or 256 (one M=128 instruction).
 #   endif
-#   if !defined(OZAKI_ABLOCK) || (2 != OZAKI_ABLOCK)
-#     error OZAKI_TCGEN05 reads A in the fragment layout of its store (OZAKI_ABLOCK=2).
+#   if !defined(OZAKI_ABLOCK) || ((2 != OZAKI_ABLOCK) && (3 != OZAKI_ABLOCK))
+#     error OZAKI_TCGEN05 reads A in the fragment layout of its store (OZAKI_ABLOCK=2) or by bulk copy (3).
+#   endif
+/**
+ * OZAKI_TC_ASMEM (OZAKI_ABLOCK=3): A is staged like B, by bulk copies into shared memory in the
+ * blocked layout, and the MMA reads it by descriptor. One thread then produces a stage (A and
+ * B by bulk copies) and another issues, so the issuing thread never waits on "empty": rounds
+ * stay queued while stages refill. Tensor memory holds the accumulators only. Nothing else
+ * depends on the carrier: either one runs the same loop, the bf16 fold included.
+ */
+#   if (3 == OZAKI_ABLOCK)
+#     define OZAKI_TC_ASMEM 1
+#   else
+#     define OZAKI_TC_ASMEM 0
 #   endif
 /* A stage in BYTES (WBK counts elements), and the K of one instruction in elements: 32 bytes either way. */
 #   define OZAKI_TC_WBB (WBK * OZAKI_AS_ESZ)
@@ -1508,7 +1520,13 @@
 /* Accumulators first, then the A ring; the allocation is a power of two of at least 32. */
 #   define OZAKI_TC_ACOL BN
 #   define OZAKI_TC_ANCOL (OZAKI_TC_WBB / 4)
-#   if 512 < (BN + (OZAKI_WGMMA_STAGES) * OZAKI_TC_ANCOL)
+/* A stage of A in shared memory (OZAKI_TC_ASMEM), in 16-byte units as WBSZ counts B. */
+#   define OZAKI_TC_WASZ ((BM * OZAKI_TC_WBB) / 16)
+#   if (OZAKI_TC_ASMEM) && (128 < BN)
+#     define OZAKI_TC_NCOLS 256
+#   elif (OZAKI_TC_ASMEM)
+#     define OZAKI_TC_NCOLS 128
+#   elif 512 < (BN + (OZAKI_WGMMA_STAGES) * OZAKI_TC_ANCOL)
 #     error the accumulators and the A ring exceed the 512 columns of tensor memory.
 #   elif 256 < (BN + (OZAKI_WGMMA_STAGES) * OZAKI_TC_ANCOL)
 #     define OZAKI_TC_NCOLS 512
@@ -1535,6 +1553,13 @@
         | ((uint)(BN >> 3) << 17) | ((uint)(BM >> 4) << 24))
 /* Shared-memory descriptor without the address: LBO and SBO as for wgmma, version bit 46. */
 #   define OZAKI_TC_BDESC (((ulong)1 << 46) | ((ulong)8 << 32) | ((ulong)(BN) << 16))
+#   define OZAKI_TC_ADESC (((ulong)1 << 46) | ((ulong)8 << 32) | ((ulong)(BM) << 16))
+/* Arrivals that complete "full": every thread (it stores its rows of A), or the one producing thread. */
+#   if (OZAKI_TC_ASMEM)
+#     define OZAKI_TC_NFULL 1u
+#   else
+#     define OZAKI_TC_NFULL ((uint)WGS)
+#   endif
 #   define OZAKI_TC_STR(X) OZAKI_WGMMA_STR(X)
 #   define OZAKI_TC_FENCE_BEFORE() __asm__ volatile("// SPLICE tcgen05.fence::before_thread_sync;" ::: "memory")
 #   define OZAKI_TC_FENCE_AFTER() __asm__ volatile("// SPLICE tcgen05.fence::after_thread_sync;" ::: "memory")
@@ -1561,7 +1586,7 @@
         } \
         if (0 == (WT)) { \
           UNROLL_FORCE(OZAKI_WGMMA_STAGES) for (st_ = 0; st_ < OZAKI_WGMMA_STAGES; ++st_) { \
-            __asm__ volatile("mbarrier.init.shared::cta.b64 [%0], %1;" :: "l"((FULL) + st_), "r"((uint)WGS) : "memory"); \
+            __asm__ volatile("mbarrier.init.shared::cta.b64 [%0], %1;" :: "l"((FULL) + st_), "r"(OZAKI_TC_NFULL) : "memory"); \
             __asm__ volatile("mbarrier.init.shared::cta.b64 [%0], %1;" :: "l"((EMPTY) + st_), "r"(1u) : "memory"); \
           } \
         } \
@@ -1658,25 +1683,112 @@
         OZAKI_TC_FENCE_BEFORE(); \
         OZAKI_TC_ARRIVE((FULL) + sp_); \
       } while (0)
-/* Issue round G from one thread: WBB/32 instructions, then commit them to "empty". */
-#   define OZAKI_TC_ISSUE(G, FIRST, SB, TADDR, FULL, EMPTY) \
-      do { \
-        const int si_ = (G) % OZAKI_WGMMA_STAGES; \
-        const ulong bd_ = OZAKI_TC_BDESC; \
-        int ci_; \
-        OZAKI_TC_WAIT((FULL) + si_, ((G) / OZAKI_WGMMA_STAGES) & 1); \
-        OZAKI_TC_FENCE_AFTER(); \
-        UNROLL_FORCE(OZAKI_TC_WBB / 32) for (ci_ = 0; ci_ < OZAKI_TC_WBB / 32; ++ci_) { \
-          __asm__ volatile("// SPLICE { .reg .b64 %%d; .reg .pred %%p; shr.u64 %%d, %2, 4; and.b64 %%d, %%d, 16383;" \
-            " or.b64 %%d, %%d, %3; setp.ne.u32 %%p, %4, 0;" \
-            " tcgen05.mma.cta_group::1." OZAKI_TC_KIND " [%0], [%1], %%d, %5, %%p; }" \
-            :: "r"(TADDR), "r"((TADDR) + OZAKI_TC_ACOL + si_ * OZAKI_TC_ANCOL + ci_ * 8), \
-               "l"((SB) + si_ * WBSZ + ci_ * 2 * BN), "l"(bd_), "r"((uint)(0 == (FIRST) || 0 != ci_)), \
-               "r"((uint)OZAKI_TC_IDESC) : "memory"); \
-        } \
-        __asm__ volatile("// SPLICE tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%0];" \
-          :: "l"((EMPTY) + si_) : "memory"); \
-      } while (0)
+#   if (OZAKI_TC_ASMEM)
+/**
+ * Fill stage G%STAGES with round G from one thread: wait until the MMAs of round G-STAGES
+ * released it, announce the stage's bytes on "full", copy B by its K blocks and A as one run
+ * (a band's K blocks are adjacent, see OZAKI_IDX_AS), and arrive. The copies complete on
+ * "full" by their bytes, so it completes once every byte landed; no proxy fence is needed.
+ */
+#     define OZAKI_TC_PRODUCE_SMEM(ASW, BSW, K_PAD, N_PAD, NB, KOFF, G, SB, SA, ROW0, FULL, EMPTY) \
+        do { \
+          const int sp_ = (G) % OZAKI_WGMMA_STAGES; \
+          int kb_; \
+          if ((G) >= OZAKI_WGMMA_STAGES) { \
+            OZAKI_TC_WAIT((EMPTY) + sp_, (((G) / OZAKI_WGMMA_STAGES) - 1) & 1); \
+          } \
+          __asm__ volatile("// SPLICE mbarrier.expect_tx.relaxed.cta.shared::cta.b64 [%0], %1;" \
+            :: "l"((FULL) + sp_), "r"((uint)((WBSZ + OZAKI_TC_WASZ) * 16)) : "memory"); \
+          UNROLL_FORCE(OZAKI_TC_WBB / 16) for (kb_ = 0; kb_ < OZAKI_TC_WBB / 16; ++kb_) { \
+            __asm__ volatile("// SPLICE cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];" \
+              :: "l"((SB) + sp_ * WBSZ + kb_ * BN), \
+                 "l"((BSW) + ((long)(((KOFF) >> OZAKI_BS_BLOG) + kb_) * (N_PAD) + (NB)) * 16), \
+                 "r"((uint)(BN * 16)), "l"((FULL) + sp_) : "memory"); \
+          } \
+          __asm__ volatile("// SPLICE cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];" \
+            :: "l"((SA) + sp_ * OZAKI_TC_WASZ), \
+               "l"((ASW) + ((((long)(ROW0) >> 7) * ((K_PAD) >> OZAKI_BS_BLOG) + ((KOFF) >> OZAKI_BS_BLOG)) << 11)), \
+               "r"((uint)(OZAKI_TC_WASZ * 16)), "l"((FULL) + sp_) : "memory"); \
+          OZAKI_TC_ARRIVE((FULL) + sp_); \
+        } while (0)
+/* Issue round G from one thread: WBB/32 instructions on both descriptors, then commit them to "empty". */
+#     define OZAKI_TC_ISSUE(G, FIRST, SB, SA, TADDR, FULL, EMPTY) \
+        do { \
+          const int si_ = (G) % OZAKI_WGMMA_STAGES; \
+          const ulong ad_ = OZAKI_TC_ADESC, bd_ = OZAKI_TC_BDESC; \
+          int ci_; \
+          OZAKI_TC_WAIT((FULL) + si_, ((G) / OZAKI_WGMMA_STAGES) & 1); \
+          OZAKI_TC_FENCE_AFTER(); \
+          UNROLL_FORCE(OZAKI_TC_WBB / 32) for (ci_ = 0; ci_ < OZAKI_TC_WBB / 32; ++ci_) { \
+            __asm__ volatile("// SPLICE { .reg .b64 %%a, %%d; .reg .pred %%p; shr.u64 %%a, %1, 4; and.b64 %%a, %%a, 16383;" \
+              " or.b64 %%a, %%a, %2; shr.u64 %%d, %3, 4; and.b64 %%d, %%d, 16383; or.b64 %%d, %%d, %4;" \
+              " setp.ne.u32 %%p, %5, 0; tcgen05.mma.cta_group::1." OZAKI_TC_KIND " [%0], %%a, %%d, %6, %%p; }" \
+              :: "r"(TADDR), "l"((SA) + si_ * OZAKI_TC_WASZ + ci_ * 2 * BM), "l"(ad_), \
+                 "l"((SB) + si_ * WBSZ + ci_ * 2 * BN), "l"(bd_), "r"((uint)(0 == (FIRST) || 0 != ci_)), \
+                 "r"((uint)OZAKI_TC_IDESC) : "memory"); \
+          } \
+          __asm__ volatile("// SPLICE tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%0];" \
+            :: "l"((EMPTY) + si_) : "memory"); \
+        } while (0)
+/* The roles: thread 0 produces, the first thread of the second warp issues. */
+#     define OZAKI_TC_PRODUCER(WT) (0 == (WT))
+#     define OZAKI_TC_ISSUER(WT) (SG == (WT))
+/**
+ * The warps without a role follow the commits round by round. A wait matches a phase by its
+ * parity only, so waiting straight for the last round's commit would pass while the phase two
+ * back on that stage is still open (a refilled stage); in order, each wait finds the previous
+ * one on its stage completed. The rest of the producer's and the issuer's warps do not spin
+ * beside them (a warp whose lanes do not progress independently would hang): they wait once
+ * converged with them (OZAKI_TC_SYNCWARP), which have waited in order.
+ */
+#     define OZAKI_TC_FOLLOW(WT, G, EMPTY) \
+        do { \
+          if (2 * SG <= (WT)) { \
+            OZAKI_TC_WAIT((EMPTY) + (G) % OZAKI_WGMMA_STAGES, ((G) / OZAKI_WGMMA_STAGES) & 1); \
+          } \
+        } while (0)
+#     define OZAKI_TC_FILL(ASW, BSW, K_PAD, N_PAD, NB, KOFF, G, SB, SA, ROW0, SGI, ABLK, LANE, ALANE, FULL, EMPTY) \
+        OZAKI_TC_PRODUCE_SMEM(ASW, BSW, K_PAD, N_PAD, NB, KOFF, G, SB, SA, ROW0, FULL, EMPTY)
+/**
+ * "full" no longer counts every thread, so it does not hold the next modulus's first MMA (which
+ * overwrites the accumulators) until every warp read them: the work-group barrier does.
+ */
+#     define OZAKI_TC_DRAINED() \
+        do { \
+          OZAKI_TC_FENCE_BEFORE(); \
+          barrier(CLK_LOCAL_MEM_FENCE); \
+          OZAKI_TC_FENCE_AFTER(); \
+        } while (0)
+#   else
+/* Issue round G from one thread: WBB/32 instructions, then commit them to "empty" (A in tensor memory, SA unused). */
+#     define OZAKI_TC_ISSUE(G, FIRST, SB, SA, TADDR, FULL, EMPTY) \
+        do { \
+          const int si_ = (G) % OZAKI_WGMMA_STAGES; \
+          const ulong bd_ = OZAKI_TC_BDESC; \
+          int ci_; \
+          OZAKI_TC_WAIT((FULL) + si_, ((G) / OZAKI_WGMMA_STAGES) & 1); \
+          OZAKI_TC_FENCE_AFTER(); \
+          UNROLL_FORCE(OZAKI_TC_WBB / 32) for (ci_ = 0; ci_ < OZAKI_TC_WBB / 32; ++ci_) { \
+            __asm__ volatile("// SPLICE { .reg .b64 %%d; .reg .pred %%p; shr.u64 %%d, %2, 4; and.b64 %%d, %%d, 16383;" \
+              " or.b64 %%d, %%d, %3; setp.ne.u32 %%p, %4, 0;" \
+              " tcgen05.mma.cta_group::1." OZAKI_TC_KIND " [%0], [%1], %%d, %5, %%p; }" \
+              :: "r"(TADDR), "r"((TADDR) + OZAKI_TC_ACOL + si_ * OZAKI_TC_ANCOL + ci_ * 8), \
+                 "l"((SB) + si_ * WBSZ + ci_ * 2 * BN), "l"(bd_), "r"((uint)(0 == (FIRST) || 0 != ci_)), \
+                 "r"((uint)OZAKI_TC_IDESC) : "memory"); \
+          } \
+          __asm__ volatile("// SPLICE tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%0];" \
+            :: "l"((EMPTY) + si_) : "memory"); \
+        } while (0)
+/* The roles: every thread produces (its rows of A), thread 0 issues. */
+#     define OZAKI_TC_PRODUCER(WT) 1
+#     define OZAKI_TC_ISSUER(WT) (0 == (WT))
+/* Every thread waits on "empty" in order as a producer already. */
+#     define OZAKI_TC_FOLLOW(WT, G, EMPTY) ((void)0)
+#     define OZAKI_TC_FILL(ASW, BSW, K_PAD, N_PAD, NB, KOFF, G, SB, SA, ROW0, SGI, ABLK, LANE, ALANE, FULL, EMPTY) \
+        OZAKI_TC_PRODUCE(ASW, BSW, K_PAD, N_PAD, NB, KOFF, G, SB, SGI, ABLK, LANE, ALANE, FULL, EMPTY)
+/* Every thread's arrival on "full" already holds the next modulus's first MMA until its readout. */
+#     define OZAKI_TC_DRAINED() ((void)0)
+#   endif
 /* Eight eight-column blocks per load (32 registers), waited for in the same statement. */
 #   define OZAKI_TC_LOAD8(TA, ACC8) \
       do { \
@@ -1709,6 +1821,7 @@
         do { \
           if (0 == (((R) + 1) % OZAKI_TC_NFOLD) && ((R) + 1) < (NR)) { \
             int fb_, fj_; \
+            OZAKI_TC_SYNCWARP(); \
             OZAKI_TC_WAIT((EMPTY) + (G) % OZAKI_WGMMA_STAGES, ((G) / OZAKI_WGMMA_STAGES) & 1); \
             OZAKI_TC_SYNCWARP(); \
             OZAKI_TC_FENCE_AFTER(); \
@@ -1741,7 +1854,7 @@
  * the last commit (it covers every MMA before it); each load waits for itself, so no
  * accumulator is read before it arrived.
  */
-#   define OZAKI_CRT_KLOOP_TC(AS_BASE, BS_BASE, A_PLANE, B_PLANE, K_PAD, N_PAD, ROW0, NB, PIDX, ACCV, SB, WT, SGI, LANE, \
+#   define OZAKI_CRT_KLOOP_TC(AS_BASE, BS_BASE, A_PLANE, B_PLANE, K_PAD, N_PAD, ROW0, NB, PIDX, ACCV, SB, SA, WT, SGI, LANE, \
       TADDR, FULL, EMPTY, G) \
       do { \
         CONSTANT const char* asw_ = (AS_BASE) + (long)(PIDX) * (A_PLANE); \
@@ -1752,24 +1865,29 @@
         const uint rl_ = (TADDR) + ((uint)(32 * ((SGI) % 4) + 16 * ((SGI) / 4)) << 16); \
         int r_, rn_; \
         for (r_ = 0; r_ < OZAKI_WGMMA_STAGES && r_ < nr_; ++r_) { \
-          OZAKI_TC_PRODUCE(asw_, bsw_, K_PAD, N_PAD, NB, r_ * WBK, (G) + r_, SB, SGI, ab_, LANE, rl_, FULL, EMPTY); \
+          if (OZAKI_TC_PRODUCER(WT)) { \
+            OZAKI_TC_FILL(asw_, bsw_, K_PAD, N_PAD, NB, r_ * WBK, (G) + r_, SB, SA, ROW0, SGI, ab_, LANE, rl_, FULL, EMPTY); \
+          } \
         } \
         for (r_ = 0; r_ < nr_; ++r_) { \
-          if (0 == (WT)) { \
-            OZAKI_TC_ISSUE((G) + r_, 0 == r_, SB, TADDR, FULL, EMPTY); \
+          if (OZAKI_TC_ISSUER(WT)) { \
+            OZAKI_TC_ISSUE((G) + r_, 0 == r_, SB, SA, TADDR, FULL, EMPTY); \
           } \
-          if (r_ + OZAKI_WGMMA_STAGES < nr_) { \
-            OZAKI_TC_PRODUCE(asw_, bsw_, K_PAD, N_PAD, NB, (r_ + OZAKI_WGMMA_STAGES) * WBK, \
-              (G) + r_ + OZAKI_WGMMA_STAGES, SB, SGI, ab_, LANE, rl_, FULL, EMPTY); \
+          if (r_ + OZAKI_WGMMA_STAGES < nr_ && OZAKI_TC_PRODUCER(WT)) { \
+            OZAKI_TC_FILL(asw_, bsw_, K_PAD, N_PAD, NB, (r_ + OZAKI_WGMMA_STAGES) * WBK, \
+              (G) + r_ + OZAKI_WGMMA_STAGES, SB, SA, ROW0, SGI, ab_, LANE, rl_, FULL, EMPTY); \
           } \
+          OZAKI_TC_FOLLOW(WT, (G) + r_, EMPTY); \
           OZAKI_TC_FOLD(r_, nr_, rl_, PIDX, (G) + r_, EMPTY); \
         } \
+        OZAKI_TC_SYNCWARP(); \
         OZAKI_TC_WAIT((EMPTY) + ((G) + nr_ - 1) % OZAKI_WGMMA_STAGES, (((G) + nr_ - 1) / OZAKI_WGMMA_STAGES) & 1); \
         OZAKI_TC_SYNCWARP(); \
         OZAKI_TC_FENCE_AFTER(); \
         UNROLL_FORCE(RTN / 8) for (rn_ = 0; rn_ < RTN / 8; ++rn_) { \
           OZAKI_TC_LOAD8(rl_ + rn_ * 64, (ACCV) + rn_ * 8); \
         } \
+        OZAKI_TC_DRAINED(); \
         (G) += nr_; \
       } while (0)
 # endif /* OZAKI_TCGEN05 */
@@ -1784,7 +1902,7 @@
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA) && defined(OZAKI_TCGEN05) && (OZAKI_TCGEN05)
 # define OZAKI_CRT_KLOOP_RUN(ACC, PIDX) \
     OZAKI_CRT_KLOOP_TC(as, bs, a_plane, b_plane, K_pad, N_pad, ib_idx * BM, nb_base, PIDX, \
-      (ACC).v_, wg_sb, wt, sg_id, sg_lid, tc_taddr, tc_full, tc_empty, tc_round)
+      (ACC).v_, wg_sb, wg_sa, wt, sg_id, sg_lid, tc_taddr, tc_full, tc_empty, tc_round)
 #elif defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
 # define OZAKI_CRT_KLOOP_RUN(ACC, PIDX) \
     OZAKI_CRT_KLOOP_WRS(as, bs, a_plane, b_plane, K_pad, N_pad, mi_base, nb_base, PIDX, \
@@ -3832,6 +3950,11 @@ kernel void gemm_crt_fused(
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA) && defined(OZAKI_TCGEN05) && (OZAKI_TCGEN05)
   /* The stages' mbarriers, where the allocation leaves the tensor-memory base, and the rounds so far. */
   local ulong tc_full[OZAKI_WGMMA_STAGES], tc_empty[OZAKI_WGMMA_STAGES];
+#if (OZAKI_TC_ASMEM)
+  local uint4 wg_sa[OZAKI_WGMMA_STAGES * OZAKI_TC_WASZ]; /* staged A */
+#else
+  local uint4* const wg_sa = wg_sb; /* A goes to tensor memory: no A ring (unused) */
+#endif
   local uint tc_ts;
   uint tc_taddr;
   int tc_round = 0;
