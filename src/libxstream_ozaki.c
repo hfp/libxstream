@@ -2051,6 +2051,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         }
         if (0 != ctx->unfuse) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_UNFUSE=1"));
+          { /* warp-specialized tcgen05 (opt-in): needs A in shared memory and the unfused GEMM */
+            const char *const env_ws = getenv("LIBXSTREAM_OZAKI_TC_WS");
+            ctx->tc_ws = (0 != ctx->tc_asmem && NULL != env_ws && 0 != atoi(env_ws)) ? 1 : 0;
+            if (0 != ctx->tc_ws) {
+              coff = libxstream_ozaki_append(coff, sizeof(build_params),
+                LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TC_WS=1"));
+            }
+          }
           /* Chunked residues only when asked for, else the build drops the chunk arithmetic. */
           if (0 != ctx->kchunk) {
             coff = libxstream_ozaki_append(coff, sizeof(build_params),

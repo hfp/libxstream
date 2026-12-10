@@ -2045,8 +2045,14 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
     kset = (libxstream_ozaki_crt_kernel_set_t*)libxs_registry_get(ctx->crt_registry, &key,
       sizeof(key), libxs_registry_lock(ctx->crt_registry));
     if (NULL == kset || NULL == kset->kern_fused) {
-      /* An explicit cap wins over the one the resident tile derives. */
-      const int maxnreg = (0 != ctx->maxnreg) ? ctx->maxnreg : libxstream_ozaki_wgmma_resident(ctx, tm, tn);
+      /**
+       * An explicit cap wins over the one the resident tile derives. Warp-specialized, the work-group's two
+       * extra warps must fit as well: registers go to warps in groups of four, hence NTM * NTN + 2 rounded up.
+       */
+      const int nsg_ws = ((tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rtm)) * (tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rtn)) + 2 + 3) / 4 * 4;
+      const int maxnreg = (0 != ctx->maxnreg) ? ctx->maxnreg
+                        : ((0 != ctx->tc_ws && 0 < ctx->nv_regs) ? (ctx->nv_regs / (ctx->sg * nsg_ws) / 8 * 8)
+                                                                 : libxstream_ozaki_wgmma_resident(ctx, tm, tn));
       char base[sizeof(ctx->crt_flags) + 1024]; /* context flags plus the modulus tables */
       char flags[sizeof(base) + 256]; /* and every specialization suffix below */
       libxstream_ozaki_crt_kernel_set_t newset;
@@ -2156,7 +2162,7 @@ static int libxstream_ozaki_launch_fused(libxstream_ozaki_t* ctx, libxstream_str
   int result = EXIT_SUCCESS;
   size_t local_g[2], global_g[2];
   local_g[0] = (size_t)ctx->sg;
-  local_g[1] = (size_t)(ntm * ntn);
+  local_g[1] = (size_t)(ntm * ntn + (0 != ctx->tc_ws ? 2 : 0)); /* warp-specialized: a producer and an issuer warp */
   if (0 < ngroups) { /* the kernel walks the units itself (libxstream_ozaki_crt_ngroups) */
     global_g[0] = (size_t)ngroups * local_g[0];
     global_g[1] = local_g[1];

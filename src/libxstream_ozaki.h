@@ -341,6 +341,8 @@ struct libxstream_ozaki_t {
   int tcgen05;
   /* tcgen05 with A staged by bulk copies into shared memory (OZAKI_ABLOCK=3) */
   int tc_asmem;
+  /* tcgen05 with A in shared memory, warp-specialized: a producer and an issuer warp, two accumulators */
+  int tc_ws;
   /* Warp-group MMA with B staged by bulk copies (LIBXSTREAM_OZAKI_WGMMA_BULK: 1, 2 also without the barrier per round). */
   int wgmma_bulk;
   /* deferred MMA wait: -1 for the full tile only, where it pays; 0 and 1 force it off or on */

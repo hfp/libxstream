@@ -185,6 +185,10 @@ cases() {
       echo "oz2int8_tcgen05asmemwide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 ${WIDE}|${N}"
       echo "oz2int8_tcgen05asmempersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       echo "oz2int8_tcgen05asmemrefill_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 LIBXSTREAM_OZAKI_WGMMA_KU=1|${N}"
+      echo "oz2int8_tcgen05ws_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 LIBXSTREAM_OZAKI_TC_WS=1|${N}"
+      echo "oz2int8_tcgen05wswide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 LIBXSTREAM_OZAKI_TC_WS=1 ${WIDE}|${N}"
+      echo "oz2int8_tcgen05wspersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 LIBXSTREAM_OZAKI_TC_WS=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      echo "oz2int8_tcgen05wsrefill_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 LIBXSTREAM_OZAKI_TC_WS=1 LIBXSTREAM_OZAKI_WGMMA_KU=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
     fi
     if [ -n "${TC}" ]; then
       # level 6 takes bf16 by default, and without a level the carrier probe decides 5 or 6;
@@ -207,6 +211,9 @@ cases() {
       echo "oz2bf16_tcgen05asmem_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3|${N}"
       echo "oz2bf16u8_tcgen05asmem_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3|${N}"
       echo "oz2bf16_tcgen05asmemwide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 ${WIDE}|${N}"
+      echo "oz2bf16_tcgen05ws_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 LIBXSTREAM_OZAKI_TC_WS=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      echo "oz2bf16u8_tcgen05ws_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 LIBXSTREAM_OZAKI_TC_WS=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      echo "oz2bf16_tcgen05wswide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_ABLOCK=3 LIBXSTREAM_OZAKI_TC_WS=1 ${WIDE}|${N}"
     fi
   done
 }
@@ -340,8 +347,14 @@ for SPEC in ${GPUS}; do
       # shellcheck disable=SC2086
       { (ulimit -c 0 && exec env ${SETENV} VGPU_MAX_STEPS="${PRIME_STEPS:-20000000}" "${BIN}/ozaki.x" "${N}" > "${PRIME}" 2>&1); } 2> /dev/null
       SPLICED=0
+      # the register cap the library would splice in: explicit, or what a warp-specialized work-group
+      # of ten warps leaves (registers go to warps in groups of four, 65536 / (12 * 32) rounded to 8)
+      MAXNREG=$(value LIBXSTREAM_OZAKI_MAXNREG "${SETENV}")
+      if [ -z "${MAXNREG}" ] && [ -n "$(value LIBXSTREAM_OZAKI_TC_WS "${SETENV}")" ]; then MAXNREG=168; fi
       while read -r PTX; do
-        if "${BIN}/ozaki_splice.x" "${PTX}" "${PTX}" >> "${PRIME}" 2>&1; then SPLICED=$((SPLICED + 1)); fi
+        if "${BIN}/ozaki_splice.x" "${PTX}" "${PTX}" gemm_crt_fused "${MAXNREG:-0}" >> "${PRIME}" 2>&1; then
+          SPLICED=$((SPLICED + 1))
+        fi
       done < <(grep -rlE --include='*.ptx' "// (WGMMA_SLOT n|SPLICE )" "${POCL_CACHE_DIR}" 2> /dev/null)
       if [ 0 = "${SPLICED}" ]; then
         RESULT="FAIL: no warp-group kernel to patch"
