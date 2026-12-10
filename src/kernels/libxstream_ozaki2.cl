@@ -3898,6 +3898,7 @@ kernel void gemm_crt_fused(
    * middle of a unit. Every unit takes NH handoffs, so where one stands follows from the units
    * the work-group took (LU), and each role waits on its mbarriers in order.
    */
+  (void)nb_base; /* every role derives its tile from the unit */
   { const int ngrp = (int)(get_num_groups(0) * get_num_groups(1));
     const int ntile = OZAKI_TILES_M(M) * OZAKI_TILES_N(N);
     const int nunit = NMODULI * ntile;

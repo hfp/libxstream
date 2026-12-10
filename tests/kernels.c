@@ -154,18 +154,20 @@
 #define KERNELS_OZAKI_WGMMA_BULK2_BF16 \
   KERNELS_OZAKI_WGMMA_BASE KERNELS_OZAKI_WGMMA_D3 " -DOZAKI_SYMRES=1 -DOZAKI_BF16=1 -DOZAKI_WGMMA_BULK=2"
 /**
- * The fifth generation (tcgen05) on the warp-group geometry: A in its store's fragment layout,
+ * The fifth generation (tcgen05) on the warp-group geometry: A by bulk copy in the blocked layout,
  * four stages at the depth the host resolves for the full tile, both representations of both
- * carriers (bf16 with its fold in tensor memory).
+ * carriers (bf16 with its fold in tensor memory), and the warp-specialized loop (two accumulators).
  */
 #define KERNELS_OZAKI_TCGEN05 \
-  KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=2 -DOZAKI_U8=1"
+  KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=3 -DOZAKI_U8=1"
 #define KERNELS_OZAKI_TCGEN05_SYMRES \
-  KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=2 -DOZAKI_SYMRES=1"
+  KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=3 -DOZAKI_SYMRES=1"
 #define KERNELS_OZAKI_TCGEN05_BF16 \
-  KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=2 -DOZAKI_U8=1 -DOZAKI_BF16=1"
+  KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=3 -DOZAKI_U8=1 -DOZAKI_BF16=1"
 #define KERNELS_OZAKI_TCGEN05_BF16_SYMRES \
-  KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=2 -DOZAKI_SYMRES=1 -DOZAKI_BF16=1"
+  KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=3 -DOZAKI_SYMRES=1 -DOZAKI_BF16=1"
+#define KERNELS_OZAKI_TCGEN05_WS KERNELS_OZAKI_TCGEN05 " -DOZAKI_TC_WS=1"
+#define KERNELS_OZAKI_TCGEN05_BF16_WS KERNELS_OZAKI_TCGEN05_BF16 " -DOZAKI_TC_WS=1"
 /* AMD matrix cores as the host emits them: one wave per sub-group, the 32x32 tile, signed residues, B by columns. */
 #define KERNELS_OZAKI_MFMA_BASE \
   "-DBK=32 -DKU=2 -DRC=8 -DSG=64 -DINTEL=0 -DNV=0 -DBM_PRE=16 -DBN_PRE=16" \
@@ -302,6 +304,8 @@ static const kernels_file_t kernel_files[] = {
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05sym", KERNELS_OZAKI_TCGEN05_SYMRES, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16", KERNELS_OZAKI_TCGEN05_BF16, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16sym", KERNELS_OZAKI_TCGEN05_BF16_SYMRES, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05ws", KERNELS_OZAKI_TCGEN05_WS, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16ws", KERNELS_OZAKI_TCGEN05_BF16_WS, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki1.cl", "mfma", KERNELS_OZAKI1_MFMA, 2, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mfma", KERNELS_OZAKI_MFMA, 2, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mfma4", KERNELS_OZAKI_MFMA4, 3, 0, 0 },
