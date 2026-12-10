@@ -317,8 +317,9 @@ struct libxstream_ozaki_t {
   /**
    * The unfused GEMM takes units of (modulus, tile): work-groups per compute unit that take them
    * in turn, or the total if negative; 0 launches one work-group per tile. By default one per
-   * compute unit where the operands are shared in local memory by direct loads (amd_dma), and
-   * only there; LIBXSTREAM_OZAKI_PERSIST applies it to every unfused GEMM (persist_all).
+   * compute unit for every unfused GEMM on NVIDIA, and on AMD where the operands are shared in
+   * local memory by direct loads (amd_dma); LIBXSTREAM_OZAKI_PERSIST applies it to every
+   * unfused GEMM (persist_all).
    */
   int persist, persist_all;
   int pingpong; /* direct loads into local memory: half the waves a phase behind (AMD_LDS_PINGPONG) */
