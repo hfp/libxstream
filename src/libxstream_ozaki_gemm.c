@@ -2124,15 +2124,16 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
 
 
 /**
- * Work-groups of the persistent GEMM (0: one per tile). With operands shared in local memory
- * the GEMM takes units of (modulus, tile), so fewer work-groups than tiles take several units
- * each and more than tiles split a tile's moduli; at most one work-group per unit.
+ * Work-groups of the persistent GEMM (0: one per tile). The unfused GEMM takes units of
+ * (modulus, tile), so fewer work-groups than tiles take several units each and more than tiles
+ * split a tile's moduli; at most one work-group per unit. The fused GEMM keeps a tile's moduli
+ * in one work-group, hence one per tile.
  */
 static int libxstream_ozaki_crt_ngroups(const libxstream_ozaki_t* ctx, const libxstream_ozaki_crt_kernel_set_t* kset, int M, int N,
   int tm, int tn)
 {
   int result = 0;
-  if (0 != kset->lds && 0 != ctx->persist) {
+  if (NULL != kset->kern_reduce && 0 != ctx->persist && (0 != kset->lds || 0 != ctx->persist_all)) {
     const long nunit = (long)kset->nmoduli * LIBXS_UPDIV(M, tm) * LIBXS_UPDIV(N, tn);
     const long ngroups = (0 < ctx->persist) ? ((long)ctx->persist * LIBXS_MAX(ctx->nunits, 1)) : -(long)ctx->persist;
     result = (int)LIBXS_MIN(ngroups, nunit);

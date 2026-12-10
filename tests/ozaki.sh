@@ -125,6 +125,8 @@ cases() {
     # the accuracy certificate on exponents spread per element: per element, two windows
     echo "oz2grade_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=1 ${CERT}|${N}"
     echo "oz2grade_gemm_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=2 ${CERT}|${N}"
+    # three work-groups walk all units of (modulus, tile), across moduli and tiles
+    echo "oz2int8_persist_${TAG}${LEVEL}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_PERSIST=-3 ${CERT}|${N}"
     # without a level the sample test-compiles the builtins; unsigned residues leave MFMA, not WMMA
     if [ "LIBXSTREAM_AMD" = "${VAR}" ]; then
       echo "oz2_amdprobe_n${N}_double|OZAKI=2|${N}"
@@ -152,6 +154,7 @@ cases() {
       echo "oz2sym_wgmma_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
       echo "oz2bf16_wgmma_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
       echo "oz2int8_wgmmawide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
+      echo "oz2int8_wgmmapersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       echo "oz2bf16_wgmmawide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
       local BULK="LIBXSTREAM_OZAKI_WGMMA_BULK=1"
       echo "oz2int8_wgmmabulk_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
@@ -177,6 +180,7 @@ cases() {
       echo "oz2int8_tcgen05_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
       echo "oz2sym_tcgen05_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
       echo "oz2int8_tcgen05wide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
+      echo "oz2int8_tcgen05persist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
     fi
     if [ -n "${TC}" ]; then
       # level 6 takes bf16 by default, and without a level the carrier probe decides 5 or 6;
@@ -195,6 +199,7 @@ cases() {
       echo "oz2bf16_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
       echo "oz2bf16u8_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
       echo "oz2bf16_tcgen05wide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
+      echo "oz2bf16_tcgen05persist_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
     fi
   done
 }
@@ -246,6 +251,9 @@ for SPEC in ${GPUS}; do
       CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2> /dev/null | head -n1 | tr -d ' .')
       if [ -n "${CC}" ] && [ 100 -le "${CC}" ] && [ 120 -gt "${CC}" ]; then TC=1; fi
       if [ 100 = "${CC}" ] || [ 110 = "${CC}" ]; then TCI=1; fi
+      # these parts have no warp-group MMA: the fifth generation stands in for it (and reports
+      # wgmma=1), hence no warp-group cases, as for the simulated parts
+      if [ -n "${TC}" ]; then WG=""; fi
     else
       VAR="" FIRST=1 TOP=1
     fi

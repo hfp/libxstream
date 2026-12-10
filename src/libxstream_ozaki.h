@@ -315,11 +315,12 @@ struct libxstream_ozaki_t {
   int amd_wmma; /* AMD WMMA (16x16x16 tiles, SG=32): 1=RDNA3, 2=RDNA4 int8 */
   int amd_dma; /* CDNA4: the operands shared in local memory are loaded straight into it (AMD_LDS_DMA) */
   /**
-   * Operands shared in local memory (AMD_LDS): work-groups per compute unit that take the units
-   * of (modulus, tile) in turn, or the total if negative; 0 launches one work-group per tile.
-   * One per compute unit by default with direct loads (amd_dma), otherwise 0.
+   * The unfused GEMM takes units of (modulus, tile): work-groups per compute unit that take them
+   * in turn, or the total if negative; 0 launches one work-group per tile. By default one per
+   * compute unit where the operands are shared in local memory by direct loads (amd_dma), and
+   * only there; LIBXSTREAM_OZAKI_PERSIST applies it to every unfused GEMM (persist_all).
    */
-  int persist;
+  int persist, persist_all;
   int pingpong; /* direct loads into local memory: half the waves a phase behind (AMD_LDS_PINGPONG) */
   /**
    * NVIDIA GPU (devinfo->nv level, 0 = not NVIDIA). Scheme selection needs it: every Scheme-2

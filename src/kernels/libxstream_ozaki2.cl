@@ -3804,7 +3804,7 @@ kernel void gemm_crt_fused(
 #endif
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
   /* Work-group tile base (staging is cooperative, unlike the per-sub-group MI/NJ). */
-  const int nb_base = jb_idx * BN;
+  int nb_base = jb_idx * BN;
   const int wt = sg_id * SG + sg_lid;
   local uint4 wg_sb[OZAKI_WGMMA_STAGES * WBSZ]; /* staged B only; A needs none */
 #endif
@@ -3842,13 +3842,12 @@ kernel void gemm_crt_fused(
    * Unfused: accumulate one modulus, reduce it to a byte per output, store, move on.
    * No group values are kept, so the 2 KB per-work-item frame the fused epilogue
    * needs never exists - which is the whole reason for the second kernel.
-   */
-#if defined(AMD_LDS) && (AMD_LDS)
-  /**
+   *
    * Units of (modulus, tile), the tile running fastest: a work-group takes every NGRP-th unit
    * from its own on. A grid of one work-group per tile makes that its tile's moduli in order; a
    * smaller grid (persistent) spreads the units over fewer work-groups.
    */
+#if defined(AMD_LDS) && (AMD_LDS)
   { const int ngrp = (int)(get_num_groups(0) * get_num_groups(1));
     const int nunit = NMODULI * OZAKI_TILES_M(M) * OZAKI_TILES_N(N);
     int u = (int)get_group_id(0) + (int)get_num_groups(0) * (int)get_group_id(1), pu, ibu, jbu;
@@ -3869,13 +3868,24 @@ kernel void gemm_crt_fused(
 #endif
   }
 #else
-  { SINT pidx_base;
-    global uchar* const res = res_base + res_index + OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid);
-    UNROLL_OUTER(1) for (pidx_base = 0; pidx_base < NMODULI; ++pidx_base) {
+  /* the tile's bases are the unit's, which the K-loop reads by name */
+  { const int ngrp = (int)(get_num_groups(0) * get_num_groups(1));
+    const int ntile = OZAKI_TILES_M(M) * OZAKI_TILES_N(N);
+    const int nunit = NMODULI * ntile;
+    int u = (int)get_group_id(0) + (int)get_num_groups(0) * (int)get_group_id(1);
+    UNROLL_OUTER(1) for (; u < nunit; u += ngrp) {
+      const int pu = u / ntile;
       OZAKI_ACC_DECL(acc);
+      OZAKI_TILE_IDX(u - pu * ntile, M, N, ib_idx, jb_idx);
+      mi_base = ib_idx * BM + tile_m * XMX_M * RTM;
+      nj_base = jb_idx * BN + tile_n * XMX_N * RTN;
+#if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
+      nb_base = jb_idx * BN;
+#endif
       OZAKI_ACC_ZERO_ALL(acc);
-      OZAKI_CRT_KLOOP_RUN(acc, pidx_base);
-      OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pidx_base, res + (long)pidx_base * OZAKI_RES_TILE, racc);
+      OZAKI_CRT_KLOOP_RUN(acc, pu);
+      OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pu,
+        res_base + res_index + OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid) + (long)pu * OZAKI_RES_TILE, racc);
     }
   }
 #endif
