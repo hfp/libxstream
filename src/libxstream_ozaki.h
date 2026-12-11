@@ -342,7 +342,7 @@ struct libxstream_ozaki_t {
   int wgmma;
   /* tcgen05 (Blackwell): warp-group geometry with accumulators in tensor memory, spliced too */
   int tcgen05;
-  /* tcgen05 warp-specialized (default, but bf16 with unsigned residues): a producer and an issuer warp, two accumulators by unit (1, int8) or by fold segment (2, bf16) */
+  /* tcgen05 warp-specialized (default, but bf16 with unsigned residues or on SM 10.3): a producer and an issuer warp, two accumulators by unit (1, int8) or by fold segment (2, bf16) */
   int tc_ws;
   /* Warp-group MMA with B staged by bulk copies and mbarriers (LIBXSTREAM_OZAKI_WGMMA_BULK). */
   int wgmma_bulk;

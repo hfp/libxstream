@@ -2055,7 +2055,8 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
           devinfo->intel = libxs_getenv_int("LIBXSTREAM_INTEL", devinfo->intel);
           devinfo->nv = (EXIT_SUCCESS == libxstream_opencl_device_vendor(active_id, "nvidia", 0 /*use_platform_name*/));
           /* nv: 1=generic, 2=SM>=7.5 (dp4a/mma.m8n8k16), 3=SM>=8.0 (mma.m16n8k32), 4=SM>=9.0 (TMA/wgmma), 5=SM 10.x-11.x
-           * (tcgen05), 6=as 5 with bf16 instead of int8 (int8 slower: by LIBXSTREAM_NV or a caller's probe) */
+           * (tcgen05), 6=as 5 with bf16 instead of int8 (SM 10.3 has no kind::i8, or int8 is slower: by LIBXSTREAM_NV
+           * or a caller's probe) */
           if (0 != devinfo->nv) {
             cl_uint sm_major = 0, sm_minor = 0;
             if (EXIT_SUCCESS == clGetDeviceInfo(active_id, 0x4000 /*CL_DEVICE_COMPUTE_CAPABILITY_MAJOR_NV*/, sizeof(cl_uint),
@@ -2064,7 +2065,9 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
                                   &sm_minor, NULL))
             {
               const int sm = (int)(sm_major * 10 + sm_minor);
-              if (100 <= sm && 120 > sm) devinfo->nv = 5;
+              devinfo->sm = sm;
+              if (103 == sm) devinfo->nv = 6; /* tcgen05 without kind::i8 */
+              else if (100 <= sm && 120 > sm) devinfo->nv = 5;
               else if (90 <= sm) devinfo->nv = 4;
               else if (80 <= sm) devinfo->nv = 3;
               else if (75 <= sm) devinfo->nv = 2;

@@ -2001,8 +2001,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_UNFUSE=1"));
           { /* warp-specialized tcgen05 (unfused GEMM): two accumulators by unit for int8 (1), by fold
              * segment for bf16 (2), which pays with symmetric residues only (unsigned ones fold four
-             * times as often, and the handoffs then cost more than they overlap) */
-            const int ws = libxs_getenv_int("LIBXSTREAM_OZAKI_TC_WS", (0 == ctx->use_bf16 || 0 != ctx->use_sym) ? 1 : 0);
+             * times as often, and the handoffs then cost more than they overlap), and not on SM 10.3,
+             * where the plain loop is faster up to large problems */
+            const int ws = libxs_getenv_int("LIBXSTREAM_OZAKI_TC_WS",
+              (0 == ctx->use_bf16 || (0 != ctx->use_sym && 103 != devinfo->sm)) ? 1 : 0);
             ctx->tc_ws = (0 != ctx->tcgen05 && 0 != ws) ? ((0 != ctx->use_bf16) ? 2 : 1) : 0;
             if (0 != ctx->tc_ws) {
               coff = libxstream_ozaki_append(coff, sizeof(build_params),

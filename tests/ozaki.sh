@@ -191,10 +191,13 @@ cases() {
       # simulated, the probe's decision rests on no real timing, so the prime run and
       # the measured run may decide differently; without the fifth generation there is
       # no offline splice that both have to agree on
+      # a device of compute capability 10.3 (no kind::i8) takes level 6, and nothing is probed
+      local PROBE="probe"
+      if [ 103 = "${DEVCC}" ]; then PROBE="nvdefault"; fi
       if [ 2 = "${TC}" ]; then
-        echo "oz2_probe_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_WGMMA=0|${N}"
+        echo "oz2_${PROBE}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_WGMMA=0|${N}"
       else
-        echo "oz2_probe_n${N}_double|OZAKI=2|${N}"
+        echo "oz2_${PROBE}_n${N}_double|OZAKI=2|${N}"
       fi
       echo "oz2bf16_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
       # bf16 takes symmetric residues unless told (the "u8" cases say so), and the two take different loops:
@@ -251,7 +254,7 @@ for SPEC in ${GPUS}; do
     # the device's vendor and top level, as the sample configures itself by default
     unset VGPU_GPU POCL_CUDA_GPU_ARCH
     CONFIG=$(OZAKI=2 OZAKI_VERBOSE=3 "${BIN}/ozaki.x" 64 2>&1 | grep -m1 "^INFO OZAKI: gpu=")
-    WG="" TC="" TCI=0
+    WG="" TC="" TCI=0 DEVCC=""
     if [ -n "$(value intel "${CONFIG}")" ]; then
       VAR=LIBXSTREAM_INTEL FIRST=0 TOP=$(value intel "${CONFIG}")
     elif [ -n "$(value amd "${CONFIG}")" ]; then
@@ -266,6 +269,7 @@ for SPEC in ${GPUS}; do
       CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2> /dev/null | head -n1 | tr -d ' .')
       if [ -n "${CC}" ] && [ 100 -le "${CC}" ] && [ 120 -gt "${CC}" ]; then TC=1; fi
       if [ 100 = "${CC}" ] || [ 110 = "${CC}" ]; then TCI=1; fi
+      DEVCC=${CC}
       # these parts have no warp-group MMA: the fifth generation stands in for it (and reports
       # wgmma=1), hence no warp-group cases, as for the simulated parts
       if [ -n "${TC}" ]; then WG=""; fi
@@ -311,6 +315,8 @@ for SPEC in ${GPUS}; do
       continue
     fi
     VAR=LIBXSTREAM_NV FIRST=1 TOP=1 WG="" TC="" TCI=0
+    # the compute capability the simulated device reports, which the library's level follows
+    DEVCC=$(vgpu info --gpu "${GPU}" | sed -n 's/.*compute capability:[[:space:]]*\([0-9]*\)\.\([0-9]*\).*/\1\2/p' | head -n1)
     if [ 90 -le "${SM#sm_}" ]; then TOP=4; elif [ 80 -le "${SM#sm_}" ]; then TOP=3; elif [ 75 -le "${SM#sm_}" ]; then TOP=2; fi
     if [ sm_90 = "${SM}" ]; then WG=2; fi
     # tensor memory from sm_100 to before the consumer parts (sm_120), kind::i8 on sm_100a and sm_110a only
@@ -351,10 +357,12 @@ for SPEC in ${GPUS}; do
       # the register cap the library would splice in: explicit, or what a warp-specialized work-group
       # of ten warps leaves (registers go to warps in groups of four, 65536 / (12 * 32) rounded to 8);
       # tcgen05 is warp-specialized when asked, else by default but for bf16 with unsigned residues
+      # or on a device of compute capability 10.3
       MAXNREG=$(value LIBXSTREAM_OZAKI_MAXNREG "${SETENV}")
       WS=$(value LIBXSTREAM_OZAKI_TC_WS "${SETENV}")
       if [ -z "${WS}" ] && [ -n "$(value LIBXSTREAM_OZAKI_TCGEN05 "${SETENV}")" ] \
-        && { [ -z "$(value OZAKI_BF16 "${SETENV}")" ] || [ "0" != "$(value LIBXSTREAM_OZAKI_SYMRES "${SETENV}")" ]; }; then WS=1;
+        && { [ -z "$(value OZAKI_BF16 "${SETENV}")" ] \
+          || { [ "0" != "$(value LIBXSTREAM_OZAKI_SYMRES "${SETENV}")" ] && [ 103 != "${DEVCC}" ]; }; }; then WS=1;
       fi
       if [ -z "${MAXNREG}" ] && [ -n "${WS}" ] && [ "0" != "${WS}" ]; then MAXNREG=168; fi
       while read -r PTX; do
@@ -393,6 +401,7 @@ for SPEC in ${GPUS}; do
       # the carrier probe's decision (level 5 or 6), which a case without a level expects
       PROBED=$(sed -n 's/^INFO OZAKI: bf16 runs at .* - level \([56]\)$/\1/p' "${LOG}" 2> /dev/null | head -n1)
       if [[ "${NAME}" == *_probe_* ]]; then LEVEL=${PROBED}; fi
+      if [[ "${NAME}" == *_nvdefault_* ]]; then LEVEL=6; fi
       # the level every kernel was built for (-DNV, -DINTEL)
       BUILT=$(grep "^INFO OZAKI: -D" "${LOG}" 2> /dev/null | grep -o -- "-D${VAR#LIBXSTREAM_}=[0-9]*" | sort -u | paste -sd' ' -)
       EXPECT="-D${VAR#LIBXSTREAM_}=${LEVEL}"
