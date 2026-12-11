@@ -202,24 +202,23 @@ cases() {
         echo "oz2_probe_n${N}_double|OZAKI=2|${N}"
       fi
       echo "oz2bf16_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
-      echo "oz2bf16u8_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
+      # bf16 takes symmetric residues unless told (the "u8" cases say so), and the two take different loops:
+      # symmetric by fold segment (TC_WS=2) by default, unsigned the plain one
+      echo "oz2bf16u8_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=0 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
+      echo "oz2bf16_tcgen05loop_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0|${N}"
       echo "oz2bf16_tcgen05wide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
       echo "oz2bf16_tcgen05persist_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
-      echo "oz2bf16_tcgen05ws_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
-      echo "oz2bf16u8_tcgen05ws_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
-      echo "oz2bf16_tcgen05wswide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=1 ${WIDE}|${N}"
       # accumulators by turns within a unit (TC_WS=2): K long enough that each is folded more than once,
       # an odd and an even number of segments (258 of K each unsigned, 1032 symmetric); "M N K"
-      echo "oz2bf16u8_tcgen05ws2_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=2 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      echo "oz2bf16u8_tcgen05ws2_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=0 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=2 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       if [ 256 = "${N}" ]; then
-        TCK="OZAKI=2 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3"
+        TCK="OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=0 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3"
         echo "oz2bf16u8_tcgen05_k1088_double|${TCK}|128 128 1088"
-        echo "oz2bf16u8_tcgen05ws_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=1|128 128 1088"
         echo "oz2bf16u8_tcgen05ws2_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 1088"
         echo "oz2bf16u8_tcgen05ws2_k832_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 832"
         echo "oz2bf16u8_tcgen05ws2wide_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2 ${WIDE}|128 256 1088"
         echo "oz2bf16u8_tcgen05ws2refill_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2 LIBXSTREAM_OZAKI_WGMMA_KU=1|128 128 1088"
-        echo "oz2bf16_tcgen05ws2_k2112_double|${TCK} LIBXSTREAM_OZAKI_SYMRES=1 LIBXSTREAM_OZAKI_TC_WS=2|128 128 2112"
+        echo "oz2bf16_tcgen05ws2_k2112_double|${TCK/SYMRES=0/SYMRES=1} LIBXSTREAM_OZAKI_TC_WS=2|128 128 2112"
       fi
     fi
   done
@@ -356,11 +355,11 @@ for SPEC in ${GPUS}; do
       SPLICED=0
       # the register cap the library would splice in: explicit, or what a warp-specialized work-group
       # of ten warps leaves (registers go to warps in groups of four, 65536 / (12 * 32) rounded to 8);
-      # tcgen05 is warp-specialized when asked, else by default with the int8 carrier
+      # tcgen05 is warp-specialized when asked, else by default but for bf16 with unsigned residues
       MAXNREG=$(value LIBXSTREAM_OZAKI_MAXNREG "${SETENV}")
       WS=$(value LIBXSTREAM_OZAKI_TC_WS "${SETENV}")
       if [ -z "${WS}" ] && [ -n "$(value LIBXSTREAM_OZAKI_TCGEN05 "${SETENV}")" ] \
-        && [ -z "$(value OZAKI_BF16 "${SETENV}")" ]; then WS=1;
+        && { [ -z "$(value OZAKI_BF16 "${SETENV}")" ] || [ "0" != "$(value LIBXSTREAM_OZAKI_SYMRES "${SETENV}")" ]; }; then WS=1;
       fi
       if [ -z "${MAXNREG}" ] && [ -n "${WS}" ] && [ "0" != "${WS}" ]; then MAXNREG=168; fi
       while read -r PTX; do

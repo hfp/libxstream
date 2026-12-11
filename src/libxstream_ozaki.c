@@ -2049,12 +2049,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         }
         if (0 != ctx->unfuse) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_UNFUSE=1"));
-          { /* warp-specialized tcgen05 (unfused GEMM): by default for the integer carrier only, where
-             * it pays; a bf16 carrier pauses the issuer at every fold, which costs more than it saves */
+          { /* warp-specialized tcgen05 (unfused GEMM): two accumulators by unit for int8 (1), by fold
+             * segment for bf16 (2), which pays with symmetric residues only (unsigned ones fold four
+             * times as often, and the handoffs then cost more than they overlap) */
             const char *const env_ws = getenv("LIBXSTREAM_OZAKI_TC_WS");
-            const int ws = (NULL != env_ws ? atoi(env_ws) : (0 == ctx->use_bf16 ? 1 : 0));
-            /* 2: the accumulators take turns within a unit, so a bf16 fold overlaps the MMAs (int8 has no folds) */
-            ctx->tc_ws = (0 != ctx->tcgen05 && 0 != ws) ? ((2 == ws && 0 != ctx->use_bf16) ? 2 : 1) : 0;
+            const int ws = (NULL != env_ws ? atoi(env_ws) : ((0 == ctx->use_bf16 || 0 != ctx->use_sym) ? 1 : 0));
+            ctx->tc_ws = (0 != ctx->tcgen05 && 0 != ws) ? ((0 != ctx->use_bf16) ? 2 : 1) : 0;
             if (0 != ctx->tc_ws) {
               coff = libxstream_ozaki_append(coff, sizeof(build_params),
                 LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TC_WS=%i", ctx->tc_ws));

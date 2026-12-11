@@ -1503,10 +1503,13 @@
  * OZAKI_TC_WS (unfused): warp-specialized. Two warps more than the tile
  * takes, one to produce and one to issue, and two accumulators in tensor memory, so the
  * MMAs of one unit run while the tile's warps drain the previous one (see gemm_crt_fused).
- * OZAKI_TC_WS=2 (bf16 carrier): the accumulators take turns within a unit instead, one
- * fold segment each, so the MMAs run while the tile's warps fold the other accumulator.
+ * The bf16 carrier takes OZAKI_TC_WS=2: the accumulators take turns within a unit instead,
+ * one fold segment each, so the MMAs run while the tile's warps fold the other accumulator.
  */
-#   if defined(OZAKI_TC_WS) && (2 == OZAKI_TC_WS) && !(defined(OZAKI_BF16) && (OZAKI_BF16))
+#   if defined(OZAKI_TC_WS) && (OZAKI_TC_WS) && defined(OZAKI_BF16) && (OZAKI_BF16)
+#     undef OZAKI_TC_WS
+#     define OZAKI_TC_WS 2 /* a fold overlaps the MMAs only by segment */
+#   elif defined(OZAKI_TC_WS) && (2 == OZAKI_TC_WS)
 #     undef OZAKI_TC_WS
 #     define OZAKI_TC_WS 1 /* no folds to overlap */
 #   endif
@@ -3951,11 +3954,10 @@ kernel void gemm_crt_fused(
   /**
    * Warp-specialized: the warp after the tile's produces every unit's rounds in turn (one thread,
    * on "empty"), the next one issues them (one thread, on "full") into the two accumulators by
-   * turns, and the tile's warps drain one accumulator (fold, readout, residue store) while the
-   * other fills. A handoff of accumulator X: the issuer commits its MMAs so far to tc_accf[X],
-   * and the tile's warps arrive on tc_acce[X] once they read it; a bf16 fold is a handoff in the
-   * middle of a unit. Every unit takes NH handoffs, so where one stands follows from the units
-   * the work-group took (LU), and each role waits on its mbarriers in order. OZAKI_TC_WS=2 hands
+   * turns, and the tile's warps drain one accumulator (readout, residue store) while the other
+   * fills. A handoff of accumulator X: the issuer commits its MMAs so far to tc_accf[X], and the
+   * tile's warps arrive on tc_acce[X] once they read it. Unit LU of the work-group goes into
+   * accumulator LU%2, so each role waits on its mbarriers in order. OZAKI_TC_WS=2 (bf16) hands
    * over by fold segment instead: segment S of a unit goes into accumulator S%2, the tile's warps
    * fold one while the other fills, and the readout folds the last two into one; both roles
    * count each accumulator's handoffs as they go.
@@ -3965,17 +3967,14 @@ kernel void gemm_crt_fused(
     const int ntile = OZAKI_TILES_M(M) * OZAKI_TILES_N(N);
     const int nunit = NMODULI * ntile;
     const int nr = DIVUP(K_pad, WBK);
-#if defined(OZAKI_BF16) && (OZAKI_BF16)
+#if (2 == OZAKI_TC_WS)
     const int nfold = OZAKI_TC_NFOLD;
-#else
-    const int nfold = nr; /* no fold */
-#endif
     const int nh = 1 + (nr - 1) / nfold;
-    const int u0 = (int)get_group_id(0) + (int)get_num_groups(0) * (int)get_group_id(1);
-    int u, pu, r;
-#if (2 != OZAKI_TC_WS)
+#else
     int lu;
 #endif
+    const int u0 = (int)get_group_id(0) + (int)get_num_groups(0) * (int)get_group_id(1);
+    int u, pu, r;
     if (NTM * NTN == sg_id) { /* the producer */
       if (0 == sg_lid) {
         int g = 0;
@@ -4066,19 +4065,12 @@ kernel void gemm_crt_fused(
         for (u = u0, lu = 0; u < nunit; u += ngrp, ++lu) {
           const int ac = lu & 1;
           const uint ta = tc_taddr + (uint)(ac * BN);
-          int h = (lu >> 1) * nh; /* handoffs of this accumulator so far */
-          if (0 < h) { /* the tile's warps read what it held */
-            OZAKI_TC_WAIT(tc_acce + ac, (h - 1) & 1);
+          if (2 <= lu) { /* the tile's warps read what it held two units back */
+            OZAKI_TC_WAIT(tc_acce + ac, ((lu >> 1) - 1) & 1);
             OZAKI_TC_FENCE_AFTER();
           }
           for (r = 0; r < nr; ++r) {
             OZAKI_TC_ISSUE(g + r, 0 == r, wg_sb, wg_sa, ta, tc_full, tc_empty);
-            if (0 == (r + 1) % nfold && (r + 1) < nr) { /* a fold: hand over, take back */
-              OZAKI_TC_COMMIT(tc_accf + ac);
-              OZAKI_TC_WAIT(tc_acce + ac, h & 1);
-              OZAKI_TC_FENCE_AFTER();
-              ++h;
-            }
           }
           OZAKI_TC_COMMIT(tc_accf + ac);
           g += nr;
@@ -4090,24 +4082,12 @@ kernel void gemm_crt_fused(
       for (u = u0, lu = 0; u < nunit; u += ngrp, ++lu) {
         const int ac = lu & 1;
         const uint ra = rl + (uint)(ac * BN);
-        int h = (lu >> 1) * nh;
         pu = u / ntile;
         OZAKI_TILE_IDX(u - pu * ntile, M, N, ib_idx, jb_idx);
-#if defined(OZAKI_BF16) && (OZAKI_BF16)
-        for (; h < (lu >> 1) * nh + nh - 1; ++h) { /* the folds */
-          OZAKI_TC_WAIT(tc_accf + ac, h & 1);
-          OZAKI_TC_SYNCWARP();
-          OZAKI_TC_FENCE_AFTER();
-          OZAKI_TC_FOLD_BODY(ra, pu);
-          OZAKI_TC_FENCE_BEFORE();
-          OZAKI_TC_SYNCWARP();
-          if (0 == sg_lid) OZAKI_TC_ARRIVE(tc_acce + ac);
-        }
-#endif
-        { /* the readout fills every accumulator register, which live only from here (not across the folds) */
+        { /* the readout fills every accumulator register, which live only from here */
           OZAKI_ACC_DECL(acc);
           int rn;
-          OZAKI_TC_WAIT(tc_accf + ac, h & 1);
+          OZAKI_TC_WAIT(tc_accf + ac, (lu >> 1) & 1);
           OZAKI_TC_SYNCWARP();
           OZAKI_TC_FENCE_AFTER();
           UNROLL_FORCE(RTN / 8) for (rn = 0; rn < RTN / 8; ++rn) {
