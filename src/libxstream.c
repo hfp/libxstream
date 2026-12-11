@@ -2151,9 +2151,9 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
            * driver reports, which can reach fine-grain system allocations.
            */
           {
-            const char* const env_usm = getenv("LIBXSTREAM_USM");
             const int cfg_usm = (0 != internal_libxstream_init_cfg_valid ? internal_libxstream_init_cfg.usm : -1);
 #if (0 != LIBXSTREAM_USM)
+            const char* const env_usm = getenv("LIBXSTREAM_USM");
             /**
              * WA-16 disables USM on unified-memory Intel GPUs, where some stacks are
              * not correct with SVM. It supplies the default level only, so an explicit

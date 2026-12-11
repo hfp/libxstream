@@ -1805,11 +1805,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * crt_registry when the build is skipped.
      */
     if (0 != has_fp64 || 0 == use_double) {
-      /* fraccrt/crt_hier were settled above, where the wgmma geometry needs them. */
       /**
        * Scheme 2 has no pair loop, so slice blocking never applies to it and it
        * must not inherit the halved RTM that blocking imposes on Scheme 1.
        * rtm_crt_base is the row tiling Scheme 1 would have used unblocked.
+       * fraccrt/crt_hier were settled above, where the wgmma geometry needs them.
        */
       const int rtm_crt_base = (1 < ctx->sb && 0 == rtm_req) ? rtm * 2 : rtm;
       /**
