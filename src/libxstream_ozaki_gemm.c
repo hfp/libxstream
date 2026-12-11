@@ -93,8 +93,7 @@ static void libxstream_ozaki_wgmma_program(const libxstream_ozaki_t* ctx, const 
    * operands away, so it reports register pressure the real kernel never has.
    */
   if (EXIT_SUCCESS == result) {
-    const char *const env_dump = getenv("LIBXSTREAM_DUMP");
-    const int dump = (NULL != env_dump) ? atoi(env_dump) : 0;
+    const int dump = libxs_getenv_int("LIBXSTREAM_DUMP", 0);
     if (2 <= dump || 0 > dump) {
       char filename[256];
       if (0 < LIBXS_SNPRINTF(filename, sizeof(filename), "%s.ptx", name)) {
@@ -436,8 +435,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_amd_probe(void)
 static int libxstream_ozaki_wgmma_depth(const libxstream_ozaki_t* ctx, int tm, int tn, int* defer, int* stages)
 {
   /* Pins the depth against the rule below, which is what lets a probe hold the round length. */
-  const char *const env_ku = getenv("LIBXSTREAM_OZAKI_WGMMA_KU");
-  const int ku_pin = (NULL != env_ku && 0 < atoi(env_ku)) ? atoi(env_ku) : 0;
+  const int ku_pin = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_WGMMA_KU", 0), 0);
   const int wku_n = (0 < tn && tn < ctx->tn_req) ? (ctx->ku * (ctx->tn_req / tn)) : ctx->ku;
   const int wku = (tm < ctx->tm_req && 4 <= wku_n) ? (wku_n / 2) : wku_n;
   const int wide = (128 == tm && 256 == tn);

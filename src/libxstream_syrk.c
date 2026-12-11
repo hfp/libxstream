@@ -12,6 +12,7 @@
 #include <libxstream/libxstream_opencl.h>
 #include "libxstream_syrk_kernels.h"
 #include <libxs/libxs_reg.h>
+#include <libxs/libxs_str.h>
 #include <limits.h>
 #include <math.h>
 
@@ -532,10 +533,9 @@ LIBXSTREAM_API int libxstream_syrk_create(libxstream_syrk_t** ctx)
       LIBXS_MEMZERO(c);
       result = libxstream_stream_create(&c->stream, "syrk", LIBXSTREAM_STREAM_DEFAULT);
       if (EXIT_SUCCESS == result) {
-        const char* const env = getenv("LIBXSTREAM_SYRK_BLAS");
         cl_uint ncu = 0;
         const char* const blk2d[] = {"cl_intel_subgroup_2d_block_io"};
-        c->blas = ((NULL == env || 0 != atoi(env)) && NULL != libxstream_blas_query(c->stream));
+        c->blas = (0 != libxs_getenv_int("LIBXSTREAM_SYRK_BLAS", 1) && NULL != libxstream_blas_query(c->stream));
         c->blk2d = (EXIT_SUCCESS == libxstream_opencl_device_ext(
                                       libxstream_opencl_config.devices[libxstream_opencl_config.device_id], blk2d, 1));
         if (CL_SUCCESS == clGetDeviceInfo(libxstream_opencl_config.devices[libxstream_opencl_config.device_id],

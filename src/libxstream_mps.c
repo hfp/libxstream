@@ -730,8 +730,7 @@ static libxstream_mps_client_t* libxstream_mps_start(void)
 {
   libxstream_mps_client_t* c = (libxstream_mps_client_t*)calloc(1, sizeof(libxstream_mps_client_t));
   if (NULL != c) {
-    const char *const env_arena = getenv("LIBXSTREAM_MPS_ARENA"), *const env_verbose = getenv("LIBXSTREAM_VERBOSE");
-    const int arena_gb = (NULL != env_arena ? atoi(env_arena) : LIBXSTREAM_MPS_ARENA);
+    const int arena_gb = libxs_getenv_int("LIBXSTREAM_MPS_ARENA", LIBXSTREAM_MPS_ARENA);
     char name[64];
     int i, fd = -1;
     LIBXS_LOCK_ATTR_TYPE(LIBXS_LOCK) attr;
@@ -748,7 +747,7 @@ static libxstream_mps_client_t* libxstream_mps_start(void)
       c->devices[i].kind = LIBXSTREAM_MPS_KIND_DEVICE;
       c->devices[i].refs = 1;
     }
-    c->verbosity = (NULL != env_verbose ? atoi(env_verbose) : 0);
+    c->verbosity = libxs_getenv_int("LIBXSTREAM_VERBOSE", 0);
     c->token = ((uint64_t)getpid() << 32) ^ (uint64_t)time(NULL) ^ (uint64_t)(uintptr_t)c;
     c->arena_size = (size_t)LIBXS_MAX(arena_gb, 1) << 30;
     c->capacity = LIBXSTREAM_MPS_CAPACITY;
@@ -3817,7 +3816,7 @@ static int libxstream_mpsd_discover(void)
 LIBXSTREAM_API_INTERN void libxstream_mps_presetup(int verbosity)
 {
   const char* const env_mps = getenv("LIBXSTREAM_MPS");
-  if (NULL == getenv("OCL_ICD_FILENAMES") && NULL == getenv("OCL_ICD_VENDORS") && (NULL == env_mps || 0 != atoi(env_mps))) {
+  if (NULL == getenv("OCL_ICD_FILENAMES") && NULL == getenv("OCL_ICD_VENDORS") && 0 != libxs_getenv_int("LIBXSTREAM_MPS", 1)) {
     int active = (NULL != env_mps);
     if (0 == active) { /* a server already running is the opt-in */
       char name[64];
@@ -3872,10 +3871,8 @@ LIBXSTREAM_API cl_int libxstream_mps_icd_platforms(cl_uint num_entries, cl_platf
 
 LIBXSTREAM_API int libxstream_mps_server(void)
 {
-  const char *const env_icd = getenv("LIBXSTREAM_MPS_ICD"), *const env_verbose = getenv("LIBXSTREAM_VERBOSE");
-  const char *const env_idle = getenv("LIBXSTREAM_MPS_TIMEOUT"), *const env_issuers = getenv("LIBXSTREAM_MPS_ISSUERS");
-  const char* const env_contexts = getenv("LIBXSTREAM_MPS_CONTEXTS");
-  const int idle_limit = (NULL != env_idle ? atoi(env_idle) : LIBXSTREAM_MPS_IDLE);
+  const char* const env_icd = getenv("LIBXSTREAM_MPS_ICD");
+  const int idle_limit = libxs_getenv_int("LIBXSTREAM_MPS_TIMEOUT", LIBXSTREAM_MPS_IDLE);
   char name[64], path[sizeof(((struct sockaddr_un*)NULL)->sun_path)];
   unsigned long cpus[64];
   int result = EXIT_SUCCESS, handle;
@@ -3892,9 +3889,9 @@ LIBXSTREAM_API int libxstream_mps_server(void)
     unsetenv("OCL_ICD_VENDORS");
   }
   signal(SIGPIPE, SIG_IGN);
-  libxstream_mpsd.verbosity = (NULL != env_verbose ? atoi(env_verbose) : 0);
-  libxstream_mpsd.issuers = LIBXS_MAX(NULL != env_issuers ? atoi(env_issuers) : 0, 0);
-  libxstream_mpsd.ncontexts_per = LIBXS_MAX(NULL != env_contexts ? atoi(env_contexts) : 1, 1);
+  libxstream_mpsd.verbosity = libxs_getenv_int("LIBXSTREAM_VERBOSE", 0);
+  libxstream_mpsd.issuers = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_MPS_ISSUERS", 0), 0);
+  libxstream_mpsd.ncontexts_per = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_MPS_CONTEXTS", 1), 1);
   if (0 != libxstream_mpsd.issuers && 0 != sem_init(&libxstream_mpsd.gate, 0, (unsigned int)libxstream_mpsd.issuers)) {
     libxstream_mpsd.issuers = 0;
   }

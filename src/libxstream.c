@@ -196,15 +196,13 @@ LIBXSTREAM_API_INTERN int libxstream_opencl_order_devices(const void* dev_a, con
 LIBXSTREAM_API_INTERN void libxstream_opencl_configure(void);
 LIBXSTREAM_API_INTERN void libxstream_opencl_configure(void)
 {
-  const char* const env_verbose = getenv("LIBXSTREAM_VERBOSE");
-  const char* const env_subbuffer = getenv("LIBXSTREAM_SUBBUFFER");
   const int verbosity = (0 != internal_libxstream_init_cfg_valid ? internal_libxstream_init_cfg.verbosity : -1);
   const int subbuffer = (0 != internal_libxstream_init_cfg_valid ? internal_libxstream_init_cfg.subbuffer : -1);
   libxstream_opencl_config.verbosity = (0 <= verbosity ? verbosity
-    : (NULL == env_verbose ? /*default*/ 0 : atoi(env_verbose)));
+    : libxs_getenv_int("LIBXSTREAM_VERBOSE", /*default*/ 0));
   /* opt-in: sub-buffers for offset kernel-arguments (see the config field) */
   libxstream_opencl_config.subbuffer = (0 <= subbuffer ? subbuffer
-    : (NULL == env_subbuffer ? /*default*/ 0 : atoi(env_subbuffer)));
+    : libxs_getenv_int("LIBXSTREAM_SUBBUFFER", /*default*/ 0));
 }
 
 
@@ -255,8 +253,7 @@ static int libxstream_pci_intel_only(void)
 
 LIBXSTREAM_API_INTERN int libxstream_mpi_usm_host(void)
 {
-  const char* const env_offload = getenv("I_MPI_OFFLOAD");
-  return (NULL == getenv("I_MPI_ROOT") || (NULL != env_offload && 0 != atoi(env_offload)));
+  return (NULL == getenv("I_MPI_ROOT") || 0 != libxs_getenv_int("I_MPI_OFFLOAD", 0));
 }
 
 
@@ -264,12 +261,9 @@ LIBXSTREAM_API_INTERN int libxstream_mpi_usm_host(void)
 LIBXSTREAM_API_INTERN void libxstream_opencl_setup(void);
 LIBXSTREAM_API_INTERN void libxstream_opencl_setup(void)
 {
-  const char *const env_devsplit = getenv("LIBXSTREAM_DEVSPLIT"), *const env_nlocks = getenv("LIBXSTREAM_NLOCKS");
-  const char *const env_dump_acc = getenv("LIBXSTREAM_DUMP"), *const env_fallback = getenv("LIBXSTREAM_FALLBACK");
-  const char *const env_debug = getenv("LIBXSTREAM_DEBUG"), *const env_profile = getenv("LIBXSTREAM_PROFILE");
-  const char* const env_profile_mem = getenv("LIBXSTREAM_PROFILE_MEM");
+  const char* const env_dump_acc = getenv("LIBXSTREAM_DUMP");
   const char* const env_dump = (NULL != env_dump_acc ? env_dump_acc : getenv("IGC_ShaderDumpEnable"));
-  const char *const env_neo = getenv("NEOReadDebugKeys"), *const env_wa = getenv("LIBXSTREAM_WA");
+  const char* const env_neo = getenv("NEOReadDebugKeys");
   static char neo_enable_debug_keys[] = "NEOReadDebugKeys=1";
   /**
    * A route, not a level: 1 stages a declared host range through a
@@ -279,15 +273,8 @@ LIBXSTREAM_API_INTERN void libxstream_opencl_setup(void)
    * registration serves ours reaching a vendor runtime; neither replaces
    * the other.
    */
-  const char* const env_pin = getenv("LIBXSTREAM_PIN");
-  const char* const env_stage = getenv("LIBXSTREAM_STAGE");
-  const char* const env_stage_nt = getenv("LIBXSTREAM_STAGE_NT");
-#if defined(LIBXSTREAM_STREAM_PRIORITIES)
-  const char* const env_priority = getenv("LIBXSTREAM_PRIORITY");
-#endif
 #if defined(LIBXSTREAM_NCCS)
-  const char* const env_nccs = getenv("LIBXSTREAM_NCCS");
-  const int nccs = (NULL == env_nccs ? LIBXSTREAM_NCCS : atoi(env_nccs));
+  const int nccs = libxs_getenv_int("LIBXSTREAM_NCCS", LIBXSTREAM_NCCS);
 #endif
 #if defined(LIBXSTREAM_XHINTS)
   const char* const env_xhints = (LIBXSTREAM_XHINTS);
@@ -304,8 +291,8 @@ LIBXSTREAM_API_INTERN void libxstream_opencl_setup(void)
   const int async_default = 0;
 #endif
   const int wa_default = 2 + 4 + 8 + 16 + 128;
-  const int nlocks = (NULL == env_nlocks ? 1 /*default*/ : atoi(env_nlocks));
-  const int neo = (NULL == env_neo ? 1 : atoi(env_neo));
+  const int nlocks = libxs_getenv_int("LIBXSTREAM_NLOCKS", 1 /*default*/);
+  const int neo = libxs_getenv_int("NEOReadDebugKeys", 1);
   int i;
 #if defined(_OPENMP)
   const int max_threads = omp_get_max_threads(), num_threads = omp_get_num_threads();
@@ -337,12 +324,12 @@ LIBXSTREAM_API_INTERN void libxstream_opencl_setup(void)
   libxstream_opencl_config.lock_profile =
     (libxs_lock_t*)(internal_libxstream_opencl_locks + LIBXS_CACHELINE * LIBXSTREAM_NLOCKS);
   libxstream_opencl_configure(); /* verbosity is used below */
-  libxstream_opencl_config.devsplit = (NULL == env_devsplit ? (/*1 < libxs_nranks() ? -1 :*/ 0) : atoi(env_devsplit));
+  libxstream_opencl_config.devsplit = libxs_getenv_int("LIBXSTREAM_DEVSPLIT", /*1 < libxs_nranks() ? -1 :*/ 0);
 #if defined(LIBXSTREAM_STREAM_PRIORITIES)
-  libxstream_opencl_config.priority = (NULL == env_priority ? /*default*/ 3 : atoi(env_priority));
+  libxstream_opencl_config.priority = libxs_getenv_int("LIBXSTREAM_PRIORITY", /*default*/ 3);
 #endif
-  libxstream_opencl_config.profile = (NULL == env_profile ? /*default*/ 0 : atoi(env_profile));
-  libxstream_opencl_config.profile_mem = (NULL == env_profile_mem ? /*default*/ 0 : atoi(env_profile_mem));
+  libxstream_opencl_config.profile = libxs_getenv_int("LIBXSTREAM_PROFILE", /*default*/ 0);
+  libxstream_opencl_config.profile_mem = libxs_getenv_int("LIBXSTREAM_PROFILE_MEM", /*default*/ 0);
   if (0 != libxstream_opencl_config.profile || 0 != libxstream_opencl_config.profile_mem) {
     /**
      * {begin, end}: a union across histograms cannot be assembled from theirs.
@@ -355,13 +342,13 @@ LIBXSTREAM_API_INTERN void libxstream_opencl_setup(void)
   libxstream_opencl_config.xhints = (NULL == env_xhints ? xhints_default : atoi(env_xhints));
   libxstream_opencl_config.async = (NULL == env_async ? async_default : atoi(env_async));
   libxstream_opencl_config.dump = (NULL == env_dump ? /*default*/ 0 : atoi(env_dump));
-  libxstream_opencl_config.debug = (NULL == env_debug ? libxstream_opencl_config.dump : atoi(env_debug));
-  libxstream_opencl_config.fallback = (NULL == env_fallback ? /*default*/ 1 : atoi(env_fallback));
+  libxstream_opencl_config.debug = libxs_getenv_int("LIBXSTREAM_DEBUG", libxstream_opencl_config.dump);
+  libxstream_opencl_config.fallback = libxs_getenv_int("LIBXSTREAM_FALLBACK", /*default*/ 1);
   /* Negative defers to device selection: the paying mode is a vendor trait. */
-  libxstream_opencl_config.pin = (NULL == env_pin ? -1 : atoi(env_pin));
+  libxstream_opencl_config.pin = libxs_getenv_int("LIBXSTREAM_PIN", -1);
   { /* the window is halved for double buffering, so it wants room for two chunks */
-    const int stage = (NULL == env_stage ? 0 : atoi(env_stage));
-    const int stage_nt = (NULL == env_stage_nt ? 0 : atoi(env_stage_nt));
+    const int stage = libxs_getenv_int("LIBXSTREAM_STAGE", 0);
+    const int stage_nt = libxs_getenv_int("LIBXSTREAM_STAGE_NT", 0);
 #if defined(_OPENMP)
     const int half = LIBXS_MAX(omp_get_max_threads() / 2, 1);
 #else
@@ -376,7 +363,7 @@ LIBXSTREAM_API_INTERN void libxstream_opencl_setup(void)
      * bit 16 disables USM to work around unified-memory stacks: losing a
      * correctness workaround by unsetting an unrelated variable is a trap.
      */
-    const int wa = (NULL == env_wa ? ((1 != libxstream_opencl_config.devsplit ? 0 : 1) + wa_default) : atoi(env_wa));
+    const int wa = libxs_getenv_int("LIBXSTREAM_WA", (1 != libxstream_opencl_config.devsplit ? 0 : 1) + wa_default);
     libxstream_opencl_config.wa = (0 != neo ? wa : (wa & ~0xF));
   }
   { /* ROCm's OpenCL bounds a work-group at 256 unless GPU_MAX_WORKGROUP_SIZE raises it before the runtime starts */
@@ -384,8 +371,7 @@ LIBXSTREAM_API_INTERN void libxstream_opencl_setup(void)
     if (NULL == getenv("GPU_MAX_WORKGROUP_SIZE")) LIBXS_EXPECT(0 == LIBXS_PUTENV(amd_wgs));
   }
   { /* LIBXSTREAM_CACHE=0: no kernel cache of any vendor, set before touching the compute runtime */
-    const char* const env_cache = getenv("LIBXSTREAM_CACHE");
-    if (NULL != env_cache && '\0' != *env_cache && 0 == atoi(env_cache)) {
+    if (0 == libxs_getenv_int("LIBXSTREAM_CACHE", 1)) {
       static char cuda_nocache[] = "CUDA_CACHE_DISABLE=1", neo_nocache[] = "NEO_CACHE_PERSISTENT=0";
       if (NULL == getenv("CUDA_CACHE_DISABLE")) LIBXS_EXPECT(0 == LIBXS_PUTENV(cuda_nocache));
       if (NULL == getenv("NEO_CACHE_PERSISTENT")) LIBXS_EXPECT(0 == LIBXS_PUTENV(neo_nocache));
@@ -394,7 +380,7 @@ LIBXSTREAM_API_INTERN void libxstream_opencl_setup(void)
 #if defined(LIBXSTREAM_CACHE_DIR)
   { /* environment is populated before touching the compute runtime */
     const char *const env_cache = getenv("LIBXSTREAM_CACHE"), *env_cachedir = getenv("NEO_CACHE_DIR");
-    int cache = (NULL == env_cache ? 0 : atoi(env_cache));
+    int cache = libxs_getenv_int("LIBXSTREAM_CACHE", 0);
     struct stat cachedir;
     if (0 == cache && NULL == env_cache) { /* an explicit 0 is no cache (above) */
       if (stat(LIBXSTREAM_CACHE_DIR, &cachedir) == 0 && S_ISDIR(cachedir.st_mode)) cache = 1;
@@ -580,7 +566,7 @@ LIBXSTREAM_API int libxstream_init(void)
     const char* const env_device = getenv("LIBXSTREAM_DEVICE");
     char* const env_devids = getenv("LIBXSTREAM_DEVIDS");
     const int cfg_device = (0 != internal_libxstream_init_cfg_valid ? internal_libxstream_init_cfg.device : -1);
-    int device_id = (0 <= cfg_device) ? cfg_device : (NULL == env_device ? 0 : atoi(env_device));
+    int device_id = (0 <= cfg_device) ? cfg_device : libxs_getenv_int("LIBXSTREAM_DEVICE", 0);
 #if defined(LIBXSTREAM_CACHE_DID)
     assert(0 == internal_libxstream_opencl_active_id);
 #endif
@@ -976,8 +962,8 @@ LIBXSTREAM_API_INTERN LIBXS_ATTRIBUTE_CTOR void libxstream_opencl_init(void)
      */
     {
       static char mpi_offload[] = "I_MPI_OFFLOAD=1";
-      const char *const env_usm = getenv("LIBXSTREAM_USM"), *const env_icd = getenv("OCL_ICD_FILENAMES");
-      if ((NULL == env_usm || 1 == atoi(env_usm)) && NULL != getenv("I_MPI_ROOT") && NULL == getenv("I_MPI_OFFLOAD") &&
+      const char* const env_icd = getenv("OCL_ICD_FILENAMES");
+      if (1 == libxs_getenv_int("LIBXSTREAM_USM", 1) && NULL != getenv("I_MPI_ROOT") && NULL == getenv("I_MPI_OFFLOAD") &&
           0 == mpi_ready && (NULL == env_icd || NULL == strstr(env_icd, "libxstream_icd")) && 1 == libxstream_pci_intel_only() &&
           0 == LIBXS_PUTENV(mpi_offload) && (2 <= libxstream_opencl_config.verbosity || 0 > libxstream_opencl_config.verbosity))
       {
@@ -1008,8 +994,7 @@ LIBXSTREAM_API_INTERN LIBXS_ATTRIBUTE_CTOR void libxstream_opencl_init(void)
 LIBXSTREAM_API_INTERN void libxstream_opencl_print_id(FILE* ostream, const char name[]);
 LIBXSTREAM_API_INTERN void libxstream_opencl_print_id(FILE* ostream, const char name[])
 {
-  const char* const env_slurm = getenv("SLURM_JOBID");
-  const int slurm = (NULL == env_slurm ? -1 : atoi(env_slurm));
+  const int slurm = libxs_getenv_int("SLURM_JOBID", -1);
   if (0 > slurm) fprintf(ostream, "\nPROF ACC/OpenCL: ID=%i %s", libxs_rid(), name);
   else fprintf(ostream, "\nPROF ACC/OpenCL: ID=%i.%i %s", slurm, libxs_rid(), name);
 }
@@ -2067,9 +2052,7 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
               devinfo->intel = 2;
             }
           }
-          { const char* const env_intel = getenv("LIBXSTREAM_INTEL");
-            if (NULL != env_intel) devinfo->intel = atoi(env_intel);
-          }
+          devinfo->intel = libxs_getenv_int("LIBXSTREAM_INTEL", devinfo->intel);
           devinfo->nv = (EXIT_SUCCESS == libxstream_opencl_device_vendor(active_id, "nvidia", 0 /*use_platform_name*/));
           /* nv: 1=generic, 2=SM>=7.5 (dp4a/mma.m8n8k16), 3=SM>=8.0 (mma.m16n8k32), 4=SM>=9.0 (TMA/wgmma), 5=SM 10.x-11.x
            * (tcgen05), 6=as 5 with bf16 instead of int8 (int8 slower: by LIBXSTREAM_NV or a caller's probe) */
@@ -2087,9 +2070,7 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
               else if (75 <= sm) devinfo->nv = 2;
             }
           }
-          { const char* const env_nv = getenv("LIBXSTREAM_NV");
-            if (NULL != env_nv) devinfo->nv = atoi(env_nv);
-          }
+          devinfo->nv = libxs_getenv_int("LIBXSTREAM_NV", devinfo->nv);
           if (EXIT_SUCCESS != libxstream_opencl_device_name(active_id, devname, LIBXSTREAM_BUFFERSIZE, NULL /*platform*/,
                                 0 /*platform_maxlen*/, /*cleanup*/ 1) ||
               EXIT_SUCCESS != libxstream_opencl_device_uid(active_id, devname, &devinfo->uid))
@@ -2100,8 +2081,7 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
           if (EXIT_SUCCESS == libxstream_opencl_device_vendor(active_id, "amd", 0 /*use_platform_name*/) ||
               EXIT_SUCCESS == libxstream_opencl_device_vendor(active_id, "amd", 1 /*use_platform_name*/))
           { /* amd: 1=generic, 2/3=CDNA3/4 (MFMA int8), 4/5=RDNA3/4 (WMMA int8): by LIBXSTREAM_AMD or a caller's probe */
-            const char* const env_amd = getenv("LIBXSTREAM_AMD");
-            devinfo->amd = (NULL != env_amd) ? atoi(env_amd) : 1;
+            devinfo->amd = libxs_getenv_int("LIBXSTREAM_AMD", 1);
           }
           libxstream_opencl_config.atomics_probe[0] = libxstream_opencl_config.atomics_probe[1] = 0;
           if (EXIT_SUCCESS !=
@@ -2151,8 +2131,7 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
             else devinfo->wgsize[2] = devinfo->wgsize[1]; /* KHR-only */
           }
           if (0 != devinfo->intel) {
-            const char* const env_biggrf = getenv("LIBXSTREAM_BIGGRF");
-            devinfo->biggrf = (NULL != env_biggrf && 0 != atoi(env_biggrf));
+            devinfo->biggrf = (0 != libxs_getenv_int("LIBXSTREAM_BIGGRF", 0));
           }
           /**
            * LIBXSTREAM_USM levels:
@@ -2190,7 +2169,7 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
 #else
             const int usm_default = -1;
 #endif
-            const int usm_level = (0 <= cfg_usm) ? cfg_usm : (NULL != env_usm ? atoi(env_usm) : usm_default);
+            const int usm_level = (0 <= cfg_usm) ? cfg_usm : libxs_getenv_int("LIBXSTREAM_USM", usm_default);
 #if (0 != LIBXSTREAM_USM)
             /* the only symptom is a different transfer path, hence worth stating */
             if (0 == usm_default && NULL == env_usm && 0 > cfg_usm &&
@@ -2822,8 +2801,7 @@ static int libxstream_opencl_instance(const char source[], size_t size_src, cons
   }
   if (0 < nchar && (int)sizeof(dump_filename) > nchar) {
     const int std_flag_len = (NULL != std_flag ? LIBXS_CAST_INT(strlen(std_flag)) : 0);
-    const char* const env_cpp = getenv("LIBXSTREAM_CPP");
-    const int cpp = (NULL == env_cpp ? want_cpp : atoi(env_cpp));
+    const int cpp = libxs_getenv_int("LIBXSTREAM_CPP", want_cpp);
     char predefines[LIBXSTREAM_BUFFERSIZE];
     int npredefines = 0;
 #if defined(LIBXSTREAM_CPPBIN)

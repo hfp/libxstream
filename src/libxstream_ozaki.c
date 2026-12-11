@@ -468,7 +468,6 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
   int use_double, int use_sym, int fraccrt, int crt_hier, int verbosity)
 {
   const int bias_plus_mant = use_double ? 1075 : 150;
-  const char* env;
   off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off,
     " -DNMODULI=%d -DBIAS_PLUS_MANT=%d -DMANT_TRUNC=%d", nmoduli, bias_plus_mant - trunc, trunc));
   /**
@@ -544,8 +543,7 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
       }
     }
     /* Tree-merge level 2 exists for at most 2 groups; clamp rather than build an unassigned result. */
-    env = getenv("LIBXSTREAM_OZAKI_HIER_L2");
-    use_tree = (NULL != env) ? (0 != atoi(env) ? 1 : 0) : (ngroups <= 2 ? 1 : 0);
+    use_tree = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_HIER_L2", ngroups <= 2 ? 1 : 0)) ? 1 : 0;
     if (0 != use_tree && 2 < ngroups) {
       if (0 > verbosity || 2 < verbosity) {
         fprintf(stderr, "INFO OZAKI: tree-merge level 2 needs <=2 groups (have %d), using Garner\n", ngroups);
@@ -559,13 +557,11 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
     off = libxstream_ozaki_emit_list(buf, size, off, "HIER_L2INV", l2inv, ngroups * ngroups, "u");
     off = libxstream_ozaki_emit_list(buf, size, off, "HIER_L1W", l1w, ngroups * hier_gs, "u");
     { /* Garner and the flat extraction stay reachable for comparison on one build. */
-      const char *const env_l1g = getenv("LIBXSTREAM_OZAKI_L1_GARNER");
-      const char *const env_xf = getenv("LIBXSTREAM_OZAKI_EXTRACT_FLAT");
-      if (NULL != env_l1g && 0 != atoi(env_l1g)) {
+      if (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_L1_GARNER", 0)) {
         off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off,
           " -DOZAKI_L1_GARNER=1"));
       }
-      if (NULL != env_xf && 0 != atoi(env_xf)) {
+      if (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_EXTRACT_FLAT", 0)) {
         off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off,
           " -DOZAKI_EXTRACT_FLAT=1"));
       }
@@ -1136,10 +1132,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
    * reduction at the default K, but past its window the fold is cheaper than grouped reduction.
    * LIBXSTREAM_OZAKI_SYMRES overrides either way.
    */
-  { const char *const env_sym = getenv("LIBXSTREAM_OZAKI_SYMRES");
-    use_bf16 = (0 != carrier) ? (LIBXS_DATATYPE_BF16 == carrier) : (6 <= nv && 0 != gpu);
-    use_sym = (NULL != env_sym) ? (0 != atoi(env_sym))
-      : (use_bf16 || (2 <= amd && 3 >= amd && 0 != gpu) || maxk > libxstream_ozaki_crt_window(use_bf16, 0 /*unsigned*/));
+  { use_bf16 = (0 != carrier) ? (LIBXS_DATATYPE_BF16 == carrier) : (6 <= nv && 0 != gpu);
+    use_sym = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_SYMRES",
+      use_bf16 || (2 <= amd && 3 >= amd && 0 != gpu) || maxk > libxstream_ozaki_crt_window(use_bf16, 0 /*unsigned*/)));
   }
   /* nslices (Scheme 1) and nmoduli (Scheme 2) both, since adaptive selection weighs the two */
   {
@@ -1205,10 +1200,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   ctx->ndecomp = ndecomp;
   ctx->verbosity = verbosity;
 
-  env = getenv("LIBXSTREAM_OZAKI_WG");
-  wg = (NULL != env ? atoi(env) : 0);
-  env = getenv("LIBXSTREAM_OZAKI_SG");
-  sg = (NULL != env ? atoi(env) : (int)devinfo->wgsize[2]);
+  wg = libxs_getenv_int("LIBXSTREAM_OZAKI_WG", 0);
+  sg = libxs_getenv_int("LIBXSTREAM_OZAKI_SG", (int)devinfo->wgsize[2]);
   if (0 >= sg) sg = (int)devinfo->wgsize[1]; /* fallback: preferred WG multiple */
   if (0 >= sg) sg = 16; /* last resort */
   { /* NV MMA: enabled when NV>=3 (SM>=80 Ampere+, set via LIBXSTREAM_NV). */
@@ -1247,8 +1240,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     ctx->amd_mfma = amd_mfma;
     ctx->amd_wmma = amd_wmma;
     { /* CDNA4 loads 16 bytes from global straight into local memory, which the shared operands use unless LIBXSTREAM_OZAKI_DMA=0 */
-      const char *const env_dma = getenv("LIBXSTREAM_OZAKI_DMA");
-      ctx->amd_dma = (2 == amd_mfma && (NULL == env_dma || 0 != atoi(env_dma))) ? 1 : 0;
+      ctx->amd_dma = (2 == amd_mfma && 0 != libxs_getenv_int("LIBXSTREAM_OZAKI_DMA", 1)) ? 1 : 0;
     }
     { /* one work-group per compute unit takes the units in turn: AMD with direct loads, and NVIDIA */
       const char *const env_persist = getenv("LIBXSTREAM_OZAKI_PERSIST");
@@ -1256,9 +1248,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       ctx->persist = (NULL != env_persist) ? atoi(env_persist) : ((0 != ctx->amd_dma || 0 != nv_gpu) ? 1 : 0);
       ctx->persist_all = (NULL != env_persist || 0 != nv_gpu) ? 1 : 0;
     }
-    { const char *const env_pingpong = getenv("LIBXSTREAM_OZAKI_PINGPONG");
-      ctx->pingpong = (0 != ctx->amd_dma && NULL != env_pingpong && 0 != atoi(env_pingpong)) ? 1 : 0;
-    }
+    ctx->pingpong = (0 != ctx->amd_dma && 0 != libxs_getenv_int("LIBXSTREAM_OZAKI_PINGPONG", 0)) ? 1 : 0;
     ctx->nv = (0 != gpu) ? nv : 0;
   }
   ctx->sg = sg;
@@ -1321,10 +1311,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         }
       }
     }
-    {
-      const char *const env_hier = getenv("LIBXSTREAM_OZAKI_HIER");
-      hier = (NULL != env_hier) ? (0 != atoi(env_hier) ? 1 : 0) : (0 != crt ? 1 : 0);
-    }
+    hier = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_HIER", 0 != crt ? 1 : 0)) ? 1 : 0;
     /**
      * Ozaki-local 256-GRF decision (per-kernel, not global).
      * LIBXSTREAM_BIGGRF: explicit user override for all kernels.
@@ -1351,18 +1338,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     LIBXS_SNPRINTF(build_options, sizeof(build_options), "-cl-fast-relaxed-math -cl-denorms-are-zero%s",
       (0 != biggrf && 0 != devinfo->intel && 0 == devinfo->biggrf) ? " -cl-intel-256-GRF-per-thread" : "");
     max_wgs = (0 != biggrf) ? devinfo->wgsize[0] / 2 : devinfo->wgsize[0];
-    env = getenv("LIBXSTREAM_OZAKI_RTM");
-    if (NULL != env && 0 < atoi(env)) {
-      rtm = atoi(env);
-      rtm_req = rtm; /* explicit request applies to both schemes */
-    }
-    env = getenv("LIBXSTREAM_OZAKI_RTN");
-    if (NULL != env && 0 < atoi(env)) {
-      rtn = atoi(env);
-      rtn_req = rtn; /* explicit request applies to both schemes */
-    }
-    env = getenv("LIBXSTREAM_OZAKI_KU");
-    ku_req = (NULL != env && 0 < atoi(env)) ? atoi(env) : 0;
+    /* an explicit request applies to both schemes */
+    rtm_req = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_RTM", 0), 0);
+    rtn_req = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_RTN", 0), 0);
+    if (0 != rtm_req) rtm = rtm_req;
+    if (0 != rtn_req) rtn = rtn_req;
+    ku_req = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_KU", 0), 0);
     {
       /* deeper K-unroll: dp4a at RTN>1 (see below), direct loads in rounds of four blocks */
       const int ku_default = (0 != crt && ((0 == devinfo->intel && 0 == ctx->nv_mma && 2 <= nv && 0 != gpu) || 0 != ctx->amd_dma))
@@ -1371,16 +1352,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       if (0 != ctx->nv_mma && ku > 1) ku = 1;
       ctx->ku = ku;
     }
-    env = getenv("LIBXSTREAM_OZAKI_RC");
-    {
-      int rc = (NULL != env && 0 < atoi(env)) ? atoi(env) : 8;
-      ctx->rc = (rc <= 4) ? 4 : 8;
+    { const int rc = libxs_getenv_int("LIBXSTREAM_OZAKI_RC", 8);
+      ctx->rc = (0 < rc && rc <= 4) ? 4 : 8;
     }
-    env = getenv("LIBXSTREAM_OZAKI_PB");
-    {
-      int pb = (NULL != env && 0 < atoi(env)) ? atoi(env) : 1;
-      ctx->pb = pb;
-    }
+    ctx->pb = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_PB", 1), 1);
     /**
      * Scheme-1/2 crossover weight: the reconstruction cost in units of one modulus's int8 GEMM
      * pass, so that `xover * P^2 / K` is comparable to a pair count (see
@@ -1409,8 +1384,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * faster where N is much larger than M), and the automatic width does not account for
      * shape. The choice is left to the caller until the width can be selected per shape.
      */
-    env = getenv("LIBXSTREAM_OZAKI_NPANEL");
-    ctx->npanel = (NULL != env) ? atoi(env) : 1;
+    ctx->npanel = libxs_getenv_int("LIBXSTREAM_OZAKI_NPANEL", 1);
     /**
      * K-chunk of the unfused Scheme-2 GEMM (0 = all of K in one launch, otherwise the chunk
      * length, rounded up to the K-step per call). A long K-loop lets the resident work-groups
@@ -1418,8 +1392,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * chunk aligns them again. Unlike K-grouping (OZAKI_MAXK) the chunks share the exponents
      * and one reconstruction, so the result is the unchunked one, bit for bit.
      */
-    env = getenv("LIBXSTREAM_OZAKI_KCHUNK");
-    ctx->kchunk = (NULL != env && 0 < atoi(env)) ? atoi(env) : 0;
+    ctx->kchunk = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_KCHUNK", 0), 0);
     /**
      * Scheme-1 slice blocking (1 = unblocked). The kernel shares each loaded A/B fragment
      * across all pairs of an LIBXSTREAM_OZAKI_SB-wide slice block, trading
@@ -1430,8 +1403,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * the row tiling is already 2, so the SB^2 accumulator sets spill. fp32 gains nothing
      * either way: nslices=4 leaves too little pair redundancy.
      */
-    env = getenv("LIBXSTREAM_OZAKI_SB");
-    { const int sb = (NULL != env && 0 < atoi(env)) ? atoi(env) : 1;
+    { const int sb = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_SB", 1), 1);
       /* The kernel indexes whole blocks, so LIBXSTREAM_OZAKI_SB must divide NSLICES. */
       ctx->sb = (1 < sb && sb <= nslices && 0 == (nslices % sb)) ? sb : 1;
       if (1 < sb && ctx->sb != sb && 0 != verbosity) {
@@ -1489,9 +1461,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * Otherwise tm/tn below are the largest legal tile, i.e. the upper bound that
      * libxstream_ozaki_tile_select() shrinks per call based on M and N.
      */
-    { const char *const env_unfuse = getenv("LIBXSTREAM_OZAKI_UNFUSE");
-      const int unfuse_dfl = (0 != gpu) ? 1 : 0;
-      const int unfuse_req = (NULL != env_unfuse) ? (0 != atoi(env_unfuse)) : unfuse_dfl;
+    { const int unfuse_dfl = (0 != gpu) ? 1 : 0;
+      const int unfuse_req = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_UNFUSE", unfuse_dfl));
       /* Hierarchical CRT is required, but crt_hier below needs fraccrt first, so
        * this mirrors the part of its condition that does not depend on fraccrt. */
       unfuse_pre = (0 != unfuse_req && 1 == ctx->pb && 2 > ozgroups && (0 != ctx->hier || 3 == kind)) ? 1 : 0;
@@ -1529,9 +1500,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * paid per output. Fused prefers fractional, unfused prefers Garner. Same result to the
      * last bit either way.
      */
-    { const char *const env_fraccrt = getenv("LIBXSTREAM_OZAKI_FRACCRT");
-      const int fraccrt_dfl = (0 != unfuse_pre || (0 != ctx->nv_mma && 0 != gpu)) ? 0 : 2;
-      const int fraccrt_req = (NULL != env_fraccrt) ? atoi(env_fraccrt) : fraccrt_dfl;
+    { const int fraccrt_dfl = (0 != unfuse_pre || (0 != ctx->nv_mma && 0 != gpu)) ? 0 : 2;
+      const int fraccrt_req = libxs_getenv_int("LIBXSTREAM_OZAKI_FRACCRT", fraccrt_dfl);
       /* Fractional CRT is double-only: without fp64 fall back to Garner. */
       fraccrt = (0 == has_fp64) ? 0 : ((1 == fraccrt_req || 2 == fraccrt_req) ? fraccrt_req : 0);
       crt_hier = (1 == fraccrt) ? 0 : (0 != ctx->hier || 3 == kind || 2 == fraccrt);
@@ -1571,11 +1541,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * was validated bit-identical to mma.sync; LIBXSTREAM_NV=4 leaves it to a request, and an
        * explicit LIBXSTREAM_OZAKI_WGMMA=0 still means no warp-group MMA at all.
        */
-      const char *const env_tc = getenv("LIBXSTREAM_OZAKI_TCGEN05");
-      const int tc_req = (NULL != env_tc) ? atoi(env_tc)
-        : ((5 <= nv && (NULL == env_wgmma || 0 != atoi(env_wgmma))) ? 1 : 0);
+      const int wgmma_env = libxs_getenv_int("LIBXSTREAM_OZAKI_WGMMA", 1);
+      const int tc_req = libxs_getenv_int("LIBXSTREAM_OZAKI_TCGEN05", (5 <= nv && 0 != wgmma_env) ? 1 : 0);
       /* 2: the program as the device compiler built it, neither probed nor patched */
-      const int wgmma_req = (0 != tc_req) ? tc_req : ((NULL != env_wgmma) ? atoi(env_wgmma) : 1);
+      const int wgmma_req = (0 != tc_req) ? tc_req : wgmma_env;
       wgmma = (0 != wgmma_req && 4 <= nv && 0 != ctx->nv_mma && 0 != gpu && 32 == sg &&
                 1 == ctx->pb && 0 != crt_hier && 2 > ozgroups && 1 != fraccrt)
                 ? (2 == wgmma_req ? 2 : 1)
@@ -1592,8 +1561,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
          * fragments, hence 128 accumulators per work-item, and that count is what closes the
          * width here (see LIBXSTREAM_OZAKI_WGMMA_ACCMAX).
          */
-        const char *const env_wn = getenv("LIBXSTREAM_OZAKI_WGMMA_N");
-        const int wn_req = (NULL != env_wn) ? atoi(env_wn) : 0;
+        const int wn_req = libxs_getenv_int("LIBXSTREAM_OZAKI_WGMMA_N", 0);
         const int wn = (64 == wn_req || 128 == wn_req) ? wn_req : 256;
         /**
          * Rows come from warp groups, not from registers: two warp groups per work-group
@@ -1603,8 +1571,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
          * doubled for A, hence occupancy, and the halved work-group count, which
          * libxstream_ozaki_tile_select() gives back below the saturation floor.
          */
-        const char *const env_wm = getenv("LIBXSTREAM_OZAKI_WGMMA_M");
-        const int wm_req = (NULL != env_wm) ? atoi(env_wm) : 0;
+        const int wm_req = libxs_getenv_int("LIBXSTREAM_OZAKI_WGMMA_M", 0);
         /* One M=128 instruction is the fifth-generation tile's rows. */
         const int wm = (0 == tc_req && (64 == wm_req || 256 == wm_req)) ? wm_req : 128;
         /**
@@ -1757,8 +1724,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * NVIDIA asks for one work-group per SM instead of nunits/16.
      */
     ctx->tile_sat = (0 == devinfo->intel && 0 != gpu) ? LIBXSTREAM_OZAKI_TILE_SAT_NV : LIBXSTREAM_OZAKI_TILE_SAT;
-    { const char *const env_sat = getenv("LIBXSTREAM_OZAKI_TILE_SAT");
-      if (NULL != env_sat && 0 < atoi(env_sat)) ctx->tile_sat = atoi(env_sat);
+    { const int sat = libxs_getenv_int("LIBXSTREAM_OZAKI_TILE_SAT", 0);
+      if (0 < sat) ctx->tile_sat = sat;
     }
     /**
      * Occupancy cap on the work-group size (0 = hardware bound only), per vendor. NVIDIA runs
@@ -1771,8 +1738,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     if (0 == gpu || 0 != devinfo->intel) ctx->wgs_max = 0;
     else ctx->wgs_max = sg * LIBXSTREAM_OZAKI_WGS_MAX_NV;
     ctx->crt_wgs_big = 0;
-    { const char *const env_wgs = getenv("LIBXSTREAM_OZAKI_WGS_MAX");
-      if (NULL != env_wgs && 0 <= atoi(env_wgs)) ctx->wgs_max = atoi(env_wgs);
+    { const int wgs = libxs_getenv_int("LIBXSTREAM_OZAKI_WGS_MAX", -1);
+      if (0 <= wgs) ctx->wgs_max = wgs;
     }
     {
       /**
@@ -1804,16 +1771,13 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       else if (0 != ctx->amd_wmma) {
         goff = libxstream_ozaki_append(goff, sizeof(build_params), LIBXS_SNPRINTF(build_params + goff, sizeof(build_params) - goff, " -DAMD_WMMA=%d", ctx->amd_wmma));
       }
-      env = getenv("LIBXSTREAM_OZAKI_PREFETCH");
-      if (NULL != env && '1' == *env) {
+      if (1 == libxs_getenv_int("LIBXSTREAM_OZAKI_PREFETCH", 0)) {
         goff = libxstream_ozaki_append(goff, sizeof(build_params), LIBXS_SNPRINTF(build_params + goff, sizeof(build_params) - goff, " -DOZAKI_PREFETCH=1"));
       }
-      env = getenv("LIBXSTREAM_OZAKI_SCALAR_ACC");
-      if (NULL != env && '1' == *env) {
+      if (1 == libxs_getenv_int("LIBXSTREAM_OZAKI_SCALAR_ACC", 0)) {
         goff = libxstream_ozaki_append(goff, sizeof(build_params), LIBXS_SNPRINTF(build_params + goff, sizeof(build_params) - goff, " -DOZAKI_SCALAR_ACC=1"));
       }
-      env = getenv("LIBXSTREAM_OZAKI_LU");
-      { const int lu = (NULL != env) ? atoi(env) : 0;
+      { const int lu = libxs_getenv_int("LIBXSTREAM_OZAKI_LU", 0);
         goff = libxstream_ozaki_append(goff, sizeof(build_params), LIBXS_SNPRINTF(build_params + goff, sizeof(build_params) - goff, " -DLU=%d", lu));
       }
       env = getenv("LIBXSTREAM_OZAKI_DEFINES"); /* the preprocessing kernels live here, not in the CRT program */
@@ -1842,7 +1806,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      */
     if (0 != has_fp64 || 0 == use_double) {
       /* fraccrt/crt_hier were settled above, where the wgmma geometry needs them. */
-      const char *const env_skip = getenv("LIBXSTREAM_OZAKI_SKIP_GARNER");
       /**
        * Scheme 2 has no pair loop, so slice blocking never applies to it and it
        * must not inherit the halved RTM that blocking imposes on Scheme 1.
@@ -1923,9 +1886,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         if (0 != ctx->tcgen05) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TCGEN05=1"));
         }
-        else { const char *const env_bulk = getenv("LIBXSTREAM_OZAKI_WGMMA_BULK");
-          /* 1: B by bulk copies, 2: also mbarriers instead of the work-group barrier per round */
-          ctx->wgmma_bulk = (NULL != env_bulk) ? LIBXS_CLMP(atoi(env_bulk), 0, 2) : 0;
+        else { /* B by bulk copies, and mbarriers instead of the work-group barrier per round */
+          ctx->wgmma_bulk = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_WGMMA_BULK", 0)) ? 1 : 0;
           if (0 != ctx->wgmma_bulk) {
             coff = libxstream_ozaki_append(coff, sizeof(build_params),
               LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_WGMMA_BULK=%i", ctx->wgmma_bulk));
@@ -1935,8 +1897,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
          * A in the fragment layout: one vector load per lane instead of four scalar ones; tcgen05 stages
          * A by bulk copies into shared memory in the blocked layout of B (3).
          */
-        { const char *const env_ab = getenv("LIBXSTREAM_OZAKI_ABLOCK");
-          ablock = (0 != ctx->tcgen05) ? 3 : ((NULL == env_ab || 0 != atoi(env_ab)) ? 1 : 0);
+        { ablock = (0 != ctx->tcgen05) ? 3 : ((0 != libxs_getenv_int("LIBXSTREAM_OZAKI_ABLOCK", 1)) ? 1 : 0);
           if (0 != ablock) {
             coff = libxstream_ozaki_append(coff, sizeof(build_params),
               LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_ABLOCK=%i", ablock));
@@ -1944,9 +1905,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         }
       }
       ctx->wgmma = wgmma;
-      { const char *const env_defer = getenv("LIBXSTREAM_OZAKI_WGMMA_DEFER");
-        const char *const env_stages = getenv("LIBXSTREAM_OZAKI_WGMMA_STAGES");
-        ctx->wgmma_defer = (NULL != env_defer) ? (0 != atoi(env_defer) ? 1 : 0) : -1;
+      { const int defer = libxs_getenv_int("LIBXSTREAM_OZAKI_WGMMA_DEFER", -1); /* negative: automatic */
+        ctx->wgmma_defer = (0 <= defer) ? (0 != defer ? 1 : 0) : -1;
         /**
          * Four buffers by default. Three is what the overlap needs: with the fence and the
          * group commit paid once per round rather than per issue, a spare buffer lets a wait
@@ -1957,28 +1917,24 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
          * LIBXSTREAM_OZAKI_WGMMA_STAGES=2 opts out of the overlap, 3 keeps it without the
          * ordering. Zero until the carrier is final, which is where the default is resolved.
          */
-        { const int stg_req = (NULL != env_stages) ? atoi(env_stages) : 0;
+        { const int stg_req = libxs_getenv_int("LIBXSTREAM_OZAKI_WGMMA_STAGES", 0);
           ctx->wgmma_stages = (2 <= stg_req && 4 >= stg_req) ? stg_req : 0;
         }
       }
-      { const char *const env_reside = getenv("LIBXSTREAM_OZAKI_WGMMA_RESIDE");
+      { const int reside = libxs_getenv_int("LIBXSTREAM_OZAKI_WGMMA_RESIDE", -1);
         const char *const env_mkt = getenv("LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT");
         /* The resident 128x128 pair is the warp-group register budget's, not tensor memory's. */
         ctx->wgmma_reside = (0 != ctx->tcgen05) ? 0
-                            : ((NULL != env_reside && 0 <= atoi(env_reside))
-                              ? atoi(env_reside)
+                            : ((0 <= reside)
+                              ? reside
                               : (1 == libxstream_opencl_device_pageable() ? LIBXSTREAM_OZAKI_WGMMA_RESIDE : LIBXSTREAM_OZAKI_WGMMA_RESIDE_DISCRETE));
         ctx->wgmma_reside_mkt = (NULL != env_mkt && 0 <= atof(env_mkt)) ? atof(env_mkt) : LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT;
       }
       /* Off by default, all four: neutral or worse (see libxstream_ozaki.h) */
-      { const char *const env_maxnreg = getenv("LIBXSTREAM_OZAKI_MAXNREG");
-        const char *const env_nobounds = getenv("LIBXSTREAM_OZAKI_NOBOUNDS");
-        const char *const env_alpha_one = getenv("LIBXSTREAM_OZAKI_ALPHA_ONE");
-        const char *const env_first = getenv("LIBXSTREAM_OZAKI_FIRST");
-        ctx->maxnreg = (NULL != env_maxnreg && 0 < atoi(env_maxnreg)) ? atoi(env_maxnreg) : 0;
-        ctx->nobounds = (NULL != env_nobounds && 0 != atoi(env_nobounds)) ? 1 : 0;
-        ctx->alpha_one = (NULL != env_alpha_one && 0 != atoi(env_alpha_one)) ? 1 : 0;
-        ctx->first_only = (NULL != env_first && 0 != atoi(env_first)) ? 1 : 0;
+      { ctx->maxnreg = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_MAXNREG", 0), 0);
+        ctx->nobounds = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_NOBOUNDS", 0)) ? 1 : 0;
+        ctx->alpha_one = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_ALPHA_ONE", 0)) ? 1 : 0;
+        ctx->first_only = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_FIRST", 0)) ? 1 : 0;
       }
       /**
        * Work-group rasterization width (0 = the launch order). The resident work-groups
@@ -1986,8 +1942,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * its own A panel, which is why only the A-term of the residue traffic counts. Walking
        * the grid in strips makes a wave cover a block instead.
        */
-      { const char *const env_swizzle = getenv("LIBXSTREAM_OZAKI_SWIZZLE");
-        const int swizzle = (NULL != env_swizzle && 0 < atoi(env_swizzle)) ? atoi(env_swizzle) : 0;
+      { const int swizzle = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_SWIZZLE", 0), 0);
         if (0 != swizzle) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff,
             " -DOZAKI_SWIZZLE=%i", swizzle));
@@ -2016,22 +1971,17 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * The price is scratch memory, NMODULI bytes per output element, which is twice the size
        * of C in fp64.
        */
-      { const char *const env_tz = getenv("LIBXSTREAM_OZAKI_TZDETECT");
-        const char *const env_cert = getenv("LIBXSTREAM_OZAKI_CERTIFY");
-        ctx->tzdetect = (NULL != env_tz && 0 != atoi(env_tz)) ? 1 : 0;
+      { ctx->tzdetect = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_TZDETECT", 0)) ? 1 : 0;
         if (0 != ctx->tzdetect) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params),
             LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TZDETECT=1"));
         }
-        ctx->certify = (NULL != env_cert && '\0' != *env_cert) ? LIBXS_CLMP(atoi(env_cert), 0, 2) : 1;
-        { const char *const env_win = getenv("LIBXSTREAM_OZAKI_WINDOWS");
-          const char *const env_grade = getenv("LIBXSTREAM_OZAKI_GRADE");
-          ctx->nwindows = (NULL != env_win && '\0' != *env_win) ? LIBXS_MAX(atoi(env_win), 0) : 0;
+        ctx->certify = LIBXS_CLMP(libxs_getenv_int("LIBXSTREAM_OZAKI_CERTIFY", 1), 0, 2);
+        { const char *const env_grade = getenv("LIBXSTREAM_OZAKI_GRADE");
+          ctx->nwindows = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_WINDOWS", 0), 0);
           ctx->grade = (NULL != env_grade && '\0' != *env_grade) ? atof(env_grade) : -1.0;
           if (0 > ctx->grade) ctx->grade = -1.0; /* K, the native GEMM's bound */
-          { const char *const env_elem = getenv("LIBXSTREAM_OZAKI_GRADE_ELEM");
-            ctx->grade_kind = (NULL != env_elem && '\0' != *env_elem) ? LIBXS_CLMP(atoi(env_elem), 0, 2) : 2;
-          }
+          ctx->grade_kind = LIBXS_CLMP(libxs_getenv_int("LIBXSTREAM_OZAKI_GRADE_ELEM", 2), 0, 2);
           if (0 != ctx->grade) {
             coff = libxstream_ozaki_append(coff, sizeof(build_params),
               LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_GRADE=%d", LIBXSTREAM_OZAKI_GRADE_NT));
@@ -2042,9 +1992,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
             LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_CERTIFY=1"));
         }
         ctx->unfuse = (0 != unfuse_pre && 0 != crt_hier) ? 1 : 0;
-        { const char *const env_3m_min = getenv("LIBXSTREAM_OZAKI_COMPLEX_3M_MIN");
+        { const int min3m = libxs_getenv_int("LIBXSTREAM_OZAKI_COMPLEX_3M_MIN", 0);
           ctx->complex3m = (0 == complex3m) ? -1 : (0 < complex3m ? 1 : 0);
-          ctx->complex3m_min = (NULL != env_3m_min && 0 < atoi(env_3m_min)) ? atoi(env_3m_min)
+          ctx->complex3m_min = (0 < min3m) ? min3m
                              : (1 == libxstream_opencl_device_pageable() ? LIBXSTREAM_OZAKI_COMPLEX_3M_COHERENT : LIBXSTREAM_OZAKI_COMPLEX_3M_DISCRETE);
         }
         if (0 != ctx->unfuse) {
@@ -2052,8 +2002,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
           { /* warp-specialized tcgen05 (unfused GEMM): two accumulators by unit for int8 (1), by fold
              * segment for bf16 (2), which pays with symmetric residues only (unsigned ones fold four
              * times as often, and the handoffs then cost more than they overlap) */
-            const char *const env_ws = getenv("LIBXSTREAM_OZAKI_TC_WS");
-            const int ws = (NULL != env_ws ? atoi(env_ws) : ((0 == ctx->use_bf16 || 0 != ctx->use_sym) ? 1 : 0));
+            const int ws = libxs_getenv_int("LIBXSTREAM_OZAKI_TC_WS", (0 == ctx->use_bf16 || 0 != ctx->use_sym) ? 1 : 0);
             ctx->tc_ws = (0 != ctx->tcgen05 && 0 != ws) ? ((0 != ctx->use_bf16) ? 2 : 1) : 0;
             if (0 != ctx->tc_ws) {
               coff = libxstream_ozaki_append(coff, sizeof(build_params),
@@ -2107,25 +2056,22 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         bkrun = 1;
       }
       else {
-        env = getenv("LIBXSTREAM_OZAKI_BVNNI");
-        if (0 == devinfo->intel && 2 <= nv && 0 != gpu && (NULL == env || 0 != atoi(env))) {
+        if (0 == devinfo->intel && 2 <= nv && 0 != gpu && 0 != libxs_getenv_int("LIBXSTREAM_OZAKI_BVNNI", 1)) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_BVNNI=1"));
           bkrun = 1;
         }
       }
       { /* Operand preparation: B's lanes along K where its layout runs along K (bkrun), run width, read-ahead */
-        const char *const env_bklane = getenv("LIBXSTREAM_OZAKI_BKLANE"), *const env_run = getenv("LIBXSTREAM_OZAKI_CRT_RUN");
-        const char *const env_ahead = getenv("LIBXSTREAM_OZAKI_CRT_AHEAD");
         /* MFMA: B's lanes along K, runs of four: whole lines stored, not scattered bytes */
-        const int bklane = (NULL != env_bklane) ? atoi(env_bklane) : (0 != ctx->amd_mfma ? 1 : 0);
-        const int crt_run = (NULL != env_run) ? atoi(env_run) : (0 != ctx->amd_mfma ? 4 : 0);
+        const int bklane = libxs_getenv_int("LIBXSTREAM_OZAKI_BKLANE", 0 != ctx->amd_mfma ? 1 : 0);
+        const int crt_run = libxs_getenv_int("LIBXSTREAM_OZAKI_CRT_RUN", 0 != ctx->amd_mfma ? 4 : 0);
         if (0 != bkrun && 0 != bklane) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_BKLANE=1"));
         }
         if (1 == crt_run || 4 == crt_run) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_CRT_RUN=%d", crt_run));
         }
-        if (NULL != env_ahead && 0 != atoi(env_ahead)) {
+        if (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_CRT_AHEAD", 0)) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_CRT_AHEAD=1"));
         }
       }
@@ -2157,7 +2103,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * pay no work-group barrier.
        */
       if (0 == ctx->wgmma_stages) ctx->wgmma_stages = (0 != ctx->use_bf16 && 0 == ctx->tcgen05 ? 2 : 4);
-      if (NULL != env_skip && 0 != atoi(env_skip)) {
+      if (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_SKIP_GARNER", 0)) {
         coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DSKIP_GARNER=1"));
       }
       if (0 != crt_hier) { /* level 2 takes a 64-bit mul_hi, which not every device compiler gets right */
@@ -2177,8 +2123,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
             " -DOZAKI_MULHI=1"));
         }
       }
-      env = getenv("LIBXSTREAM_OZAKI_LU");
-      { const int lu = (NULL != env) ? atoi(env) : 0;
+      { const int lu = libxs_getenv_int("LIBXSTREAM_OZAKI_LU", 0);
         coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DLU=%d", lu));
       }
       env = getenv("LIBXSTREAM_OZAKI_DEFINES"); /* extra -D flags, so a kernel knob needs no host change */
@@ -2357,8 +2302,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
    * The fingerprint check catches some modifications but is not exhaustive.
    */
   {
-    const char *const env_cache = getenv("LIBXSTREAM_OZAKI_CACHE");
-    const int cache = (NULL != env_cache ? atoi(env_cache) : 0);
+    const int cache = libxs_getenv_int("LIBXSTREAM_OZAKI_CACHE", 0);
     ctx->cache.flags = (0 == cache ? 0 : (0 > cache ? 3 : cache));
   }
   /**
@@ -2384,8 +2328,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
    * across calls instead of churning. What both cost is footprint, and the cap above is the
    * lever for that.
    */
-  { const char *const env_arena = getenv("LIBXSTREAM_OZAKI_ARENA");
-    const int arena = (NULL != env_arena) ? atoi(env_arena) : -1;
+  { const int arena = libxs_getenv_int("LIBXSTREAM_OZAKI_ARENA", -1);
     if (0 > arena) {
       ctx->scratch.limit = (NULL != libxstream_opencl_config.pool_dev) ? 0 : ((size_t)-1);
     }

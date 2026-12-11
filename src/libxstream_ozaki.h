@@ -13,6 +13,7 @@
 #include <libxstream/libxstream_ozaki.h>
 #include <libxstream/libxstream_opencl.h>
 #include <libxs/libxs_reg.h>
+#include <libxs/libxs_str.h>
 
 #if !defined(LIBXSTREAM_OZAKI_KGROUP)
 # define LIBXSTREAM_OZAKI_KGROUP 32768
