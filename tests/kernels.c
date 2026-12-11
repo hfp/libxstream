@@ -146,10 +146,6 @@
   KERNELS_OZAKI_WGMMA_BASE KERNELS_OZAKI_WGMMA_D3 " -DOZAKI_U8=1 -DOZAKI_BF16=1"
 #define KERNELS_OZAKI_BF16_SYMRES \
   KERNELS_OZAKI_WGMMA_BASE KERNELS_OZAKI_WGMMA_D3 " -DOZAKI_SYMRES=1 -DOZAKI_BF16=1"
-/* Warp-group B by bulk copies, and mbarriers instead of the barrier per round. */
-#define KERNELS_OZAKI_WGMMA_BULK KERNELS_OZAKI_WGMMA_BASE KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_U8=1 -DOZAKI_WGMMA_BULK=1"
-#define KERNELS_OZAKI_WGMMA_BULK_BF16 \
-  KERNELS_OZAKI_WGMMA_BASE KERNELS_OZAKI_WGMMA_D3 " -DOZAKI_SYMRES=1 -DOZAKI_BF16=1 -DOZAKI_WGMMA_BULK=1"
 /**
  * The fifth generation (tcgen05) on the warp-group geometry: A and B by bulk copies in their blocked layouts,
  * four stages at the depth the host resolves for the full tile, both representations of both
@@ -307,8 +303,6 @@ static const kernels_file_t kernel_files[] = {
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "symres", KERNELS_OZAKI_SYMRES, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "bf16", KERNELS_OZAKI_BF16, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "bf16sym", KERNELS_OZAKI_BF16_SYMRES, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmmabulk", KERNELS_OZAKI_WGMMA_BULK, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmmabulkbf16", KERNELS_OZAKI_WGMMA_BULK_BF16, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mma", KERNELS_OZAKI_MMA, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mmalds", KERNELS_OZAKI_MMA_LDS, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05", KERNELS_OZAKI_TCGEN05, 1, 0, 0 },

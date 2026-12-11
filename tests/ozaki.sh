@@ -166,11 +166,6 @@ cases() {
       echo "oz2int8_wgmmawide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
       echo "oz2int8_wgmmapersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       echo "oz2bf16_wgmmawide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
-      local BULK="LIBXSTREAM_OZAKI_WGMMA_BULK=1"
-      echo "oz2int8_wgmmabulk_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2sym_wgmmabulk_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2bf16_wgmmabulk_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2int8_wgmmabulkwide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK} ${WIDE}|${N}"
     fi
     # level 5 takes the fifth generation by default (no LIBXSTREAM_OZAKI_TCGEN05): named _nv5_, which the
     # check below expects to report it; a local part whose probe chose bf16 reports level 6
@@ -468,9 +463,6 @@ for SPEC in ${GPUS}; do
         RESULT="FAIL: not built for level ${LEVEL} (${BUILT:-no build line})"
       elif [ "${WGMMA:-0}" != "$(value wgmma "${CONFIG}" | grep . || echo 0)" ]; then
         RESULT="FAIL: warp-group MMA is not ${WGMMA:-0} (${CONFIG#INFO OZAKI: })"
-      elif [ -n "$(value LIBXSTREAM_OZAKI_WGMMA_BULK "${SETENV}")" ] \
-        && [ "$(value LIBXSTREAM_OZAKI_WGMMA_BULK "${SETENV}")" != "$(value bulk "${CONFIG}")" ]; then
-        RESULT="FAIL: B not staged by bulk copies (${CONFIG#INFO OZAKI: })"
       elif [ -n "$(value LIBXSTREAM_OZAKI_PERSIST "${SETENV}")" ] \
         && [ "$(value LIBXSTREAM_OZAKI_PERSIST "${SETENV}")" != "$(value persist "${CONFIG}")" ]; then
         RESULT="FAIL: not the persistent GEMM (${CONFIG#INFO OZAKI: })"

@@ -1919,13 +1919,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         if (0 != ctx->tcgen05) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TCGEN05=1"));
         }
-        else { /* B by bulk copies, and mbarriers instead of the work-group barrier per round */
-          ctx->wgmma_bulk = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_WGMMA_BULK", 0)) ? 1 : 0;
-          if (0 != ctx->wgmma_bulk) {
-            coff = libxstream_ozaki_append(coff, sizeof(build_params),
-              LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_WGMMA_BULK=%i", ctx->wgmma_bulk));
-          }
-        }
         /**
          * A in the fragment layout: one vector load per lane instead of four scalar ones; tcgen05 stages
          * A by bulk copies into shared memory in the blocked layout of B (3).
@@ -2425,7 +2418,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       libxstream_ozaki_print_opt(stderr, "hier", ctx->hier);
       libxstream_ozaki_print_opt(stderr, "wgmma", ctx->wgmma);
       libxstream_ozaki_print_opt(stderr, "tcgen05", ctx->tcgen05);
-      libxstream_ozaki_print_opt(stderr, "bulk", ctx->wgmma_bulk);
       if (0 != libxstream_ozaki_wgmma_resident(ctx, 128, 128)) libxstream_ozaki_print_opt(stderr, "reside", ctx->wgmma_reside);
       libxstream_ozaki_print_opt(stderr, "unfuse", ctx->unfuse);
       /* The size from which complex calls take 3M, or 0 where they never do. */

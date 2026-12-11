@@ -1277,82 +1277,6 @@
         OZAKI_WGMMA_COMMIT(); \
       } \
     } while (0)
-/* The buffer a round reads is ready once this thread's copies of it completed (cp.async). */
-# define OZAKI_WGMMA_WAITB(B) OZAKI_WGMMA_WAIT()
-# if defined(OZAKI_WGMMA_BULK) && (OZAKI_WGMMA_BULK) && !(defined(OZAKI_TCGEN05) && (OZAKI_TCGEN05))
-/**
- * B by bulk copies (OZAKI_WGMMA_BULK): one thread fills a stage (OZAKI_NV_BSTAGE), and the
- * copies complete on the stage's "full" mbarrier (wg_full) by their bytes. Every thread waits
- * on it instead of on copies of its own, and no proxy fence is needed for B, which the async
- * proxy both writes and reads. The work-group barrier per round goes as well: a buffer is
- * refilled once every thread released it on its "empty" mbarrier (wg_empty, one arrival per
- * thread), which a thread does once the MMA group that read it is drained. Round i (of a
- * modulus; it reads buffer i % STAGES, since the K-loop restarts the index) drains through
- * round i - LAG: NWAIT + 1 rounds back where the wait precedes the issue (deferred), NWAIT
- * where it follows. The drain that ends a modulus releases the rest, so every round is
- * released once. Thread 0 waits for a release only where the buffer was used before
- * (wg_used); what it waits for comes from earlier rounds (STAGES >= NWAIT + 3 with the early
- * staging, as for the barrier), so nothing waits on itself. The parity of each buffer's
- * phases is a bit in wg_ph and wg_eph, kept across moduli like the mbarriers.
- */
-#   if 0 != (WBSZ % BN)
-#     error OZAKI_WGMMA_BULK copies whole K blocks across the width of the tile.
-#   endif
-#   undef OZAKI_WGMMA_STAGE
-#   define OZAKI_WGMMA_STAGE(BSW, N_PAD, K_PAD, NB, NEXT, SB, WT, NBUF, NBSZ) \
-      do { \
-        if ((NEXT) < (K_PAD) && 0 == (WT)) { \
-          OZAKI_WGMMA_ACQUIRE(NBUF); \
-          OZAKI_NV_EXPECT(wg_full + (NBUF), (NBSZ) * 16); \
-          OZAKI_NV_BSTAGE((SB) + (NBUF) * (NBSZ), BSW, N_PAD, K_PAD, NB, (NEXT) >> OZAKI_BS_BLOG, wg_full + (NBUF)); \
-          OZAKI_NV_ARRIVE(wg_full + (NBUF)); \
-        } \
-        OZAKI_NV_SYNCWARP(); \
-      } while (0)
-#   undef OZAKI_WGMMA_WAITB
-#   define OZAKI_WGMMA_WAITB(B) \
-      do { \
-        OZAKI_NV_WAIT(wg_full + (B), (wg_ph >> (B)) & 1u); \
-        wg_ph ^= 1u << (B); \
-        OZAKI_NV_SYNCWARP(); \
-      } while (0)
-#   if defined(OZAKI_WGMMA_DEFER) && (OZAKI_WGMMA_DEFER)
-#     define OZAKI_WGMMA_LAG ((OZAKI_WGMMA_NWAIT) + 1)
-#     define OZAKI_WGMMA_RELEASE_PRE(RI) OZAKI_WGMMA_RELEASE(RI)
-#     define OZAKI_WGMMA_RELEASE_POST(RI) ((void)0)
-#   else
-#     define OZAKI_WGMMA_LAG (OZAKI_WGMMA_NWAIT)
-#     define OZAKI_WGMMA_RELEASE_PRE(RI) ((void)0)
-#     define OZAKI_WGMMA_RELEASE_POST(RI) OZAKI_WGMMA_RELEASE(RI)
-#   endif
-#   define OZAKI_WGMMA_RELEASE(RI) \
-      do { \
-        if ((RI) >= OZAKI_WGMMA_LAG) OZAKI_NV_ARRIVE(wg_empty + ((RI) - OZAKI_WGMMA_LAG) % OZAKI_WGMMA_STAGES); \
-      } while (0)
-#   define OZAKI_WGMMA_RELEASE_REST(NR) \
-      do { \
-        int rr_; \
-        for (rr_ = ((NR) > OZAKI_WGMMA_LAG ? (NR) - OZAKI_WGMMA_LAG : 0); rr_ < (NR); ++rr_) { \
-          OZAKI_NV_ARRIVE(wg_empty + rr_ % OZAKI_WGMMA_STAGES); \
-        } \
-      } while (0)
-#   define OZAKI_WGMMA_ACQUIRE(B) \
-      do { \
-        if (0 != (wg_used & (1u << (B)))) { \
-          OZAKI_NV_WAIT(wg_empty + (B), (wg_eph >> (B)) & 1u); \
-          wg_eph ^= 1u << (B); \
-        } \
-        wg_used |= 1u << (B); \
-      } while (0)
-#   undef OZAKI_WGMMA_BARRIER
-#   define OZAKI_WGMMA_BARRIER() ((void)0)
-# endif
-# if !defined(OZAKI_WGMMA_ACQUIRE)
-#   define OZAKI_WGMMA_ACQUIRE(B) ((void)0)
-#   define OZAKI_WGMMA_RELEASE_PRE(RI) ((void)0)
-#   define OZAKI_WGMMA_RELEASE_POST(RI) ((void)0)
-#   define OZAKI_WGMMA_RELEASE_REST(NR) ((void)0)
-# endif
 # define OZAKI_CRT_ROUND_WRS(ASW, BSW, K_PAD, N_PAD, MI, NB, PIDX, ACCS, SB, WT, LANE, KW, AF, BUF, NBUF, NBSZ, NI) \
     do { \
       const int next_ = (KW) + WBK; \
@@ -1360,10 +1284,9 @@
       UNROLL_FORCE(WBK / WBI) for (cw_ = 0; cw_ < WBK / WBI; ++cw_) { \
         OZAKI_WGMMA_ALOAD(ASW, K_PAD, MI, (KW) + cw_ * WBI, LANE, (AF) + cw_ * 4); \
       } \
-      OZAKI_WGMMA_WAITB(BUF); \
+      OZAKI_WGMMA_WAIT(); /* the buffer this round reads: this thread's copies of it (cp.async) */ \
       OZAKI_WGMMA_STAGE_EARLY(BSW, N_PAD, K_PAD, NB, next_, SB, WT, NBUF, NBSZ); \
       OZAKI_WGMMA_WAIT_PRE(); \
-      OZAKI_WGMMA_RELEASE_PRE((KW) / WBK); \
       OZAKI_WGMMA_BARRIER(); \
       OZAKI_WGMMA_STAGE_LATE(BSW, N_PAD, K_PAD, NB, next_, SB, WT, NBUF, NBSZ); \
       OZAKI_WGMMA_FENCE_ROUND(); \
@@ -1374,7 +1297,6 @@
       } \
       OZAKI_WGMMA_COMMIT_ROUND(); \
       OZAKI_WGMMA_WAIT_POST(); \
-      OZAKI_WGMMA_RELEASE_POST((KW) / WBK); \
     } while (0)
 /**
  * The barrier before a modulus batch stages its first buffer is not optional: the drain
@@ -1406,7 +1328,6 @@
         } \
       } \
       OZAKI_WGMMA_DRAIN(); \
-      OZAKI_WGMMA_RELEASE_REST(DIVUP(K_PAD, WBK)); \
     } while (0)
 
 # if defined(OZAKI_TCGEN05) && (OZAKI_TCGEN05)
@@ -3791,21 +3712,6 @@ kernel void gemm_crt_fused(
   int nb_base = jb_idx * BN;
   const int wt = sg_id * SG + sg_lid;
   local uint4 wg_sb[OZAKI_WGMMA_STAGES * WBSZ]; /* staged B only; A needs none */
-#endif
-#if defined(OZAKI_WGMMA) && (OZAKI_WGMMA) && defined(OZAKI_WGMMA_BULK) && (OZAKI_WGMMA_BULK) \
-  && !(defined(OZAKI_TCGEN05) && (OZAKI_TCGEN05))
-  /* Where each buffer's copies complete and where it is released, the parities of their phases,
-   * and which buffers were filled (thread 0). */
-  local ulong wg_full[OZAKI_WGMMA_STAGES], wg_empty[OZAKI_WGMMA_STAGES];
-  uint wg_ph = 0, wg_eph = 0, wg_used = 0;
-  if (0 == wt) {
-    int st;
-    for (st = 0; st < OZAKI_WGMMA_STAGES; ++st) {
-      OZAKI_NV_INIT(wg_full + st, 1);
-      OZAKI_NV_INIT(wg_empty + st, WGS);
-    }
-  }
-  barrier(CLK_LOCAL_MEM_FENCE);
 #endif
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA) && defined(OZAKI_TCGEN05) && (OZAKI_TCGEN05)
   /* The stages' mbarriers, where the allocation leaves the tensor-memory base, and the rounds so far. */
