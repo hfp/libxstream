@@ -115,6 +115,12 @@ cases() {
       echo "oz1_${TAG}${LEVEL}_n${N}_double|OZAKI=1 ${SEL}|${N}"
       echo "oz2int8_${TAG}${LEVEL}_n${N}_double|OZAKI=2 ${SEL}|${N}"
       echo "oz2sym_${TAG}${LEVEL}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${SEL}|${N}"
+      # mma.sync with the warps' operands shared in local memory, also across three work-groups' units
+      if [ "LIBXSTREAM_NV" = "${VAR}" ] && [ 3 -le "${LEVEL}" ]; then
+        local NVLDS="LIBXSTREAM_OZAKI_LDS=1 OZAKI_TM=128 OZAKI_TN=128 LIBXSTREAM_OZAKI_RTM=4 LIBXSTREAM_OZAKI_RTN=4"
+        echo "oz2int8_nvlds${LEVEL}_n${N}_double|OZAKI=2 ${SEL} ${NVLDS}|${N}"
+        echo "oz2int8_nvldsp${LEVEL}_n${N}_double|OZAKI=2 ${SEL} ${NVLDS} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      fi
       if [ -z "${VAR}" ]; then break; fi
     done
     # the certified count at the top level, the last one above; warp-group MMA keeps the configured one
@@ -422,9 +428,11 @@ for SPEC in ${GPUS}; do
       # the local-memory path the forced tile asks for (JIT line: 1 through registers, 2 direct
       # loads), on every kernel built: a tile that does not qualify falls back without an error
       LDSEXP="" LDSGOT=""
-      if [[ "${NAME}" == *_amdlds* ]]; then
+      if [[ "${NAME}" == *_amdlds* ]] || [[ "${NAME}" == *_nvlds* ]]; then
         LDSEXP=1
-        if [ 3 = "${LEVEL}" ] && [ "0" != "$(value LIBXSTREAM_OZAKI_DMA "${SETENV}")" ]; then LDSEXP=2; fi
+        if [[ "${NAME}" == *_amdlds* ]] && [ 3 = "${LEVEL}" ] && [ "0" != "$(value LIBXSTREAM_OZAKI_DMA "${SETENV}")" ]; then
+          LDSEXP=2
+        fi
         LDSGOT=$(sed -n 's/^INFO OZAKI: JIT crt .* lds=\([0-9]*\) .*/\1/p' "${LOG}" 2> /dev/null | sort -u | paste -sd' ' -)
       fi
       # the moduli the norms of both operands left of those configured (none: they did not decide)

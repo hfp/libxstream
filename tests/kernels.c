@@ -166,14 +166,28 @@
 #define KERNELS_OZAKI_TCGEN05_WS KERNELS_OZAKI_TCGEN05 " -DOZAKI_TC_WS=1"
 #define KERNELS_OZAKI_TCGEN05_BF16_WS2 KERNELS_OZAKI_TCGEN05_BF16 " -DOZAKI_TC_WS=2"
 /* AMD matrix cores as the host emits them: one wave per sub-group, the 32x32 tile, signed residues, B by columns. */
-#define KERNELS_OZAKI_MFMA_BASE \
+#define KERNELS_OZAKI_MFMA_CORE \
   "-DBK=32 -DKU=2 -DRC=8 -DSG=64 -DINTEL=0 -DNV=0 -DBM_PRE=16 -DBN_PRE=16" \
-  " -DBK_PRE=32 -DOZAKI_SB=1 -DCONSTANT=global -DBM=128 -DBN=128 -DRTM=2 -DRTN=2" \
+  " -DBK_PRE=32 -DOZAKI_SB=1 -DCONSTANT=global" \
   " -DOZAKI_CUTOFF=14 -DLU=0 -DKGROUPS=0 -DPB=1 -DNSLICES=8 -DUSE_DOUBLE=1 -DMANT_BITS=53" \
   " -DBIAS_PLUS_MANT=1075 -DOZAKI_HIER=1 -DOZAKI_TRI=0 -DOZAKI_SYM=0"
+#define KERNELS_OZAKI_MFMA_BASE KERNELS_OZAKI_MFMA_CORE " -DBM=128 -DBN=128 -DRTM=2 -DRTN=2"
 #define KERNELS_OZAKI1_MFMA KERNELS_OZAKI_MFMA_BASE " -DAMD_MFMA=1"
 #define KERNELS_OZAKI_MFMA KERNELS_OZAKI_MFMA_BASE " -DAMD_MFMA=1 -DOZAKI_SYMRES=1 -DOZAKI_BKMAJOR=1"
 #define KERNELS_OZAKI_MFMA4 KERNELS_OZAKI_MFMA_BASE " -DAMD_MFMA=2 -DOZAKI_SYMRES=1 -DOZAKI_BKMAJOR=1"
+/* The waves sharing their operands in local memory (OZAKI_LDS), the 4x4 pair on a 256x256 tile. */
+#define KERNELS_OZAKI_MFMA4_LDS \
+  KERNELS_OZAKI_MFMA_CORE " -DBM=256 -DBN=256 -DRTM=4 -DRTN=4 -DAMD_MFMA=2 -DOZAKI_SYMRES=1" \
+  " -DOZAKI_BKMAJOR=1 -DOZAKI_UNFUSE=1 -DOZAKI_LDS=1"
+/* mma.sync (no warp-group MMA), int8 as the host emits it: KU=1, B interleaved by four K. */
+#define KERNELS_OZAKI_MMA_CORE \
+  "-DBK=32 -DKU=1 -DRC=8 -DSG=32 -DINTEL=0 -DNV=4 -DNV_MMA=1 -DBM_PRE=16 -DBN_PRE=16" \
+  " -DBK_PRE=32 -DOZAKI_SB=1 -DCONSTANT=global -DLU=0 -DKGROUPS=0 -DPB=1 -DNSLICES=8" \
+  " -DUSE_DOUBLE=1 -DMANT_BITS=53 -DBIAS_PLUS_MANT=1075 -DOZAKI_HIER=1 -DOZAKI_TRI=0" \
+  " -DOZAKI_SYM=0 -DOZAKI_CUTOFF=14 -DOZAKI_UNFUSE=1 -DOZAKI_U8=1 -DOZAKI_BVNNI=1 -DBM=128 -DBN=128"
+#define KERNELS_OZAKI_MMA KERNELS_OZAKI_MMA_CORE " -DRTM=2 -DRTN=2"
+/* The warps sharing their operands in local memory: bands split evenly (RTM by NTN, RTN by NTM). */
+#define KERNELS_OZAKI_MMA_LDS KERNELS_OZAKI_MMA_CORE " -DRTM=4 -DRTN=4 -DOZAKI_LDS=1"
 /* WMMA: one wave32 per sub-group, 16x16 tiles, either residue representation. */
 #define KERNELS_OZAKI_WMMA_BASE \
   "-DBK=32 -DKU=2 -DRC=8 -DSG=32 -DINTEL=0 -DNV=0 -DBM_PRE=16 -DBN_PRE=16" \
@@ -295,6 +309,8 @@ static const kernels_file_t kernel_files[] = {
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "bf16sym", KERNELS_OZAKI_BF16_SYMRES, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmmabulk", KERNELS_OZAKI_WGMMA_BULK, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmmabulkbf16", KERNELS_OZAKI_WGMMA_BULK_BF16, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mma", KERNELS_OZAKI_MMA, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mmalds", KERNELS_OZAKI_MMA_LDS, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05", KERNELS_OZAKI_TCGEN05, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05sym", KERNELS_OZAKI_TCGEN05_SYMRES, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16", KERNELS_OZAKI_TCGEN05_BF16, 1, 0, 0 },
@@ -304,6 +320,7 @@ static const kernels_file_t kernel_files[] = {
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki1.cl", "mfma", KERNELS_OZAKI1_MFMA, 2, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mfma", KERNELS_OZAKI_MFMA, 2, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mfma4", KERNELS_OZAKI_MFMA4, 3, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mfma4lds", KERNELS_OZAKI_MFMA4_LDS, 3, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wmma3", KERNELS_OZAKI_WMMA3, 4, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki1.cl", "wmma", KERNELS_OZAKI1_WMMA, 5, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wmma", KERNELS_OZAKI_WMMA, 5, 0, 0 },

@@ -238,7 +238,7 @@ typedef struct libxstream_ozaki_crt_variant_t {
 typedef struct libxstream_ozaki_crt_kernel_set_t {
   cl_kernel kern_fused;
   cl_kernel kern_reduce;
-  int lds; /* operands shared in local memory (AMD_LDS): the GEMM takes (modulus, tile) units */
+  int lds; /* operands shared in local memory (OZAKI_LDS): the GEMM takes (modulus, tile) units */
   int nmoduli; /* the count the set was built for, which the units are counted in */
 } libxstream_ozaki_crt_kernel_set_t;
 
@@ -326,6 +326,7 @@ struct libxstream_ozaki_t {
    */
   int persist, persist_all;
   int pingpong; /* direct loads into local memory: half the waves a phase behind (AMD_LDS_PINGPONG) */
+  int nv_lds; /* mma.sync: the warps share their operands in local memory (OZAKI_LDS, opt-in) */
   /**
    * NVIDIA GPU (devinfo->nv level, 0 = not NVIDIA). Scheme selection needs it: every Scheme-2
    * improvement of this port is NVIDIA-side, so the crossover model does not describe that

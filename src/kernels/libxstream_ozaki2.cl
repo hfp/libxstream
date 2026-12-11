@@ -1760,29 +1760,31 @@
 # define OZAKI_CRT_KLOOP_RUN(ACC, PIDX) \
     OZAKI_CRT_KLOOP_WRS(as, bs, a_plane, b_plane, K_pad, N_pad, mi_base, nb_base, PIDX, \
       (ACC).s_, wg_sb, wt, sg_lid)
-#elif defined(AMD_LDS) && (AMD_LDS)
+#elif defined(OZAKI_LDS) && (OZAKI_LDS)
 /**
- * AMD matrix cores with the operands staged in local memory. A wave that loads its own
+ * Matrix instructions with the operands staged in local memory. A wave that loads its own
  * fragments streams every byte from global memory, whose bandwidth binds the GEMM; here
  * the waves of a work-group load the tile's fragments once and share them: wave
  * (tile_m, tile_n) loads every NTN-th fragment of its row band and every NTM-th of its
  * column band, and reads all of both from local memory. A lane writes and reads its own
  * slot of a fragment, so no slot has two writers. A round's fragments are loaded before
  * the round ahead of it is computed and stored afterwards, so the loads overlap the
- * matrix instructions; AMD_LDS_STAGES rounds are kept, and the barrier at the end of a round
+ * matrix instructions; OZAKI_LDS_STAGES rounds are kept, and the barrier at the end of a round
  * separates the readers of one from its next writers. The loop body has no branch: the
  * compiler waits for every pending load where control flow joins, which would undo the
  * overlap. The rounds run on across the units of (modulus, tile) a work-group takes (G
  * counts them): the last rounds of one unit stage the first of the next, whose loads overlap
- * the epilogue between them, and AMD_LDS_PRIME stages the first rounds once. A unit is its
+ * the epilogue between them, and OZAKI_LDS_PRIME stages the first rounds once. A unit is its
  * operands' bases and its rows and columns, in tables (OZAKI_CRT_UNITS) of the unit and the
- * AMD_LDS_STAGES - 1 after it.
+ * OZAKI_LDS_STAGES - 1 after it. The fragments, their loads and the instruction on them are the
+ * vendor's (OZAKI_LDS_* in libxstream_ozaki_common.cl); direct loads, the order of a round's
+ * instructions and ping-pong are AMD's own (AMD_LDS_*).
  */
-# if !defined(AMD_MFMA) || !(AMD_MFMA) || !defined(OZAKI_UNFUSE) || !(OZAKI_UNFUSE) || (1 != PB)
-#   error AMD_LDS needs AMD_MFMA, OZAKI_UNFUSE, and PB=1.
+# if !defined(OZAKI_LDS_FA_T) || !defined(OZAKI_UNFUSE) || !(OZAKI_UNFUSE) || (1 != PB)
+#   error OZAKI_LDS needs a fragment interface (OZAKI_LDS_FA_T: AMD_MFMA, int8 NV_MMA), OZAKI_UNFUSE, and PB=1.
 # endif
 # if (0 != (RTM % NTN)) || (0 != (RTN % NTM))
-#   error AMD_LDS shares a band evenly: RTM a multiple of NTN, RTN a multiple of NTM.
+#   error OZAKI_LDS shares a band evenly: RTM a multiple of NTN, RTN a multiple of NTM.
 # endif
 /* Loads straight from global into local memory: the wave awaits them instead of a store */
 # if !defined(AMD_LDS_DMA)
@@ -1792,113 +1794,117 @@
 #   error AMD_LDS_DMA needs fragments of 16 bytes that are contiguous (AMD_MFMA=2, AMD_FRAG).
 # endif
 /* BK blocks of K per round: a longer round has fewer barriers and gives its loads more time */
-# if !defined(AMD_LDS_KU)
+# if !defined(OZAKI_LDS_KU)
 #   if (AMD_LDS_DMA) && (0 == (KU % 4))
-#     define AMD_LDS_KU 4
+#     define OZAKI_LDS_KU 4
 #   elif (0 == (KU % 2))
-#     define AMD_LDS_KU 2
+#     define OZAKI_LDS_KU 2
 #   else
-#     define AMD_LDS_KU 1
+#     define OZAKI_LDS_KU 1
 #   endif
 # endif
-# if (0 != (KU % AMD_LDS_KU))
-#   error AMD_LDS_KU must divide KU: K is padded to KU blocks of BK.
+# if (0 != (KU % OZAKI_LDS_KU))
+#   error OZAKI_LDS_KU must divide KU: K is padded to KU blocks of BK.
 # endif
-# define AMD_LDS_BK (AMD_LDS_KU * BK)
-# define AMD_LDS_NSTEP (AMD_LDS_KU * AMD_MM_NSTEP)
-# define AMD_LDS_NA (NTM * RTM)
-# define AMD_LDS_NB (NTN * RTN)
-# define AMD_LDS_ROUND (AMD_LDS_NSTEP * (AMD_LDS_NA + AMD_LDS_NB) * SG)
-# define AMD_LDS_NFA DIVUP(RTM, NTN)
-# define AMD_LDS_NFB DIVUP(RTN, NTM)
+# define OZAKI_LDS_BK (OZAKI_LDS_KU * BK)
+# define OZAKI_LDS_NSTEP (OZAKI_LDS_KU * (BK / OZAKI_LDS_KSTEP))
+# define OZAKI_LDS_NA (NTM * RTM)
+# define OZAKI_LDS_NB (NTN * RTN)
+/* A round in bytes: A's fragments, then B's (each type a lane's share of one instruction). */
+# define OZAKI_LDS_ASZ (OZAKI_LDS_NSTEP * OZAKI_LDS_NA * SG * (int)sizeof(OZAKI_LDS_FA_T))
+# define OZAKI_LDS_ROUND (OZAKI_LDS_ASZ + OZAKI_LDS_NSTEP * OZAKI_LDS_NB * SG * (int)sizeof(OZAKI_LDS_FB_T))
+# define OZAKI_LDS_NFA DIVUP(RTM, NTN)
+# define OZAKI_LDS_NFB DIVUP(RTN, NTM)
 /**
  * Rounds in local memory: beyond two, the loads run further ahead, which only the direct loads
  * can (the wave awaits them itself). Three with direct loads in rounds of two blocks, else two:
  * two rounds of four blocks take the local memory of four rounds of two and beat three of two.
  */
-# if !defined(AMD_LDS_STAGES)
-#   if (AMD_LDS_DMA) && (4 > AMD_LDS_KU)
-#     define AMD_LDS_STAGES 3
+# if !defined(OZAKI_LDS_STAGES)
+#   if (AMD_LDS_DMA) && (4 > OZAKI_LDS_KU)
+#     define OZAKI_LDS_STAGES 3
 #   else
-#     define AMD_LDS_STAGES 2
+#     define OZAKI_LDS_STAGES 2
 #   endif
 # endif
-# if (2 > AMD_LDS_STAGES) || ((2 < AMD_LDS_STAGES) && !(AMD_LDS_DMA))
-#   error AMD_LDS_STAGES is 2, or more with AMD_LDS_DMA.
+# if (2 > OZAKI_LDS_STAGES) || ((2 < OZAKI_LDS_STAGES) && !(AMD_LDS_DMA))
+#   error OZAKI_LDS_STAGES is 2, or more with AMD_LDS_DMA.
 # endif
-# define AMD_LDS_SLOT(LS, G) ((LS) + ((G) % AMD_LDS_STAGES) * AMD_LDS_ROUND)
+# define OZAKI_LDS_SLOT(LS, G) ((LS) + ((G) % OZAKI_LDS_STAGES) * OZAKI_LDS_ROUND)
+/* A's and B's fragments of the round in slot LH. */
+# define OZAKI_LDS_A(LH) ((local OZAKI_LDS_FA_T*)(LH))
+# define OZAKI_LDS_B(LH) ((local OZAKI_LDS_FB_T*)((LH) + OZAKI_LDS_ASZ))
 /**
  * K offset T, counted from the start of the current unit, lies DM units ahead at KA (T stays
- * below AMD_LDS_STAGES times K_PAD). Selects rather than branches, as everywhere in the loop.
+ * below OZAKI_LDS_STAGES times K_PAD). Selects rather than branches, as everywhere in the loop.
  */
-# define AMD_LDS_AHEAD(T, K_PAD, DM, KA) \
+# define OZAKI_LDS_AHEAD(T, K_PAD, DM, KA) \
     do { \
       int j_a_; \
       (DM) = 0; \
-      UNROLL_FORCE(AMD_LDS_STAGES - 1) for (j_a_ = 1; j_a_ < AMD_LDS_STAGES; ++j_a_) { \
+      UNROLL_FORCE(OZAKI_LDS_STAGES - 1) for (j_a_ = 1; j_a_ < OZAKI_LDS_STAGES; ++j_a_) { \
         (DM) += ((T) >= j_a_ * (K_PAD)) ? 1 : 0; \
       } \
       (KA) = (T) - (DM) * (K_PAD); \
     } while (0)
 /* Entry D of a unit table: indexed by constants only, so the table stays in registers. */
-# define AMD_LDS_PICK(U, D, R) \
+# define OZAKI_LDS_PICK(U, D, R) \
     do { \
       int j_k_; \
       (R) = (U)[0]; \
-      UNROLL_FORCE(AMD_LDS_STAGES - 1) for (j_k_ = 1; j_k_ < AMD_LDS_STAGES; ++j_k_) { \
+      UNROLL_FORCE(OZAKI_LDS_STAGES - 1) for (j_k_ = 1; j_k_ < OZAKI_LDS_STAGES; ++j_k_) { \
         (R) = (j_k_ == (D)) ? (U)[j_k_] : (R); \
       } \
     } while (0)
 /* The share of the round at T (from the current unit on) into LH; MI and NJ within the tile. */
-# define AMD_LDS_STAGE_AT(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, T, LH, FA, FB) \
+# define OZAKI_LDS_STAGE_AT(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, T, LH, FA, FB) \
     do { \
       CONSTANT const char *ua_t_, *ub_t_; \
       int dm_t_, ka_t_; \
-      AMD_LDS_AHEAD(T, K_PAD, dm_t_, ka_t_); \
-      AMD_LDS_PICK(UA, dm_t_, ua_t_); \
-      AMD_LDS_PICK(UB, dm_t_, ub_t_); \
-      AMD_LDS_STAGE(ua_t_, ub_t_, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, ka_t_, LH, FA, FB); \
+      OZAKI_LDS_AHEAD(T, K_PAD, dm_t_, ka_t_); \
+      OZAKI_LDS_PICK(UA, dm_t_, ua_t_); \
+      OZAKI_LDS_PICK(UB, dm_t_, ub_t_); \
+      OZAKI_LDS_STAGE(ua_t_, ub_t_, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, ka_t_, LH, FA, FB); \
     } while (0)
-/* AMD_LDS_STAGE_AT for a round within the current unit (entry 0 of the tables), no picks. */
-# define AMD_LDS_STAGE_CUR(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, T, LH, FA, FB) \
-    AMD_LDS_STAGE((UA)[0], (UB)[0], K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, T, LH, FA, FB)
-# if (2 < AMD_LDS_STAGES)
+/* OZAKI_LDS_STAGE_AT for a round within the current unit (entry 0 of the tables), no picks. */
+# define OZAKI_LDS_STAGE_CUR(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, T, LH, FA, FB) \
+    OZAKI_LDS_STAGE((UA)[0], (UB)[0], K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, T, LH, FA, FB)
+# if (2 < OZAKI_LDS_STAGES)
 /* The barrier without barrier()'s fence, whose release would await every load, those of the rounds ahead too */
-#   define AMD_LDS_BARRIER() __asm__ volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory")
+#   define OZAKI_LDS_BARRIER() __asm__ volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory")
 # else
-#   define AMD_LDS_BARRIER() barrier(CLK_LOCAL_MEM_FENCE)
+#   define OZAKI_LDS_BARRIER() barrier(CLK_LOCAL_MEM_FENCE)
 # endif
 /* This wave's share of the round at KR, from global memory into FA and FB. */
-# define AMD_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, FA, FB) \
+# define OZAKI_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, FA, FB) \
     do { \
       int s_g_, i_g_; \
-      UNROLL_FORCE(AMD_LDS_NSTEP) for (s_g_ = 0; s_g_ < AMD_LDS_NSTEP; ++s_g_) { \
-        const int k_g_ = (KR) + s_g_ * AMD_MM_KSTEP; \
-        UNROLL_FORCE(AMD_LDS_NFA) for (i_g_ = 0; i_g_ < AMD_LDS_NFA; ++i_g_) { \
+      UNROLL_FORCE(OZAKI_LDS_NSTEP) for (s_g_ = 0; s_g_ < OZAKI_LDS_NSTEP; ++s_g_) { \
+        const int k_g_ = (KR) + s_g_ * OZAKI_LDS_KSTEP; \
+        UNROLL_FORCE(OZAKI_LDS_NFA) for (i_g_ = 0; i_g_ < OZAKI_LDS_NFA; ++i_g_) { \
           const int rm_g_ = (TNI) + i_g_ * NTN; \
-          (FA)[s_g_ * AMD_LDS_NFA + i_g_] = *(CONSTANT const AMD_MM_FRAG_T*)((CONSTANT const OZAKI_BYTE_T*)(AS) \
-            + AMD_MM_IDX_A((MI) + rm_g_ * XMX_M + (R), k_g_, KQ, (K_PAD))); \
+          OZAKI_LDS_GETA(AS, K_PAD, (MI) + rm_g_ * XMX_M, k_g_, R, KQ, (FA)[s_g_ * OZAKI_LDS_NFA + i_g_]); \
         } \
-        UNROLL_FORCE(AMD_LDS_NFB) for (i_g_ = 0; i_g_ < AMD_LDS_NFB; ++i_g_) { \
+        UNROLL_FORCE(OZAKI_LDS_NFB) for (i_g_ = 0; i_g_ < OZAKI_LDS_NFB; ++i_g_) { \
           const int rn_g_ = (TMI) + i_g_ * NTM; \
-          AMD_MM_LOAD_B(BS, N_PAD, K_PAD, k_g_, KQ, (NJ) + rn_g_ * XMX_N + (R), (FB)[s_g_ * AMD_LDS_NFB + i_g_]); \
+          OZAKI_LDS_GETB(BS, N_PAD, K_PAD, (NJ) + rn_g_ * XMX_N, k_g_, R, KQ, (FB)[s_g_ * OZAKI_LDS_NFB + i_g_]); \
         } \
       } \
     } while (0)
 /* The same share from FA and FB into the slot LH of local memory. */
-# define AMD_LDS_PUT(LH, TMI, TNI, LANE, FA, FB) \
+# define OZAKI_LDS_PUT(LH, TMI, TNI, LANE, FA, FB) \
     do { \
-      local AMD_MM_FRAG_T* const pa_ = (LH); \
-      local AMD_MM_FRAG_T* const pb_ = pa_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
+      local OZAKI_LDS_FA_T* const pa_ = OZAKI_LDS_A(LH); \
+      local OZAKI_LDS_FB_T* const pb_ = OZAKI_LDS_B(LH); \
       int s_p_, i_p_; \
-      UNROLL_FORCE(AMD_LDS_NSTEP) for (s_p_ = 0; s_p_ < AMD_LDS_NSTEP; ++s_p_) { \
-        UNROLL_FORCE(AMD_LDS_NFA) for (i_p_ = 0; i_p_ < AMD_LDS_NFA; ++i_p_) { \
+      UNROLL_FORCE(OZAKI_LDS_NSTEP) for (s_p_ = 0; s_p_ < OZAKI_LDS_NSTEP; ++s_p_) { \
+        UNROLL_FORCE(OZAKI_LDS_NFA) for (i_p_ = 0; i_p_ < OZAKI_LDS_NFA; ++i_p_) { \
           const int rm_p_ = (TNI) + i_p_ * NTN; \
-          pa_[((s_p_ * NTM + (TMI)) * RTM + rm_p_) * SG + (LANE)] = (FA)[s_p_ * AMD_LDS_NFA + i_p_]; \
+          pa_[((s_p_ * NTM + (TMI)) * RTM + rm_p_) * SG + (LANE)] = (FA)[s_p_ * OZAKI_LDS_NFA + i_p_]; \
         } \
-        UNROLL_FORCE(AMD_LDS_NFB) for (i_p_ = 0; i_p_ < AMD_LDS_NFB; ++i_p_) { \
+        UNROLL_FORCE(OZAKI_LDS_NFB) for (i_p_ = 0; i_p_ < OZAKI_LDS_NFB; ++i_p_) { \
           const int rn_p_ = (TMI) + i_p_ * NTM; \
-          pb_[((s_p_ * NTN + (TNI)) * RTN + rn_p_) * SG + (LANE)] = (FB)[s_p_ * AMD_LDS_NFB + i_p_]; \
+          pb_[((s_p_ * NTN + (TNI)) * RTN + rn_p_) * SG + (LANE)] = (FB)[s_p_ * OZAKI_LDS_NFB + i_p_]; \
         } \
       } \
     } while (0)
@@ -1911,18 +1917,18 @@
  */
 #   define AMD_LDS_MOVE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, LH) \
       do { \
-        local AMD_MM_FRAG_T* const pa_ = (LH); \
-        local AMD_MM_FRAG_T* const pb_ = pa_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
+        local OZAKI_LDS_FA_T* const pa_ = OZAKI_LDS_A(LH); \
+        local OZAKI_LDS_FB_T* const pb_ = OZAKI_LDS_B(LH); \
         int s_d_, i_d_; \
-        UNROLL_FORCE(AMD_LDS_NSTEP) for (s_d_ = 0; s_d_ < AMD_LDS_NSTEP; ++s_d_) { \
+        UNROLL_FORCE(OZAKI_LDS_NSTEP) for (s_d_ = 0; s_d_ < OZAKI_LDS_NSTEP; ++s_d_) { \
           const int k_d_ = (KR) + s_d_ * AMD_MM_KSTEP; \
-          UNROLL_FORCE(AMD_LDS_NFA) for (i_d_ = 0; i_d_ < AMD_LDS_NFA; ++i_d_) { \
+          UNROLL_FORCE(OZAKI_LDS_NFA) for (i_d_ = 0; i_d_ < OZAKI_LDS_NFA; ++i_d_) { \
             const int rm_d_ = (TNI) + i_d_ * NTN; \
             __builtin_amdgcn_global_load_lds((global void*)((CONSTANT const OZAKI_BYTE_T*)(AS) \
               + AMD_MM_IDX_A((MI) + rm_d_ * XMX_M + (R), k_d_, KQ, (K_PAD))), \
               pa_ + ((s_d_ * NTM + (TMI)) * RTM + rm_d_) * SG, 16, 0, 0); \
           } \
-          UNROLL_FORCE(AMD_LDS_NFB) for (i_d_ = 0; i_d_ < AMD_LDS_NFB; ++i_d_) { \
+          UNROLL_FORCE(OZAKI_LDS_NFB) for (i_d_ = 0; i_d_ < OZAKI_LDS_NFB; ++i_d_) { \
             const int rn_d_ = (TMI) + i_d_ * NTM; \
             __builtin_amdgcn_global_load_lds((global void*)((CONSTANT const OZAKI_BYTE_T*)(BS) \
               + AMD_MM_IDX_B(k_d_, KQ, (NJ) + rn_d_ * XMX_N + (R), N_PAD, K_PAD)), \
@@ -1930,17 +1936,19 @@
           } \
         } \
       } while (0)
-#   define AMD_LDS_PEND ((AMD_LDS_STAGES - 2) * AMD_LDS_NSTEP * (AMD_LDS_NFA + AMD_LDS_NFB))
+#   define AMD_LDS_PEND ((OZAKI_LDS_STAGES - 2) * OZAKI_LDS_NSTEP * (OZAKI_LDS_NFA + OZAKI_LDS_NFB))
 #   define AMD_LDS_SYNC() __asm__ volatile("s_waitcnt vmcnt(%0)" :: "i"(AMD_LDS_PEND) : "memory")
-#   define AMD_LDS_FRAGS(FA, FB)
-#   define AMD_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, KR, LH, FA, FB) \
+#   define OZAKI_LDS_FRAGS(FA, FB)
+#   define OZAKI_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, KR, LH, FA, FB) \
       AMD_LDS_MOVE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, LH)
-#   define AMD_LDS_STORE(LH, TMI, TNI, LANE, FA, FB) AMD_LDS_SYNC()
+#   define OZAKI_LDS_STORE(LH, TMI, TNI, LANE, FA, FB) AMD_LDS_SYNC()
 # else
-#   define AMD_LDS_FRAGS(FA, FB) AMD_MM_FRAG_T FA[AMD_LDS_NSTEP * AMD_LDS_NFA], FB[AMD_LDS_NSTEP * AMD_LDS_NFB]
-#   define AMD_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, KR, LH, FA, FB) \
-      AMD_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, FA, FB)
-#   define AMD_LDS_STORE(LH, TMI, TNI, LANE, FA, FB) AMD_LDS_PUT(LH, TMI, TNI, LANE, FA, FB)
+#   define OZAKI_LDS_FRAGS(FA, FB) \
+      OZAKI_LDS_FA_T FA[OZAKI_LDS_NSTEP * OZAKI_LDS_NFA]; \
+      OZAKI_LDS_FB_T FB[OZAKI_LDS_NSTEP * OZAKI_LDS_NFB]
+#   define OZAKI_LDS_STAGE(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, LANE, R, KQ, KR, LH, FA, FB) \
+      OZAKI_LDS_GET(AS, BS, K_PAD, N_PAD, MI, NJ, TMI, TNI, R, KQ, KR, FA, FB)
+#   define OZAKI_LDS_STORE(LH, TMI, TNI, LANE, FA, FB) OZAKI_LDS_PUT(LH, TMI, TNI, LANE, FA, FB)
 # endif
 /**
  * Order of a round's instructions: AMD_LDS_SCHED=1 (default with direct loads) issues the loads, the first step's
@@ -1952,7 +1960,7 @@
 # endif
 # define AMD_LDS_NREAD (RTM + RTN)
 # define AMD_LDS_NMM (RTM * RTN)
-# define AMD_LDS_NLOAD (AMD_LDS_NSTEP * (AMD_LDS_NFA + AMD_LDS_NFB))
+# define AMD_LDS_NLOAD (OZAKI_LDS_NSTEP * (OZAKI_LDS_NFA + OZAKI_LDS_NFB))
 # if defined(AMD_LDS_IGLP)
 #   define AMD_LDS_ORDER() __builtin_amdgcn_iglp_opt(AMD_LDS_IGLP)
 # elif (AMD_LDS_SCHED)
@@ -1961,7 +1969,7 @@
         int s_o_, i_o_; \
         if (1 == (AMD_LDS_SCHED)) __builtin_amdgcn_sched_group_barrier(0x020, AMD_LDS_NLOAD, 0); \
         __builtin_amdgcn_sched_group_barrier(0x100, AMD_LDS_NREAD, 0); \
-        UNROLL_FORCE(AMD_LDS_NSTEP) for (s_o_ = 0; s_o_ < (AMD_LDS_NSTEP - 1); ++s_o_) { \
+        UNROLL_FORCE(OZAKI_LDS_NSTEP) for (s_o_ = 0; s_o_ < (OZAKI_LDS_NSTEP - 1); ++s_o_) { \
           UNROLL_FORCE(AMD_LDS_NREAD) for (i_o_ = 0; i_o_ < AMD_LDS_NREAD; ++i_o_) { \
             __builtin_amdgcn_sched_group_barrier(0x008, AMD_LDS_NMM / AMD_LDS_NREAD, 0); \
             __builtin_amdgcn_sched_group_barrier(0x100, 1, 0); \
@@ -1973,29 +1981,29 @@
             __builtin_amdgcn_sched_group_barrier(0x008, AMD_LDS_NMM % AMD_LDS_NREAD, 0); \
           } \
         } \
-        if (2 == (AMD_LDS_SCHED) && (AMD_LDS_NSTEP - 1) * AMD_LDS_NREAD < AMD_LDS_NLOAD) { \
-          __builtin_amdgcn_sched_group_barrier(0x020, AMD_LDS_NLOAD - (AMD_LDS_NSTEP - 1) * AMD_LDS_NREAD, 0); \
+        if (2 == (AMD_LDS_SCHED) && (OZAKI_LDS_NSTEP - 1) * AMD_LDS_NREAD < AMD_LDS_NLOAD) { \
+          __builtin_amdgcn_sched_group_barrier(0x020, AMD_LDS_NLOAD - (OZAKI_LDS_NSTEP - 1) * AMD_LDS_NREAD, 0); \
         } \
         __builtin_amdgcn_sched_group_barrier(0x008, AMD_LDS_NMM, 0); \
       } while (0)
 # else
 #   define AMD_LDS_ORDER()
 # endif
-/* The first AMD_LDS_STAGES - 1 rounds from the current unit on, the first in local memory. */
-# define AMD_LDS_PRIME(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, LS, G) \
+/* The first OZAKI_LDS_STAGES - 1 rounds from the current unit on, the first in local memory. */
+# define OZAKI_LDS_PRIME(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, LS, G) \
     do { \
-      const int r_p_ = (LANE) % XMX_M, kq_p_ = AMD_MM_KLANE(LANE); \
-      AMD_LDS_FRAGS(fa_p_, fb_p_); \
+      const int r_p_ = OZAKI_LDS_ROW(LANE), kq_p_ = OZAKI_LDS_KQ(LANE); \
+      OZAKI_LDS_FRAGS(fa_p_, fb_p_); \
       int st_p_; \
-      UNROLL_FORCE(AMD_LDS_STAGES - 1) for (st_p_ = 0; st_p_ < AMD_LDS_STAGES - 1; ++st_p_) { \
-        AMD_LDS_STAGE_AT(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_p_, kq_p_, st_p_ * AMD_LDS_BK, \
-          AMD_LDS_SLOT(LS, (G) + st_p_), fa_p_, fb_p_); \
+      UNROLL_FORCE(OZAKI_LDS_STAGES - 1) for (st_p_ = 0; st_p_ < OZAKI_LDS_STAGES - 1; ++st_p_) { \
+        OZAKI_LDS_STAGE_AT(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_p_, kq_p_, st_p_ * OZAKI_LDS_BK, \
+          OZAKI_LDS_SLOT(LS, (G) + st_p_), fa_p_, fb_p_); \
       } \
-      AMD_LDS_STORE(AMD_LDS_SLOT(LS, G), TMI, TNI, LANE, fa_p_, fb_p_); \
-      AMD_LDS_BARRIER(); \
+      OZAKI_LDS_STORE(OZAKI_LDS_SLOT(LS, G), TMI, TNI, LANE, fa_p_, fb_p_); \
+      OZAKI_LDS_BARRIER(); \
     } while (0)
 /* Step S's fragments of the round at LA and LB into A and B (RTM and RTN of them). */
-# define AMD_LDS_READ(LA, LB, S, TMI, TNI, LANE, A, B) \
+# define OZAKI_LDS_READ(LA, LB, S, TMI, TNI, LANE, A, B) \
     do { \
       int rm_r_, rn_r_; \
       UNROLL_FORCE(RTM) for (rm_r_ = 0; rm_r_ < RTM; ++rm_r_) { \
@@ -2006,12 +2014,12 @@
       } \
     } while (0)
 /* The register tile's matrix instructions on A and B. */
-# define AMD_LDS_MMA(A, B, ACC) \
+# define OZAKI_LDS_MMA(A, B, ACC) \
     do { \
       int rm_m_, rn_m_; \
       UNROLL_FORCE(RTM) for (rm_m_ = 0; rm_m_ < RTM; ++rm_m_) { \
         UNROLL_FORCE(RTN) for (rn_m_ = 0; rn_m_ < RTN; ++rn_m_) { \
-          AMD_MM_ONE((A)[rm_m_], (B)[rn_m_], (ACC)[rm_m_ * RTN + rn_m_]); \
+          OZAKI_LDS_ONE((A)[rm_m_], (B)[rn_m_], (ACC)[rm_m_ * RTN + rn_m_]); \
         } \
       } \
     } while (0)
@@ -2020,28 +2028,29 @@
 # endif
 # if !(AMD_LDS_PINGPONG)
 /**
- * A round at KR. Its share AMD_LDS_STAGES - 1 rounds ahead is staged (STAGE) before the matrix
- * instructions and in local memory after them (AMD_LDS_STORE).
+ * A round at KR. Its share OZAKI_LDS_STAGES - 1 rounds ahead is staged (STAGE) before the matrix
+ * instructions and in local memory after them (OZAKI_LDS_STORE).
  */
-#   define AMD_LDS_KROUND(STAGE, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, KR, ACC, LS, G, FA, FB) \
+#   define OZAKI_LDS_KROUND(STAGE, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, KR, ACC, LS, G, FA, FB) \
       do { \
-        local AMD_MM_FRAG_T* const la_ = AMD_LDS_SLOT(LS, G); \
-        local AMD_MM_FRAG_T* const lb_ = la_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
+        local OZAKI_LDS_FA_T* const la_ = OZAKI_LDS_A(OZAKI_LDS_SLOT(LS, G)); \
+        local OZAKI_LDS_FB_T* const lb_ = OZAKI_LDS_B(OZAKI_LDS_SLOT(LS, G)); \
         int s_l_; \
-        STAGE(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, (KR) + (AMD_LDS_STAGES - 1) * AMD_LDS_BK, \
-          AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), FA, FB); \
-        UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
-          AMD_MM_FRAG_T a_l_[RTM], b_l_[RTN]; \
-          AMD_LDS_READ(la_, lb_, s_l_, TMI, TNI, LANE, a_l_, b_l_); \
-          AMD_LDS_MMA(a_l_, b_l_, ACC); \
+        STAGE(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, (KR) + (OZAKI_LDS_STAGES - 1) * OZAKI_LDS_BK, \
+          OZAKI_LDS_SLOT(LS, (G) + OZAKI_LDS_STAGES - 1), FA, FB); \
+        UNROLL_FORCE(OZAKI_LDS_NSTEP) for (s_l_ = 0; s_l_ < OZAKI_LDS_NSTEP; ++s_l_) { \
+          OZAKI_LDS_FA_T a_l_[RTM]; \
+          OZAKI_LDS_FB_T b_l_[RTN]; \
+          OZAKI_LDS_READ(la_, lb_, s_l_, TMI, TNI, LANE, a_l_, b_l_); \
+          OZAKI_LDS_MMA(a_l_, b_l_, ACC); \
         } \
         AMD_LDS_ORDER(); \
-        AMD_LDS_STORE(AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), TMI, TNI, LANE, FA, FB); \
-        AMD_LDS_BARRIER(); \
+        OZAKI_LDS_STORE(OZAKI_LDS_SLOT(LS, (G) + OZAKI_LDS_STAGES - 1), TMI, TNI, LANE, FA, FB); \
+        OZAKI_LDS_BARRIER(); \
         ++(G); \
       } while (0)
-#   define AMD_LDS_PP_ENTER(SGI)
-#   define AMD_LDS_PP_LEAVE(SGI)
+#   define OZAKI_LDS_PP_ENTER(SGI)
+#   define OZAKI_LDS_PP_LEAVE(SGI)
 # else
 #   if !(AMD_LDS_DMA) || (0 != (NTM * NTN) % 2)
 #     error AMD_LDS_PINGPONG needs AMD_LDS_DMA and an even number of waves.
@@ -2050,7 +2059,7 @@
  * Ping-pong: a round is two phases, each closed by a barrier. In the first a wave stages its
  * share of a later round, reads the whole round into registers, and awaits its loads of the
  * next round; in the second it runs the matrix instructions at raised priority. The second
- * half of the waves runs one phase behind the first (AMD_LDS_PP_ENTER and AMD_LDS_PP_LEAVE),
+ * half of the waves runs one phase behind the first (OZAKI_LDS_PP_ENTER and OZAKI_LDS_PP_LEAVE),
  * so where a SIMD holds a wave of each half, one wave's matrix instructions overlap the
  * other's loads, reads and barrier. A round is complete before either half reads it, and read
  * by both before it is overwritten, with a barrier between each.
@@ -2058,62 +2067,63 @@
 #   define AMD_LDS_PHASE() \
       do { \
         __builtin_amdgcn_sched_barrier(0); \
-        AMD_LDS_BARRIER(); \
+        OZAKI_LDS_BARRIER(); \
         __builtin_amdgcn_sched_barrier(0); \
       } while (0)
-#   define AMD_LDS_KROUND(STAGE, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, KR, ACC, LS, G, FA, FB) \
+#   define OZAKI_LDS_KROUND(STAGE, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, KR, ACC, LS, G, FA, FB) \
       do { \
-        local AMD_MM_FRAG_T* const la_ = AMD_LDS_SLOT(LS, G); \
-        local AMD_MM_FRAG_T* const lb_ = la_ + AMD_LDS_NSTEP * AMD_LDS_NA * SG; \
-        AMD_MM_FRAG_T a_l_[AMD_LDS_NSTEP * RTM], b_l_[AMD_LDS_NSTEP * RTN]; \
+        local OZAKI_LDS_FA_T* const la_ = OZAKI_LDS_A(OZAKI_LDS_SLOT(LS, G)); \
+        local OZAKI_LDS_FB_T* const lb_ = OZAKI_LDS_B(OZAKI_LDS_SLOT(LS, G)); \
+        OZAKI_LDS_FA_T a_l_[OZAKI_LDS_NSTEP * RTM]; \
+        OZAKI_LDS_FB_T b_l_[OZAKI_LDS_NSTEP * RTN]; \
         int s_l_; \
-        STAGE(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, (KR) + (AMD_LDS_STAGES - 1) * AMD_LDS_BK, \
-          AMD_LDS_SLOT(LS, (G) + AMD_LDS_STAGES - 1), FA, FB); \
-        UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
-          AMD_LDS_READ(la_, lb_, s_l_, TMI, TNI, LANE, a_l_ + s_l_ * RTM, b_l_ + s_l_ * RTN); \
+        STAGE(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, R, KQ, (KR) + (OZAKI_LDS_STAGES - 1) * OZAKI_LDS_BK, \
+          OZAKI_LDS_SLOT(LS, (G) + OZAKI_LDS_STAGES - 1), FA, FB); \
+        UNROLL_FORCE(OZAKI_LDS_NSTEP) for (s_l_ = 0; s_l_ < OZAKI_LDS_NSTEP; ++s_l_) { \
+          OZAKI_LDS_READ(la_, lb_, s_l_, TMI, TNI, LANE, a_l_ + s_l_ * RTM, b_l_ + s_l_ * RTN); \
         } \
         AMD_LDS_SYNC(); \
         AMD_LDS_PHASE(); \
         __builtin_amdgcn_s_setprio(1); \
         __builtin_amdgcn_sched_barrier(0); \
-        UNROLL_FORCE(AMD_LDS_NSTEP) for (s_l_ = 0; s_l_ < AMD_LDS_NSTEP; ++s_l_) { \
-          AMD_LDS_MMA(a_l_ + s_l_ * RTM, b_l_ + s_l_ * RTN, ACC); \
+        UNROLL_FORCE(OZAKI_LDS_NSTEP) for (s_l_ = 0; s_l_ < OZAKI_LDS_NSTEP; ++s_l_) { \
+          OZAKI_LDS_MMA(a_l_ + s_l_ * RTM, b_l_ + s_l_ * RTN, ACC); \
         } \
         __builtin_amdgcn_sched_barrier(0); \
         __builtin_amdgcn_s_setprio(0); \
         AMD_LDS_PHASE(); \
         ++(G); \
       } while (0)
-#   define AMD_LDS_PP_ENTER(SGI) if ((NTM * NTN) / 2 <= (SGI)) AMD_LDS_BARRIER()
-#   define AMD_LDS_PP_LEAVE(SGI) if ((NTM * NTN) / 2 > (SGI)) AMD_LDS_BARRIER()
+#   define OZAKI_LDS_PP_ENTER(SGI) if ((NTM * NTN) / 2 <= (SGI)) OZAKI_LDS_BARRIER()
+#   define OZAKI_LDS_PP_LEAVE(SGI) if ((NTM * NTN) / 2 > (SGI)) OZAKI_LDS_BARRIER()
 # endif
 /**
  * The rounds of the current unit. Those staging within it take its pointers; the last
- * AMD_LDS_STAGES - 1 stage the units after it. Two loops rather than a select per round, with
+ * OZAKI_LDS_STAGES - 1 stage the units after it. Two loops rather than a select per round, with
  * direct loads only: where the share passes through registers, the hoisted addresses spill.
  */
 # if (AMD_LDS_DMA)
-#   define AMD_LDS_KMAIN(K_PAD) MAX((K_PAD) - (AMD_LDS_STAGES - 1) * AMD_LDS_BK, 0)
+#   define OZAKI_LDS_KMAIN(K_PAD) MAX((K_PAD) - (OZAKI_LDS_STAGES - 1) * OZAKI_LDS_BK, 0)
 # else
-#   define AMD_LDS_KMAIN(K_PAD) 0
+#   define OZAKI_LDS_KMAIN(K_PAD) 0
 # endif
-# define AMD_LDS_KLOOP(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, ACC, LS, G) \
+# define OZAKI_LDS_KLOOP(UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, ACC, LS, G) \
     do { \
-      const int r_l_ = (LANE) % XMX_M, kq_l_ = AMD_MM_KLANE(LANE); \
-      const int km_l_ = AMD_LDS_KMAIN(K_PAD); \
-      AMD_LDS_FRAGS(fa_l_, fb_l_); \
+      const int r_l_ = OZAKI_LDS_ROW(LANE), kq_l_ = OZAKI_LDS_KQ(LANE); \
+      const int km_l_ = OZAKI_LDS_KMAIN(K_PAD); \
+      OZAKI_LDS_FRAGS(fa_l_, fb_l_); \
       int kr_l_; \
-      for (kr_l_ = 0; kr_l_ < km_l_; kr_l_ += AMD_LDS_BK) { \
-        AMD_LDS_KROUND(AMD_LDS_STAGE_CUR, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, kr_l_, \
+      for (kr_l_ = 0; kr_l_ < km_l_; kr_l_ += OZAKI_LDS_BK) { \
+        OZAKI_LDS_KROUND(OZAKI_LDS_STAGE_CUR, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, kr_l_, \
           ACC, LS, G, fa_l_, fb_l_); \
       } \
-      for (; kr_l_ < (K_PAD); kr_l_ += AMD_LDS_BK) { \
-        AMD_LDS_KROUND(AMD_LDS_STAGE_AT, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, kr_l_, \
+      for (; kr_l_ < (K_PAD); kr_l_ += OZAKI_LDS_BK) { \
+        OZAKI_LDS_KROUND(OZAKI_LDS_STAGE_AT, UA, UB, MI, NJ, K_PAD, N_PAD, TMI, TNI, LANE, r_l_, kq_l_, kr_l_, \
           ACC, LS, G, fa_l_, fb_l_); \
       } \
     } while (0)
 /**
- * The tables for unit U and the AMD_LDS_STAGES - 1 units after it (NGRP apart, NUNIT in all,
+ * The tables for unit U and the OZAKI_LDS_STAGES - 1 units after it (NGRP apart, NUNIT in all,
  * the tile fastest); past the last unit an entry repeats the one before (staged, never read).
  * PU, IB and JB receive the modulus and the tile of unit U. A tile's rows and columns start at
  * whole blocks of the layout, hence the tile is an offset of the pointers rather than a table.
@@ -2122,21 +2132,20 @@
     do { \
       const int ntl_u_ = OZAKI_TILES_M(M) * OZAKI_TILES_N(N); \
       int d_u_, v_u_ = (U); \
-      UNROLL_FORCE(AMD_LDS_STAGES) for (d_u_ = 0; d_u_ < AMD_LDS_STAGES; ++d_u_) { \
+      UNROLL_FORCE(OZAKI_LDS_STAGES) for (d_u_ = 0; d_u_ < OZAKI_LDS_STAGES; ++d_u_) { \
         int p_u_, ib_u_, jb_u_; \
         v_u_ = (0 == d_u_ || (NUNIT) <= v_u_ + (NGRP)) ? v_u_ : (v_u_ + (NGRP)); \
         p_u_ = v_u_ / ntl_u_; \
         OZAKI_TILE_IDX(v_u_ - p_u_ * ntl_u_, M, N, ib_u_, jb_u_); \
-        amd_ua[d_u_] = as + (long)p_u_ * a_plane + AMD_MM_IDX_A(ib_u_ * BM, 0, 0, K_pad); \
-        amd_ub[d_u_] = bs + (long)p_u_ * b_plane \
-                     + AMD_MM_IDX_B(0, 0, jb_u_ * BN, N_pad, K_pad); \
+        lds_ua[d_u_] = as + (long)p_u_ * a_plane + OZAKI_LDS_AOFF(ib_u_ * BM, K_pad); \
+        lds_ub[d_u_] = bs + (long)p_u_ * b_plane + OZAKI_LDS_BOFF(jb_u_ * BN, N_pad, K_pad); \
         if (0 == d_u_) { (PU) = p_u_; (IB) = ib_u_; (JB) = jb_u_; } \
       } \
     } while (0)
 # define OZAKI_CRT_KLOOP_PRIME() \
-    AMD_LDS_PRIME(amd_ua, amd_ub, amd_mi, amd_nj, K_pad, N_pad, tile_m, tile_n, sg_lid, amd_ls, amd_lg)
+    OZAKI_LDS_PRIME(lds_ua, lds_ub, lds_mi, lds_nj, K_pad, N_pad, tile_m, tile_n, sg_lid, lds_ls, lds_lg)
 # define OZAKI_CRT_KLOOP_RUN(ACC, PIDX) \
-    AMD_LDS_KLOOP(amd_ua, amd_ub, amd_mi, amd_nj, K_pad, N_pad, tile_m, tile_n, sg_lid, ACC, amd_ls, amd_lg)
+    OZAKI_LDS_KLOOP(lds_ua, lds_ub, lds_mi, lds_nj, K_pad, N_pad, tile_m, tile_n, sg_lid, ACC, lds_ls, lds_lg)
 #else
 /**
  * The same in-place fold the warp-group path needs, and simpler here: mma.sync is
@@ -3758,7 +3767,7 @@ kernel void gemm_crt_fused(
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
   (void)nj_base; /* the staging tile base is nb_base, per work-group rather than sub-group */
 #endif
-#if defined(AMD_LDS) && (AMD_LDS)
+#if defined(OZAKI_LDS) && (OZAKI_LDS)
   (void)mi_base; /* a unit's rows and columns come from OZAKI_CRT_UNITS */
   (void)nj_base;
 #endif
@@ -3767,14 +3776,15 @@ kernel void gemm_crt_fused(
 #endif
   /* Bytes, so the carrier's width is in the stride rather than in every use of it. */
   const long b_plane = (long)K_pad * N_pad * OZAKI_BS_ESZ;
-#if defined(AMD_LDS) && (AMD_LDS)
+#if defined(OZAKI_LDS) && (OZAKI_LDS)
   /* The staged fragments of the rounds kept, and the rounds so far (which slot a round takes). */
-  local AMD_MM_FRAG_T amd_ls[AMD_LDS_STAGES * AMD_LDS_ROUND];
-  uint amd_lg = 0;
+  local OZAKI_LDS_FA_T lds_lm[OZAKI_LDS_STAGES * OZAKI_LDS_ROUND / sizeof(OZAKI_LDS_FA_T)];
+  local char* const lds_ls = (local char*)lds_lm;
+  uint lds_lg = 0;
   /* The unit and those staged after it (OZAKI_CRT_UNITS), and the wave's offset in a tile. */
-  CONSTANT const char* amd_ua[AMD_LDS_STAGES];
-  CONSTANT const char* amd_ub[AMD_LDS_STAGES];
-  const int amd_mi = tile_m * XMX_M * RTM, amd_nj = tile_n * XMX_N * RTN;
+  CONSTANT const char* lds_ua[OZAKI_LDS_STAGES];
+  CONSTANT const char* lds_ub[OZAKI_LDS_STAGES];
+  const int lds_mi = tile_m * XMX_M * RTM, lds_nj = tile_n * XMX_N * RTN;
 #endif
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
   /* Work-group tile base (staging is cooperative, unlike the per-sub-group MI/NJ). */
@@ -3828,13 +3838,13 @@ kernel void gemm_crt_fused(
    * from its own on. A grid of one work-group per tile makes that its tile's moduli in order; a
    * smaller grid (persistent) spreads the units over fewer work-groups.
    */
-#if defined(AMD_LDS) && (AMD_LDS)
+#if defined(OZAKI_LDS) && (OZAKI_LDS)
   { const int ngrp = (int)(get_num_groups(0) * get_num_groups(1));
     const int nunit = NMODULI * OZAKI_TILES_M(M) * OZAKI_TILES_N(N);
     int u = (int)get_group_id(0) + (int)get_num_groups(0) * (int)get_group_id(1), pu, ibu, jbu;
     OZAKI_CRT_UNITS(u, ngrp, nunit, pu, ibu, jbu);
     OZAKI_CRT_KLOOP_PRIME();
-    AMD_LDS_PP_ENTER(sg_id);
+    OZAKI_LDS_PP_ENTER(sg_id);
     for (; u < nunit; u += ngrp) {
       OZAKI_ACC_DECL(acc);
       OZAKI_CRT_UNITS(u, ngrp, nunit, pu, ibu, jbu);
@@ -3843,8 +3853,8 @@ kernel void gemm_crt_fused(
       OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pu,
         res_base + res_index + OZAKI_RES_BASE(ibu, jbu, N, sg_id, sg_lid) + (long)pu * OZAKI_RES_TILE, racc);
     }
-    AMD_LDS_PP_LEAVE(sg_id);
-#if (2 < AMD_LDS_STAGES)
+    OZAKI_LDS_PP_LEAVE(sg_id);
+#if (2 < OZAKI_LDS_STAGES)
     __asm__ volatile("s_waitcnt vmcnt(0)" ::: "memory"); /* the rounds staged past the last */
 #endif
   }

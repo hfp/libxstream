@@ -1249,6 +1249,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       ctx->persist_all = (NULL != env_persist || 0 != nv_gpu) ? 1 : 0;
     }
     ctx->pingpong = (0 != ctx->amd_dma && 0 != libxs_getenv_int("LIBXSTREAM_OZAKI_PINGPONG", 0)) ? 1 : 0;
+    ctx->nv_lds = (0 != gpu && 0 != nv && 0 != libxs_getenv_int("LIBXSTREAM_OZAKI_LDS", 0)) ? 1 : 0;
     ctx->nv = (0 != gpu) ? nv : 0;
   }
   ctx->sg = sg;
@@ -2353,6 +2354,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     libxstream_ozaki_print_opt(stderr, "dma", ctx->amd_dma);
     libxstream_ozaki_print_opt(stderr, "persist", ctx->persist);
     libxstream_ozaki_print_opt(stderr, "pingpong", ctx->pingpong);
+    libxstream_ozaki_print_opt(stderr, "lds", ctx->nv_lds);
     libxstream_ozaki_print_opt(stderr, "wg", wg);
     libxstream_ozaki_print_opt(stderr, "sg", sg);
     libxstream_ozaki_print_opt(stderr, "tm", ctx->tm);

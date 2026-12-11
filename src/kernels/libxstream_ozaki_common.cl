@@ -817,6 +817,32 @@
       NV_MMA_LOAD_BFRAG(BS, N_PAD, K_PAD, NJ, KOFF, k0_, grp_, b0_, b1_); \
       NV_MMA_16x8x32(D0, D1, D2, D3, a0_, a1_, a2_, a3_, b0_, b1_); \
     } while (0)
+/**
+ * Operands staged in local memory (OZAKI_LDS in libxstream_ozaki2.cl): a lane's fragments of
+ * one instruction are four registers of A and two of B, kept as one vector each, so a warp
+ * reads a fragment as one contiguous run. Lane l holds rows l/4 and l/4+8 of A, column l/4
+ * of B, and the K quarter l%4 of every 16 K; the loads are NV_MMA_STEP's.
+ */
+#   define OZAKI_LDS_FA_T uint4
+#   define OZAKI_LDS_FB_T uint2
+#   define OZAKI_LDS_KSTEP 32
+#   define OZAKI_LDS_ROW(LANE) ((LANE) / 4)
+#   define OZAKI_LDS_KQ(LANE) ((LANE) % 4)
+#   define OZAKI_LDS_AOFF(ROW, K_PAD) ((long)(ROW) * (K_PAD))
+#   define OZAKI_LDS_BOFF(COL, N_PAD, K_PAD) OZAKI_IDX_BS(0, COL, N_PAD, K_PAD)
+#   define OZAKI_LDS_GETA(AS, K_PAD, ROW, K, R, KQ, FA) \
+      do { \
+        CONSTANT const OZAKI_BYTE_T* ag_ = \
+          (CONSTANT const OZAKI_BYTE_T*)(AS) + (long)((ROW) + (R)) * (K_PAD) + (K) + (KQ) * 4; \
+        (FA).s0 = *(CONSTANT const uint*)ag_; \
+        (FA).s1 = *(CONSTANT const uint*)(ag_ + (long)8 * (K_PAD)); \
+        (FA).s2 = *(CONSTANT const uint*)(ag_ + 16); \
+        (FA).s3 = *(CONSTANT const uint*)(ag_ + (long)8 * (K_PAD) + 16); \
+      } while (0)
+#   define OZAKI_LDS_GETB(BS, N_PAD, K_PAD, COL, K, R, KQ, FB) \
+      NV_MMA_LOAD_BFRAG(BS, N_PAD, K_PAD, COL, K, (KQ) * 4, R, (FB).s0, (FB).s1)
+#   define OZAKI_LDS_ONE(FA, FB, ACC) \
+      NV_MMA_16x8x32((ACC).s0, (ACC).s1, (ACC).s2, (ACC).s3, (FA).s0, (FA).s1, (FA).s2, (FA).s3, (FB).s0, (FB).s1)
 # endif
 
 /* ACC[rm * RTN + rn] holds one m16n8k32 fragment each (int4) */
@@ -939,6 +965,20 @@
         (BF) = bg_.v_; \
       } while (0)
 # endif
+
+/* Operands staged in local memory (OZAKI_LDS in libxstream_ozaki2.cl): one fragment type for A and B. */
+# define OZAKI_LDS_FA_T AMD_MM_FRAG_T
+# define OZAKI_LDS_FB_T AMD_MM_FRAG_T
+# define OZAKI_LDS_KSTEP AMD_MM_KSTEP
+# define OZAKI_LDS_ROW(LANE) ((LANE) % XMX_M)
+# define OZAKI_LDS_KQ(LANE) AMD_MM_KLANE(LANE)
+# define OZAKI_LDS_AOFF(ROW, K_PAD) AMD_MM_IDX_A(ROW, 0, 0, K_PAD)
+# define OZAKI_LDS_BOFF(COL, N_PAD, K_PAD) AMD_MM_IDX_B(0, 0, COL, N_PAD, K_PAD)
+# define OZAKI_LDS_GETA(AS, K_PAD, ROW, K, R, KQ, FA) \
+    (FA) = *(CONSTANT const AMD_MM_FRAG_T*)((CONSTANT const OZAKI_BYTE_T*)(AS) \
+      + AMD_MM_IDX_A((ROW) + (R), K, KQ, (K_PAD)))
+# define OZAKI_LDS_GETB(BS, N_PAD, K_PAD, COL, K, R, KQ, FB) AMD_MM_LOAD_B(BS, N_PAD, K_PAD, K, KQ, (COL) + (R), FB)
+# define OZAKI_LDS_ONE(FA, FB, ACC) AMD_MM_ONE(FA, FB, ACC)
 
 /* NM x NN tiles (ACC indexed [rm * NN + rn]): A and B fragments loaded once per step. */
 # define AMD_MM_TILES(AS, BS, K_PAD, N_PAD, MI, NJ, KOFF, NM, NN, ACC) \

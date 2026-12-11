@@ -2075,19 +2075,20 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
         else {
           /**
            * MFMA with several waves per tile and the 4x4 pair: the waves share their loads in
-           * local memory (AMD_LDS). Not for the 2x2 pair of small problems, which loses. On
+           * local memory (OZAKI_LDS). Not for the 2x2 pair of small problems, which loses. On
            * CDNA4 the loads go straight into local memory (ctx->amd_dma). The 4x2 pair on twice
            * the waves shares its loads the same way (libxstream_ozaki_init), hence eight
-           * accumulators suffice.
+           * accumulators suffice. NVIDIA's mma.sync (int8) shares them the same way by request
+           * (LIBXSTREAM_OZAKI_LDS=1), on a tile whose bands split evenly between its warps.
            */
           const int ntm = tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rtm), ntn = tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rtn);
-          if (0 != ctx->amd_mfma && 0 != ctx->unfuse && 1 == ctx->pb && 8 <= rtm * rtn && 1 < ntm * ntn
-            && 0 == (rtm % ntn) && 0 == (rtn % ntm))
+          if (0 != ctx->unfuse && 1 == ctx->pb && 1 < ntm * ntn && 0 == (rtm % ntn) && 0 == (rtn % ntm)
+            && ((0 != ctx->amd_mfma && 8 <= rtm * rtn) || (0 != ctx->nv_lds && 0 != ctx->nv_mma && 0 == ctx->use_bf16)))
           {
             lds = (0 != ctx->amd_dma) ? 2 : 1;
           }
           LIBXS_SNPRINTF(flags, sizeof(flags), "%s -DBM=%d -DBN=%d -DRTM=%d -DRTN=%d -DOZAKI_PREP_KERNELS=0 -DOZAKI_3M_KERNELS=0%s%s%s%s",
-            base, tm, tn, rtm, rtn, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "", 0 != lds ? " -DAMD_LDS=1" : "",
+            base, tm, tn, rtm, rtn, 0 != bounds ? " -DOZAKI_BOUNDS=1" : "", 0 != lds ? " -DOZAKI_LDS=1" : "",
             (2 == lds) ? " -DAMD_LDS_DMA=1" : "",
             (2 == lds && 0 != ctx->pingpong && 0 == (ntm * ntn) % 2) ? " -DAMD_LDS_PINGPONG=1" : "");
         }
