@@ -52,8 +52,11 @@ jobs:
     steps:
     - uses: actions/checkout@v7
 
+    # a runner image may come without package lists
     - name: Install OpenBLAS
-      run: sudo apt install -y libopenblas-openmp-dev
+      run: |
+        sudo apt update -y
+        sudo apt install -y libopenblas-openmp-dev
 
     - name: Install OpenCL
       run: sudo apt install -y opencl-c-headers ocl-icd-libopencl1 ocl-icd-opencl-dev
@@ -280,11 +283,17 @@ jobs:
     steps:
     - uses: actions/checkout@v7
 
+    # a runner image may come without package lists
     - name: Install GCC ${{ matrix.gcc }} and Ninja
-      run: sudo apt install -y gcc-${{ matrix.gcc }} g++-${{ matrix.gcc }} ninja-build
+      run: |
+        sudo apt update -y
+        sudo apt install -y gcc-${{ matrix.gcc }} g++-${{ matrix.gcc }} ninja-build
 
+    # a runner image may come without package lists
     - name: Install OpenBLAS
-      run: sudo apt install -y libopenblas-openmp-dev
+      run: |
+        sudo apt update -y
+        sudo apt install -y libopenblas-openmp-dev
 
     - name: Install OpenCL
       run: sudo apt install -y opencl-c-headers ocl-icd-libopencl1 ocl-icd-opencl-dev
