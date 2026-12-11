@@ -866,19 +866,10 @@
  * The fence pair every issue needs: one orders the shared stores against the async
  * proxy the instruction reads them through, the other orders the accumulators against
  * the warp group. Both hold for a whole round, so they are issued once per round
- * instead of once per instruction. OZAKI_WGMMA_HFENCE=0 fences per issue instead.
+ * instead of once per instruction.
  */
 # define OZAKI_WGMMA_FENCE() __asm__ volatile("// WGMMA_FENCE" ::: "memory")
-# if !defined(OZAKI_WGMMA_HFENCE)
-#   define OZAKI_WGMMA_HFENCE 1
-# endif
-# if (OZAKI_WGMMA_HFENCE)
-#   define OZAKI_WGMMA_FENCE_ROUND() OZAKI_WGMMA_FENCE()
-#   define OZAKI_WGMMA_FENCE_ISSUE() ((void)0)
-# else
-#   define OZAKI_WGMMA_FENCE_ROUND() ((void)0)
-#   define OZAKI_WGMMA_FENCE_ISSUE() OZAKI_WGMMA_FENCE()
-# endif
+# define OZAKI_WGMMA_FENCE_ROUND() OZAKI_WGMMA_FENCE()
 
 /**
  * Commit granularity, which is what decides whether a wait can keep anything in
@@ -887,27 +878,11 @@
  * round's copies at all. One commit per round makes a round the unit, and then
  * OZAKI_WGMMA_NWAIT=1 keeps the previous round's MMAs running while this round stages.
  * Safe with two buffers: the buffer being written belongs to two rounds back, while
- * the group still in flight is one round back. OZAKI_WGMMA_HCOMMIT=0 commits
- * per issue, where only NWAIT=0 is meaningful.
+ * the group still in flight is one round back.
  */
-# define OZAKI_WGMMA_COMMIT_MARK() __asm__ volatile("// WGMMA_COMMIT" ::: "memory")
-# if !defined(OZAKI_WGMMA_HCOMMIT)
-#   define OZAKI_WGMMA_HCOMMIT 1
-# endif
+# define OZAKI_WGMMA_COMMIT_ROUND() __asm__ volatile("// WGMMA_COMMIT" ::: "memory")
 # if !defined(OZAKI_WGMMA_NWAIT)
 #   define OZAKI_WGMMA_NWAIT 0
-# endif
-# if (OZAKI_WGMMA_HCOMMIT)
-#   define OZAKI_WGMMA_COMMIT_ROUND() OZAKI_WGMMA_COMMIT_MARK()
-#   define OZAKI_WGMMA_COMMIT_ISSUE() ((void)0)
-# else
-#   define OZAKI_WGMMA_COMMIT_ROUND() ((void)0)
-#   define OZAKI_WGMMA_COMMIT_ISSUE() OZAKI_WGMMA_COMMIT_MARK()
-/* Clamped for the same reason as the depth below: a per-issue group holds no round. */
-#   if (0 != OZAKI_WGMMA_NWAIT)
-#     undef OZAKI_WGMMA_NWAIT
-#     define OZAKI_WGMMA_NWAIT 0
-#   endif
 # endif
 
 /**
@@ -945,18 +920,14 @@
 # if (16 == RTN) || (32 == RTN)
 # define OZAKI_WGMMA_ISSUE_RS_N128(ACCS, A0, A1, A2, A3, BPTR) \
     do { \
-      OZAKI_WGMMA_FENCE_ISSUE(); \
       __asm__ volatile("// WGMMA_SLOT n128 " OZAKI_WGMMA_DESC " d={" OZAKI_WGMMA_D64 "} a={%64,%65,%66,%67} pb=%68" \
         : OZAKI_WGMMA_ACC64(ACCS) : "r"(A0), "r"(A1), "r"(A2), "r"(A3), "l"(BPTR)); \
-      OZAKI_WGMMA_COMMIT_ISSUE(); \
     } while (0)
 # else
 # define OZAKI_WGMMA_ISSUE_RS(ACCS, A0, A1, A2, A3, BPTR) \
     do { \
-      OZAKI_WGMMA_FENCE_ISSUE(); \
       __asm__ volatile("// WGMMA_SLOT n64 " OZAKI_WGMMA_DESC " d={" OZAKI_WGMMA_D32 "} a={%32,%33,%34,%35} pb=%36" \
         : OZAKI_WGMMA_ACC32(ACCS) : "r"(A0), "r"(A1), "r"(A2), "r"(A3), "l"(BPTR)); \
-      OZAKI_WGMMA_COMMIT_ISSUE(); \
     } while (0)
 # endif
 /**
@@ -1108,59 +1079,6 @@
         } \
       } \
     } while (0)
-
-/**
- * Operand-traffic probe, not a build option: each bit removes one part of a staging
- * round so the part's cost can be read off the kernel time, which is the only thing
- * these builds report - every one of them is wrong by construction.
- *
- * Bit 0 drops the B copies and leaves the staged tile stale. Bit 1 pins A to a 2 KB
- * window that stays in L1 while the loads keep issuing. Bits 2 and 3 keep all the
- * traffic and drop only what serializes it, the rendezvous and the copy wait, which
- * separates staging B from publishing it. Bit 4 drops the MMA instead, timing the
- * staging side alone.
- *
- * At large sizes the rendezvous and the copy wait together account for the whole cost
- * of staging B: the serialization is the cost, not the copies.
- */
-# if defined(OZAKI_WGMMA_BPROBE) && (0 != ((OZAKI_WGMMA_BPROBE) & 1))
-#   undef OZAKI_WGMMA_BSTAGE
-#   define OZAKI_WGMMA_BSTAGE(BS_K, N_PAD, K_PAD, NB, KOFF, SB, WT) ((void)(BS_K))
-# endif
-# if defined(OZAKI_WGMMA_BPROBE) && (0 != ((OZAKI_WGMMA_BPROBE) & 2))
-#   undef OZAKI_WGMMA_ALOAD
-#   define OZAKI_WGMMA_ALOAD(AS_K, K_PAD, MI, KOFF, LANE, AF) \
-    do { \
-      const uint4 av_ = *(CONSTANT const uint4*)((AS_K) + ((((KOFF) >> 5) & 3) << 9) + ((LANE) << 4)); \
-      (AF)[0] = av_.x; (AF)[1] = av_.y; (AF)[2] = av_.z; (AF)[3] = av_.w; \
-    } while (0)
-# endif
-# if defined(OZAKI_WGMMA_BPROBE) && (0 != ((OZAKI_WGMMA_BPROBE) & 4))
-#   undef OZAKI_WGMMA_BARRIER
-#   define OZAKI_WGMMA_BARRIER() ((void)0)
-# endif
-# if defined(OZAKI_WGMMA_BPROBE) && (0 != ((OZAKI_WGMMA_BPROBE) & 8))
-#   undef OZAKI_WGMMA_WAIT
-#   define OZAKI_WGMMA_WAIT() ((void)0)
-# endif
-# if defined(OZAKI_WGMMA_BPROBE) && (0 != ((OZAKI_WGMMA_BPROBE) & 64))
-/* Bit 6 drops the mod-reduce epilogue and keeps one store, so ptxas attributes the
- * register peak: the accumulators stay live, the reduction and its tables do not. */
-#   undef OZAKI_CRT_STORE_RESIDUES
-#   define OZAKI_CRT_STORE_RESIDUES(ACC, PIDX, RES, RACC) \
-    do { \
-      OZAKI_ACC_UNION(dsr_); \
-      (void)(RACC); \
-      dsr_.v_ = (ACC)[0]; \
-      (RES)[0] = (uchar)dsr_.a_[0]; \
-    } while (0)
-# endif
-# if defined(OZAKI_WGMMA_BPROBE) && (0 != ((OZAKI_WGMMA_BPROBE) & 16))
-#   undef OZAKI_WGMMA_ISSUE_RS
-/* The fold is what keeps the A loads and the accumulators from dying with the MMA. */
-#   define OZAKI_WGMMA_ISSUE_RS(ACCS, A0, A1, A2, A3, BPTR) \
-    ((void)(BPTR), (ACCS)[0] ^= (int)((A0) ^ (A1) ^ (A2) ^ (A3)))
-# endif
 
 /**
  * A in registers: only B is staged, so a round costs one cp.async group and one
@@ -1318,9 +1236,6 @@
  * of each buffer's phase is a bit in wg_ph, kept across moduli like the mbarriers.
  * The bulk copy and its byte count need PTX 8.0, hence markers (see libxstream_ozaki_wgmma_splice).
  */
-#   if defined(OZAKI_WGMMA_BPROBE)
-#     error OZAKI_WGMMA_BULK has no operand-traffic probe.
-#   endif
 #   undef OZAKI_WGMMA_STAGE
 #   define OZAKI_WGMMA_STAGE(BSW, N_PAD, K_PAD, NB, NEXT, SB, WT, NBUF, NBSZ) \
       do { \
