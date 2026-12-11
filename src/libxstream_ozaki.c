@@ -1259,10 +1259,18 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     { /* CDNA4 loads 16 bytes from global straight into local memory, which the shared operands use unless LIBXSTREAM_OZAKI_DMA=0 */
       ctx->amd_dma = (2 == amd_mfma && 0 != libxs_getenv_int("LIBXSTREAM_OZAKI_DMA", 1)) ? 1 : 0;
     }
-    { /* one work-group per compute unit takes the units in turn: AMD with direct loads, and NVIDIA */
+    /**
+     * Consumer parts (compute capability 12.x) take one coherent configuration at every size rather
+     * than tuning per part, since how far a given card is cut down cannot be known: two work-groups
+     * per SM, RTM=4 and a rasterization width of 8. Data-center parts keep their paths.
+     */
+    ctx->nv_consumer = (0 != gpu && 0 != nv && 0 != nv_mma && 0 == use_bf16 && 120 <= devinfo->sm && 130 > devinfo->sm) ? 1 : 0;
+    { /* one work-group per compute unit takes the units in turn (two on consumer parts): AMD with direct loads, and NVIDIA */
       const char *const env_persist = getenv("LIBXSTREAM_OZAKI_PERSIST");
       const int nv_gpu = (0 != gpu && 0 != nv) ? 1 : 0;
-      ctx->persist = (NULL != env_persist) ? atoi(env_persist) : ((0 != ctx->amd_dma || 0 != nv_gpu) ? 1 : 0);
+      ctx->persist = (NULL != env_persist) ? atoi(env_persist)
+                   : (0 != ctx->nv_consumer) ? 2
+                                              : ((0 != ctx->amd_dma || 0 != nv_gpu) ? 1 : 0);
       ctx->persist_all = (NULL != env_persist || 0 != nv_gpu) ? 1 : 0;
     }
     ctx->pingpong = (0 != ctx->amd_dma && 0 != libxs_getenv_int("LIBXSTREAM_OZAKI_PINGPONG", 0)) ? 1 : 0;
@@ -1445,7 +1453,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         rtm = 4;
       }
       else if ((0 != ctx->nv_mma || 0 != ctx->amd_mfma) && 0 != gpu) {
-        rtm = 2;
+        rtm = (0 != ctx->nv_consumer) ? 4 : 2;
       }
       else rtm = 1; /* NV dp4a: RTM>1 replicates the A-load, costing more than it reuses */
     }
@@ -1831,6 +1839,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * fraccrt/crt_hier were settled above, where the wgmma geometry needs them.
        */
       const int rtm_crt_base = (1 < ctx->sb && 0 == rtm_req) ? rtm * 2 : rtm;
+      /* staged mma.sync (OZAKI_LDS): 4x4 per warp, eight warps share a 128x128 tile's operands */
+      const int nv_lds4 = (0 != ctx->nv_lds && 0 != ctx->nv_mma && 0 != gpu && 0 == wgmma && 0 == ctx->use_bf16
+        && 0 == rtm_req && 0 == rtn_req);
       /**
        * Warp-group MMA: RTM=1 and RTN = BN/8, because a warp group covers 64 rows and the whole
        * tile width in one instruction. Only the default configuration is supported
@@ -1844,6 +1855,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        */
       const int crt_rtm = (0 != wgmma)
                             ? 1
+                            : (0 != nv_lds4) ? 4
                             : ((0 != ctx->amd_wmma && 0 != gpu && 0 == rtm_req)
                                   ? 4
                                   : ((0 != crt_hier && 0 != biggrf && 0 == ctx->hier) ? LIBXS_MAX(rtm_crt_base / 2, 1)
@@ -1862,7 +1874,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * is the only choice available without keying the CRT registry on the register tiling as
        * well.
        */
-      const int crt_rtn = (0 != wgmma) ? (ctx->tn_req / 8) : ((0 != ctx->nv_mma && 0 != gpu && 0 == rtn_req) ? 8 : rtn);
+      const int crt_rtn = (0 != wgmma)    ? (ctx->tn_req / 8)
+                          : (0 != nv_lds4) ? 4
+                                           : ((0 != ctx->nv_mma && 0 != gpu && 0 == rtn_req) ? 8 : rtn);
       char crt_build_options[128];
       size_t coff = 0;
       int bkmajor, bblock, ablock = 0, bkrun = 0;
@@ -1961,7 +1975,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * its own A panel, which is why only the A-term of the residue traffic counts. Walking
        * the grid in strips makes a wave cover a block instead.
        */
-      { const int swizzle = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_SWIZZLE", 0), 0);
+      { const int swizzle = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_SWIZZLE", (0 != ctx->nv_consumer) ? 8 : 0), 0);
         if (0 != swizzle) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff,
             " -DOZAKI_SWIZZLE=%i", swizzle));
@@ -2247,6 +2261,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
           ctx->crt_rtn_big = 2;
           ctx->crt_wgs_big = sg * nwaves;
         }
+      }
+      /* the staged tiling takes eight warps, twice what LIBXSTREAM_OZAKI_WGS_MAX_NV allows otherwise */
+      if (0 != nv_lds4 && NULL == getenv("LIBXSTREAM_OZAKI_WGS_MAX") && (size_t)sg * 8 <= ctx->max_wgs) {
+        ctx->crt_wgs_big = sg * 8;
       }
       if (EXIT_SUCCESS != result) libxstream_ozaki_release_kernel(&ctx->kern_crt_scale_beta);
     }

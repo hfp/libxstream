@@ -155,9 +155,9 @@ and the most windows a part took.
 | OZAKI_BF16                      | 0       | Carry the residues in bf16 rather than int8 (see below)                                                                              |
 | OZAKI_COMPLEX_3M                | (auto)  | Complex: 1=3M on residues, 0=4M; auto: 3M from _MIN on. Needs LIBXSTREAM_OZAKI_UNFUSE, not with OZAKI_BF16/LIBXSTREAM_OZAKI_TZDETECT |
 | LIBXSTREAM_OZAKI_COMPLEX_3M_MIN | (auto)  | Cube root of M*N*K from which auto takes 3M (1024 coherent, 4096 discrete)                                                           |
-| LIBXSTREAM_OZAKI_SWIZZLE        | 0       | Work-group rasterization width (0=launch order)                                                                                      |
+| LIBXSTREAM_OZAKI_SWIZZLE        | (auto)  | Work-group rasterization width (0=launch order); auto: 8 on compute capability 12.x, else 0                                          |
 | LIBXSTREAM_OZAKI_KCHUNK         | 0       | Unfused GEMM in launches of this many K (0=all of K at once), rounded up to the K-step; see below                                    |
-| LIBXSTREAM_OZAKI_PERSIST        | (auto)  | Unfused GEMM: work-groups per CU taking (modulus, tile) units in turn; <0: in all, 0: one per tile; auto: 1 on NVIDIA and for the shared-load MFMA GEMM with direct loads, else 0 |
+| LIBXSTREAM_OZAKI_PERSIST        | (auto)  | Unfused GEMM: work-groups per CU taking (modulus, tile) units in turn; <0: in all, 0: one per tile; auto: 2 on compute capability 12.x, 1 on other NVIDIA and for the shared-load MFMA GEMM with direct loads, else 0 |
 | LIBXSTREAM_OZAKI_PINGPONG       | 0       | Shared-load MFMA GEMM with direct loads: half the waves run a phase behind, matrix instructions against loads                        |
 | LIBXSTREAM_OZAKI_LDS            | 0       | mma.sync, int8, unfused: the warps share their operands in local memory, on a tile whose bands split evenly (e.g., RTM=RTN=4) |
 | LIBXSTREAM_OZAKI_NOBOUNDS       | 0       | Drop output range checks (whole-tile shapes only)                                                                                    |
@@ -310,7 +310,7 @@ lanes along K (`LIBXSTREAM_OZAKI_CRT_RUN=1` stores one at a time,
 |-----------------------------|---------|-----------------------------------------------------------------------------------------------------------------------------------------|
 | OZAKI_TM                    | (auto)  | Output tile M (BM), with OZAKI_TN. Not under wgmma                                                                                      |
 | OZAKI_TN                    | (auto)  | Output tile N (BN), with OZAKI_TM. Not under wgmma                                                                                      |
-| LIBXSTREAM_OZAKI_RTM        | (auto)  | Register tiling M (power of two). Auto: 2 (matrix engines), 4 (WMMA; Intel 256-GRF, OZAKI_FLAGS bit 2 unset), else 1                    |
+| LIBXSTREAM_OZAKI_RTM        | (auto)  | Register tiling M (power of two). Auto: 2 (matrix engines; 4 on compute capability 12.x), 4 (WMMA; Intel 256-GRF, OZAKI_FLAGS bit 2 unset), else 1 |
 | LIBXSTREAM_OZAKI_RTN        | (auto)  | Register tiling N. Auto: 8 (NV MMA Sch.2), 2 (Intel, NVIDIA, AMD matrix cores), 1 (other)                                               |
 | LIBXSTREAM_OZAKI_SB         | 1       | Sch.1: slice-block width for the pair loop; must divide the slice count                                                                 |
 | LIBXSTREAM_OZAKI_WGS_MAX    | (auto)  | Work-group size ceiling for tile selection (0=hardware bound). Auto: 4 sub-groups on non-Intel GPUs (8 waves: CDNA4's 4x2 pair), else 0 |

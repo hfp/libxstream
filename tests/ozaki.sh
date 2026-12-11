@@ -121,6 +121,10 @@ cases() {
         echo "oz2int8_nvlds${LEVEL}_n${N}_double|OZAKI=2 ${SEL} ${NVLDS}|${N}"
         echo "oz2int8_nvldsp${LEVEL}_n${N}_double|OZAKI=2 ${SEL} ${NVLDS} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       fi
+      # consumer parts (compute capability 12.x) take two work-groups per SM by default
+      if [ "LIBXSTREAM_NV" = "${VAR}" ] && [ 4 = "${LEVEL}" ] && [[ "${DEVCC}" == 12? ]]; then
+        echo "oz2int8_nvcons${LEVEL}_n${N}_double|OZAKI=2 ${SEL}|${N}"
+      fi
       if [ -z "${VAR}" ]; then break; fi
     done
     # the certified count at the top level, the last one above; warp-group MMA keeps the configured one
@@ -470,6 +474,8 @@ for SPEC in ${GPUS}; do
       elif [ -n "$(value LIBXSTREAM_OZAKI_PERSIST "${SETENV}")" ] \
         && [ "$(value LIBXSTREAM_OZAKI_PERSIST "${SETENV}")" != "$(value persist "${CONFIG}")" ]; then
         RESULT="FAIL: not the persistent GEMM (${CONFIG#INFO OZAKI: })"
+      elif [[ "${NAME}" == *_nvcons* ]] && [ 2 != "$(value persist "${CONFIG}")" ]; then
+        RESULT="FAIL: not two work-groups per SM (${CONFIG#INFO OZAKI: })"
       elif [ -n "$(value LIBXSTREAM_OZAKI_PINGPONG "${SETENV}")" ] \
         && [ "$(value LIBXSTREAM_OZAKI_PINGPONG "${SETENV}")" != "$(value pingpong "${CONFIG}")" ]; then
         RESULT="FAIL: not the ping-pong GEMM (${CONFIG#INFO OZAKI: })"

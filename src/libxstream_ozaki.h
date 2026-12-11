@@ -328,6 +328,7 @@ struct libxstream_ozaki_t {
   int persist, persist_all;
   int pingpong; /* direct loads into local memory: half the waves a phase behind (AMD_LDS_PINGPONG) */
   int nv_lds; /* mma.sync: the warps share their operands in local memory (OZAKI_LDS, opt-in) */
+  int nv_consumer; /* int8 mma.sync on compute capability 12.x: one coherent configuration (consumer parts) */
   /**
    * NVIDIA GPU (devinfo->nv level, 0 = not NVIDIA). Scheme selection needs it: every Scheme-2
    * improvement of this port is NVIDIA-side, so the crossover model does not describe that
