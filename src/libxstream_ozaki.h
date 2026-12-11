@@ -343,7 +343,7 @@ struct libxstream_ozaki_t {
   int tcgen05;
   /* tcgen05 warp-specialized (default, but bf16 with unsigned residues): a producer and an issuer warp, two accumulators by unit (1, int8) or by fold segment (2, bf16) */
   int tc_ws;
-  /* Warp-group MMA with B staged by bulk copies (LIBXSTREAM_OZAKI_WGMMA_BULK: 1, 2 also without the barrier per round). */
+  /* Warp-group MMA with B staged by bulk copies and mbarriers (LIBXSTREAM_OZAKI_WGMMA_BULK). */
   int wgmma_bulk;
   /* deferred MMA wait: -1 for the full tile only, where it pays; 0 and 1 force it off or on */
   int wgmma_defer;

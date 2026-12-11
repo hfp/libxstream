@@ -161,11 +161,6 @@ cases() {
       echo "oz2sym_wgmmabulk_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
       echo "oz2bf16_wgmmabulk_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
       echo "oz2int8_wgmmabulkwide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK} ${WIDE}|${N}"
-      BULK="LIBXSTREAM_OZAKI_WGMMA_BULK=2"
-      echo "oz2int8_wgmmabulk2_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2sym_wgmmabulk2_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2bf16_wgmmabulk2_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK}|${N}"
-      echo "oz2int8_wgmmabulk2wide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${BULK} ${WIDE}|${N}"
     fi
     # level 5 takes the fifth generation by default (no LIBXSTREAM_OZAKI_TCGEN05): named _nv5_, which the
     # check below expects to report it; a local part whose probe chose bf16 reports level 6
