@@ -571,6 +571,20 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
 }
 
 
+/**
+ * Work items per output tile the GEMM spreads over the device: the unfused GEMM's persistent grid
+ * takes units of (modulus, tile), every work-group under persistence on NVIDIA and with the shared
+ * operands on AMD (libxstream_ozaki_crt_ngroups), so the saturation floors count its moduli too;
+ * one wherever a work-group keeps a tile's moduli.
+ */
+static int libxstream_ozaki_tile_units(const libxstream_ozaki_t* ctx, int crt)
+{
+  return (0 != crt && 0 != ctx->tile_units && 0 != ctx->unfuse && 0 != ctx->persist && (0 != ctx->persist_all || 0 != ctx->amd_dma))
+           ? LIBXS_MAX(ctx->nmoduli, 1)
+           : 1;
+}
+
+
 LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const libxstream_ozaki_t* ctx, int M, int N, int K, int rtm, int rtn, int crt)
 {
   const int xmx_m = LIBXSTREAM_OZAKI_XMX_M(ctx);
@@ -588,6 +602,7 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const
    * the best reuse per unit of padded work wins.
    */
   const int nwg_min = (0 < ctx->nunits) ? (ctx->nunits / ctx->tile_sat) : 32;
+  const int nper = libxstream_ozaki_tile_units(ctx, crt);
   /**
    * Work-group size ceiling, distinct from the hardware bound in max_wgs: a fat work-group
    * occupies its compute unit for its whole life, leaving the scheduler less to overlap, and
@@ -642,11 +657,11 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const
       {
         tile.n = 128;
       }
-      if (128 < tile.n && nwg_min > (LIBXS_UPDIV(M, tile.m) * LIBXS_UPDIV(N, tile.n))) {
+      if (128 < tile.n && nwg_min > (LIBXS_UPDIV(M, tile.m) * LIBXS_UPDIV(N, tile.n) * nper)) {
         tile.n = 128;
       }
       /* The fifth generation keeps its rows: one M=128 instruction. */
-      if (64 < tile.m && 0 == ctx->tcgen05 && nwg_min > (LIBXS_UPDIV(M, tile.m) * LIBXS_UPDIV(N, tile.n))) {
+      if (64 < tile.m && 0 == ctx->tcgen05 && nwg_min > (LIBXS_UPDIV(M, tile.m) * LIBXS_UPDIV(N, tile.n) * nper)) {
         tile.m = 64;
       }
     }
@@ -658,7 +673,7 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_tile_select(const
       int cn;
       for (cn = gn; cn <= ctx->tn; cn += gn) {
         const size_t wgs = (size_t)ctx->sg * ((size_t)(cm / gm) * (cn / gn));
-        const int nwg = LIBXS_UPDIV(M, cm) * LIBXS_UPDIV(N, cn);
+        const int nwg = LIBXS_UPDIV(M, cm) * LIBXS_UPDIV(N, cn) * nper;
         if (wgs <= ctx->max_wgs && wgs <= wgs_max && nwg >= nwg_min) {
           /**
            * A tile performs cm*cn*K MACs while loading (cm+cn)*K operand
@@ -714,18 +729,20 @@ LIBXSTREAM_API_INTERN libxstream_ozaki_tile_t libxstream_ozaki_rtile_select(cons
        * than justifying a coarser one. The symmetrized pair loop needs three tiles per unit,
        * since the mirror product doubles the promoted tile's live state. MFMA's 4x4 turns four
        * waves per tile into one and needs two tiles per unit to stay filled; the floor counts
-       * output area as 4x4 has it, which the 4x2 pair on twice the waves fills alike.
+       * output area as 4x4 has it, which the 4x2 pair on twice the waves fills alike. A tile
+       * counts as many units as the GEMM spreads it over (libxstream_ozaki_tile_units).
        */
       const int gm = LIBXSTREAM_OZAKI_XMX_M(ctx) * big_m, gn = LIBXSTREAM_OZAKI_XMX_N(ctx) * big_n;
       const int units = (0 == crt && 0 != (ctx->ozflags & LIBXSTREAM_OZAKI_SYMMETRIZE))
                           ? 3 * ctx->nunits
                           : ((0 != crt && 0 != ctx->amd_mfma) ? (2 * 16 / (big_m * big_n)) * ctx->nunits : ctx->nunits);
-      if ((LIBXS_UPDIV(M, gm) * LIBXS_UPDIV(N, gn)) >= units) {
+      const int nper = libxstream_ozaki_tile_units(ctx, crt);
+      if ((LIBXS_UPDIV(M, gm) * LIBXS_UPDIV(N, gn) * nper) >= units) {
         result.m = big_m;
         result.n = big_n;
         /* the 4x2 pair pays on its whole tile only: where that grid cannot fill the device, 4x4 stays */
         if (0 != crt && 0 < ctx->crt_wgs_big
-          && (LIBXS_UPDIV(M, ctx->tm) * LIBXS_UPDIV(N, ctx->tn)) < LIBXS_MAX(ctx->nunits / ctx->tile_sat, 1))
+          && (LIBXS_UPDIV(M, ctx->tm) * LIBXS_UPDIV(N, ctx->tn) * nper) < LIBXS_MAX(ctx->nunits / ctx->tile_sat, 1))
         {
           result.m = 4;
           result.n = 4;
@@ -1725,6 +1742,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * NVIDIA asks for one work-group per SM instead of nunits/16.
      */
     ctx->tile_sat = (0 == devinfo->intel && 0 != gpu) ? LIBXSTREAM_OZAKI_TILE_SAT_NV : LIBXSTREAM_OZAKI_TILE_SAT;
+    ctx->tile_units = libxs_getenv_int("LIBXSTREAM_OZAKI_TILE_UNITS", 1);
     { const int sat = libxs_getenv_int("LIBXSTREAM_OZAKI_TILE_SAT", 0);
       if (0 < sat) ctx->tile_sat = sat;
     }

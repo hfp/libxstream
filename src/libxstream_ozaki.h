@@ -289,6 +289,7 @@ struct libxstream_ozaki_t {
   /* Device compute units: saturation target for size-aware tile selection. */
   int nunits;
   int tile_sat; /* divisor for nwg_min: nunits / tile_sat work-groups */
+  int tile_units; /* the floors count the GEMM's (modulus, tile) units (temporary A/B: LIBXSTREAM_OZAKI_TILE_UNITS=0) */
   /* work-group size ceiling of tile selection below the hardware bound (0 = max_wgs) */
   int wgs_max;
   int crt_wgs_big; /* the same ceiling for Scheme 2's promoted pair (0 = wgs_max) */
