@@ -76,9 +76,9 @@ jobs:
     # on the library path: they are the HSA runtime the OpenCL runtime uses.
     - name: Setup simulator
       env:
-        VERSION: 0.2.1
-        TARBALL: pantheonsim-0.2.1-linux-x86_64-ubuntu24.04-cudanone-0a807b1c3a7eade24928.tar.gz
-        SHA256: 96230b8f05532230c0f27e43bd4df20ae55d22de90e0fe346006acd643721b92
+        VERSION: 0.2.2
+        TARBALL: pantheonsim-0.2.2-linux-x86_64-ubuntu24.04-cudanone-cffa48741c4a8fa6161c.tar.gz
+        SHA256: 6a84812068ff6e61d8e5103593652658cc76bd753e7fac09ba0e373b41ced097
       run: |
         DIR=${RUNNER_TEMP}/pantheonsim
         mkdir -p "${DIR}"
@@ -181,7 +181,7 @@ jobs:
       shell: bash
       env:
         LOGS: ${{ runner.temp }}/atomics
-        META: "ROCm 7.2.4, PantheonSim 0.2.1"
+        META: "ROCm 7.2.4, PantheonSim 0.2.2"
       run: |
         STATUS=0
         tests/atomics.sh || STATUS=$?
@@ -208,7 +208,7 @@ jobs:
         LOGS: ${{ runner.temp }}/ozaki
         CASES: ${{ github.event.inputs.cases }}
         DUMP: ${{ github.event.inputs.dump }}
-        META: "ROCm 7.2.4, PantheonSim 0.2.1"
+        META: "ROCm 7.2.4, PantheonSim 0.2.2"
       run: |
         STATUS=0
         GPUS=${OZAKI_GPUS} tests/ozaki.sh || STATUS=$?
