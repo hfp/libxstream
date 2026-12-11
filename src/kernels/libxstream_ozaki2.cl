@@ -1068,6 +1068,8 @@
 
 # if !defined(OZAKI_BBLOCK) || (0 == OZAKI_BBLOCK)
 #   error warp-group MMA stages B from the blocked layout only (OZAKI_BBLOCK).
+# elif (2 == OZAKI_BBLOCK) && !(defined(OZAKI_TCGEN05) && (OZAKI_TCGEN05))
+#   error warp-group MMA stages B by K block (OZAKI_BBLOCK=1); column blocks are for tcgen05.
 # endif
 # if (0 != (WGS % BN)) && (0 != (BN % WGS))
 #   error the B staging needs one of WGS and BN to divide the other.
@@ -1609,10 +1611,27 @@
         } \
       } while (0)
 /**
+ * B's K block KB of the tile at column NB (bytes), and the K blocks one copy moves: a tile as
+ * wide as the column block (OZAKI_BBLOCK=2) has its stage adjacent, a narrower one copies by
+ * K block as in the plain blocked layout.
+ */
+#   if defined(OZAKI_BBLOCK) && (2 == OZAKI_BBLOCK)
+#     define OZAKI_TC_BSRC(BSW, N_PAD, K_PAD, NB, KB) \
+        ((BSW) + ((((long)(NB) / OZAKI_BS_NB) * ((K_PAD) >> OZAKI_BS_BLOG) + (KB)) * OZAKI_BS_NB + (NB) % OZAKI_BS_NB) * 16)
+#     if (BN == OZAKI_BS_NB)
+#       define OZAKI_TC_BRUN (OZAKI_TC_WBB / 16)
+#     else
+#       define OZAKI_TC_BRUN 1
+#     endif
+#   else
+#     define OZAKI_TC_BSRC(BSW, N_PAD, K_PAD, NB, KB) ((BSW) + ((long)(KB) * (N_PAD) + (NB)) * 16)
+#     define OZAKI_TC_BRUN 1
+#   endif
+/**
  * Fill stage G%STAGES with round G from one thread: wait until the MMAs of round G-STAGES
- * released it, announce the stage's bytes on "full", copy B by its K blocks and A as one run
- * (a band's K blocks are adjacent, see OZAKI_IDX_AS), and arrive. The copies complete on
- * "full" by their bytes, so it completes once every byte landed; no proxy fence is needed.
+ * released it, announce the stage's bytes on "full", copy B (OZAKI_TC_BRUN K blocks per copy)
+ * and A as one run (a band's K blocks are adjacent, see OZAKI_IDX_AS), and arrive. The copies
+ * complete on "full" by their bytes, so it completes once every byte landed; no proxy fence is needed.
  */
 #   define OZAKI_TC_PRODUCE(ASW, BSW, K_PAD, N_PAD, NB, KOFF, G, SB, SA, ROW0, FULL, EMPTY) \
       do { \
@@ -1623,11 +1642,12 @@
         } \
         __asm__ volatile("// SPLICE mbarrier.expect_tx.relaxed.cta.shared::cta.b64 [%0], %1;" \
           :: "l"((FULL) + sp_), "r"((uint)((WBSZ + OZAKI_TC_WASZ) * 16)) : "memory"); \
-        UNROLL_FORCE(OZAKI_TC_WBB / 16) for (kb_ = 0; kb_ < OZAKI_TC_WBB / 16; ++kb_) { \
+        UNROLL_FORCE(OZAKI_TC_WBB / 16 / OZAKI_TC_BRUN) \
+        for (kb_ = 0; kb_ < OZAKI_TC_WBB / 16; kb_ += OZAKI_TC_BRUN) { \
           __asm__ volatile("// SPLICE cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];" \
             :: "l"((SB) + sp_ * WBSZ + kb_ * BN), \
-               "l"((BSW) + ((long)(((KOFF) >> OZAKI_BS_BLOG) + kb_) * (N_PAD) + (NB)) * 16), \
-               "r"((uint)(BN * 16)), "l"((FULL) + sp_) : "memory"); \
+               "l"(OZAKI_TC_BSRC(BSW, N_PAD, K_PAD, NB, ((KOFF) >> OZAKI_BS_BLOG) + kb_)), \
+               "r"((uint)(OZAKI_TC_BRUN * BN * 16)), "l"((FULL) + sp_) : "memory"); \
         } \
         __asm__ volatile("// SPLICE cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];" \
           :: "l"((SA) + sp_ * OZAKI_TC_WASZ), \

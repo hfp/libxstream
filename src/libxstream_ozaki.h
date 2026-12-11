@@ -276,6 +276,8 @@ struct libxstream_ozaki_t {
   int verbosity; /* 0: quiet, 1: info, 2+: debug */
   /* block sizes for preprocessing WGs */
   int bm_pre, bn_pre, bk_pre;
+  /** tcgen05's B column block (OZAKI_BBLOCK=2), to which N is padded; 0 otherwise */
+  int bs_nb;
   /**
    * Output tile size. tm/tn hold the largest legal tile (the upper bound for
    * selection); tm_req/tn_req are explicit user overrides (0 = auto), in which

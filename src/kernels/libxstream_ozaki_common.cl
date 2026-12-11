@@ -217,6 +217,19 @@
     (((((long)((COL) >> 5) * ((K_PAD) >> AMD_MM_KLOG) + ((ROW) >> AMD_MM_KLOG)) << 5 | ((COL) & 31)) << AMD_MM_KLOG) \
       | ((ROW) & (AMD_MM_KSTEP - 1)))
 # define OZAKI_BS_KRUN 1
+#elif defined(OZAKI_BBLOCK) && (2 == OZAKI_BBLOCK)
+/**
+ * Tensor-memory MMA: the layout below within blocks of OZAKI_BS_NB columns (the requested tile
+ * width), so a tile's K blocks are adjacent and a stage of B is one copy. The width is a build
+ * constant of its own because the preprocessing and the GEMM need not share BN.
+ */
+# if !defined(OZAKI_BS_NB)
+#   error OZAKI_BBLOCK=2 needs the column block (OZAKI_BS_NB).
+# endif
+# define OZAKI_IDX_BS(ROW, COL, N_PAD, K_PAD) \
+    (((((long)(COL) / OZAKI_BS_NB) * ((K_PAD) >> OZAKI_BS_BLOG) + ((ROW) >> OZAKI_BS_BLOG)) * OZAKI_BS_NB \
+      + ((COL) % OZAKI_BS_NB)) * OZAKI_BS_BLK + ((ROW) & (OZAKI_BS_BLK - 1)))
+# define OZAKI_BS_KRUN 1
 #elif defined(OZAKI_BBLOCK) && (OZAKI_BBLOCK)
 /* Element index, not a byte one: the block length follows the carrier (OZAKI_BS_BLK). */
 # define OZAKI_IDX_BS(ROW, COL, N_PAD, K_PAD) \

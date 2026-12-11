@@ -1126,6 +1126,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     n_pad = LIBXS_UP(n_panel, bn_pre);
     if (n_pad < 64) n_pad = 64;
     if (n_pad < nblk_pn * tn) n_pad = nblk_pn * tn;
+    if (0 != ctx->bs_nb) n_pad = LIBXS_UP(n_pad, ctx->bs_nb); /* whole column blocks (OZAKI_BBLOCK=2) */
     if (m_pad < nblk_gm * tm) m_pad = nblk_gm * tm;
 
     /**
@@ -2434,6 +2435,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx
     nslots = (1 < npanels) ? LIBXSTREAM_OZAKI_NSLOTS : 1;
     nblk_pn = LIBXS_UPDIV(n_panel, tn);
     n_pad = LIBXS_MAX(LIBXS_MAX(LIBXS_UP(n_panel, ctx->bn_pre), 64), nblk_pn * tn);
+    if (0 != ctx->bs_nb) n_pad = LIBXS_UP(n_pad, ctx->bs_nb); /* whole column blocks (OZAKI_BBLOCK=2) */
     /* Three sets per operand (re, im, re+im), each laid out like a real operand of K = KH. */
     as3_set = (size_t)nmoduli_max * m_pad * KH;
     bs3_set = (size_t)nmoduli_max * KH * n_pad;

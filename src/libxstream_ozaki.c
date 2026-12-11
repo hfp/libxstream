@@ -2079,7 +2079,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * lets the warp-group staging move 16 bytes per copy while both producer and consumer
        * stay coalesced. That removes three quarters of the copies, and copy count is what the
        * loop is bound by, which outweighs the costlier B preprocessing. Warp-group MMA stages
-       * from no other layout, and the older paths have no branch for it.
+       * from no other layout, and the older paths have no branch for it. tcgen05 blocks the
+       * columns too (OZAKI_BBLOCK=2), by the requested tile, so a stage of B is one copy.
        *
        * LIBXSTREAM_OZAKI_BKMAJOR transposes B to [N_pad][K_pad], which suits the warp-level MMA
        * better than the interleave and is what its bf16 needs (see libxstream_ozaki_common.cl).
@@ -2088,14 +2089,18 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * loads per column instead of 32 strided byte gathers, and the MMA b-fragment becomes 2
        * loads instead of 8. LIBXSTREAM_OZAKI_BVNNI=0 opts out.
        */
-      bblock = (0 != wgmma);
+      bblock = (0 != wgmma) ? ((0 != ctx->tcgen05) ? 2 : 1) : 0;
       env = getenv("LIBXSTREAM_OZAKI_BKMAJOR");
       /* bf16 off the warp-group path needs it, so the request can come from there too; AMD matrix cores by default. */
       bkmajor = (0 == bblock && 0 == devinfo->intel && 0 != gpu
         && (((0 != ctx->amd_mfma || 0 != ctx->amd_wmma) && (NULL == env || 0 != atoi(env)))
           || (2 <= nv && ((NULL != env && 0 != atoi(env)) || (0 != ctx->use_bf16 && 0 == wgmma)))));
       if (0 != bblock) {
-        coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_BBLOCK=1"));
+        /* tcgen05 blocks the columns by the requested tile, which every GEMM tile divides (see OZAKI_IDX_BS) */
+        ctx->bs_nb = (2 == bblock) ? ((0 < ctx->tn_req) ? ctx->tn_req : 256) : 0;
+        coff = libxstream_ozaki_append(coff, sizeof(build_params), (2 == bblock)
+          ? LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_BBLOCK=2 -DOZAKI_BS_NB=%i", ctx->bs_nb)
+          : LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_BBLOCK=1"));
       }
       else if (0 != bkmajor) {
         coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_BKMAJOR=1"));
