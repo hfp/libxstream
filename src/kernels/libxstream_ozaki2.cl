@@ -510,19 +510,21 @@
  * affordable enough for symmetric residues to pay for themselves. The select on zero
  * is not optional: m - 0 is m, which is not a residue.
  *
- * The select is spelled select() because a conditional expression does not stay one:
- * LLVM's NVPTX backend turns it into a branch per element, which diverges by sign
- * exactly as described above, and the unfused GEMM then issues the next modulus's
- * mma.sync right after it. On a simulated GPU that executed the mma.sync with part of
- * the warp only (the instruction itself waits for the whole warp).
+ * The select is a mask (OZAKI_MOD_NEGATE): a conditional expression does not stay one, as
+ * LLVM's NVPTX backend turns it into a branch per element, which diverges by sign exactly as
+ * described above, and the unfused GEMM then issues the next modulus's mma.sync right after
+ * it (on a simulated GPU that executed the mma.sync with part of the warp only). The mask
+ * leaves the device compiler nothing to lower, unlike the select() built-in: M - R where
+ * NEG holds (R nonzero and the value negative), else R.
  */
+#define OZAKI_MOD_NEGATE(R, M, NEG) ((R) ^ (((R) ^ ((M) - (R))) & (0u - (uint)(NEG))))
 #if defined(OZAKI_U8) && (OZAKI_U8)
 # define OZAKI_MOD_REDUCE_ELEM(VAL, PIDX, R) (R) = oz2g_mod((uint)OZAKI_ACC_INT(VAL), (PIDX))
 #else
 # define OZAKI_MOD_REDUCE_ELEM(VAL, PIDX, R) \
     { const int av_ = OZAKI_ACC_INT(VAL); \
       const uint ar_ = oz2g_mod(abs(av_), (PIDX)); \
-      (R) = select(ar_, oz2g_moduli[(PIDX)] - ar_, (uint)(0 != ar_ && 0 > av_)); \
+      (R) = OZAKI_MOD_NEGATE(ar_, oz2g_moduli[(PIDX)], (0 != ar_) & (0 > av_)); \
     }
 #endif
 /* Fold an accumulator element in place: its residue, in the accumulator's form (bf16 folds). */
@@ -539,7 +541,7 @@
 # define OZAKI_MOD_REDUCE_MI(VAL, M, INV, R) \
     { const int av_ = OZAKI_ACC_INT(VAL); \
       const uint ar_ = oz2g_mod_mi(abs(av_), (M), (INV)); \
-      (R) = select(ar_, (M) - ar_, (uint)(0 != ar_ && 0 > av_)); \
+      (R) = OZAKI_MOD_NEGATE(ar_, (M), (0 != ar_) & (0 > av_)); \
     }
 #endif
 
