@@ -1977,6 +1977,13 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
             " -DOZAKI_SWIZZLE=%i", swizzle));
         }
       }
+      /* Symmetric correction as a conditional expression: NVIDIA's own compiler (not PoCL). */
+      if (0 != ctx->use_sym && 0 != nv && 0 != gpu &&
+          EXIT_SUCCESS == libxstream_opencl_device_vendor(device, "nvidia", 1 /*use_platform_name*/))
+      {
+        coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff,
+          " -DOZAKI_MOD_COND=1"));
+      }
       /**
        * Unfused reconstruction: the default on any GPU and LIBXSTREAM_OZAKI_UNFUSE=0 opts out.
        * It requires the hierarchical epilogue (the reduce kernel implements only that one),

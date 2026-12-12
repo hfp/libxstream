@@ -510,21 +510,25 @@
  * affordable enough for symmetric residues to pay for themselves. The select on zero
  * is not optional: m - 0 is m, which is not a residue.
  *
- * The select is a mask (OZAKI_MOD_NEGATE): a conditional expression does not stay one, as
- * LLVM's NVPTX backend turns it into a branch per element, which diverges by sign exactly as
- * described above, and the unfused GEMM then issues the next modulus's mma.sync right after
- * it (on a simulated GPU that executed the mma.sync with part of the warp only). The mask
- * leaves the device compiler nothing to lower, unlike the select() built-in: M - R where
- * NEG holds (R nonzero and the value negative), else R.
+ * OZAKI_MOD_NEGATE is M - R where NEG holds (R nonzero and the value negative), else R.
+ * NVIDIA's own compiler is fastest with a conditional expression (OZAKI_MOD_COND, set by
+ * the host); select() and a bit mask both cost it. Elsewhere it is select(): LLVM's NVPTX
+ * backend (PoCL) turns a conditional expression into a branch per element, which diverges
+ * by sign, and the unfused GEMM then issues the next modulus's mma.sync right after it,
+ * which a simulated GPU executed with part of the warp only.
  */
-#define OZAKI_MOD_NEGATE(R, M, NEG) ((R) ^ (((R) ^ ((M) - (R))) & (0u - (uint)(NEG))))
+#if defined(OZAKI_MOD_COND) && (OZAKI_MOD_COND)
+# define OZAKI_MOD_NEGATE(R, M, NEG) ((NEG) ? ((M) - (R)) : (R))
+#else
+# define OZAKI_MOD_NEGATE(R, M, NEG) select((R), (M) - (R), (uint)(NEG))
+#endif
 #if defined(OZAKI_U8) && (OZAKI_U8)
 # define OZAKI_MOD_REDUCE_ELEM(VAL, PIDX, R) (R) = oz2g_mod((uint)OZAKI_ACC_INT(VAL), (PIDX))
 #else
 # define OZAKI_MOD_REDUCE_ELEM(VAL, PIDX, R) \
     { const int av_ = OZAKI_ACC_INT(VAL); \
       const uint ar_ = oz2g_mod(abs(av_), (PIDX)); \
-      (R) = OZAKI_MOD_NEGATE(ar_, oz2g_moduli[(PIDX)], (0 != ar_) & (0 > av_)); \
+      (R) = OZAKI_MOD_NEGATE(ar_, oz2g_moduli[(PIDX)], 0 != ar_ && 0 > av_); \
     }
 #endif
 /* Fold an accumulator element in place: its residue, in the accumulator's form (bf16 folds). */
@@ -541,7 +545,7 @@
 # define OZAKI_MOD_REDUCE_MI(VAL, M, INV, R) \
     { const int av_ = OZAKI_ACC_INT(VAL); \
       const uint ar_ = oz2g_mod_mi(abs(av_), (M), (INV)); \
-      (R) = OZAKI_MOD_NEGATE(ar_, (M), (0 != ar_) & (0 > av_)); \
+      (R) = OZAKI_MOD_NEGATE(ar_, (M), 0 != ar_ && 0 > av_); \
     }
 #endif
 
