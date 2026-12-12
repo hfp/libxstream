@@ -155,7 +155,7 @@ and the most windows a part took.
 | OZAKI_BF16                      | 0       | Carry the residues in bf16 rather than int8 (see below)                                                                              |
 | OZAKI_COMPLEX_3M                | (auto)  | Complex: 1=3M on residues, 0=4M; auto: 3M from _MIN on. Needs LIBXSTREAM_OZAKI_UNFUSE, not with OZAKI_BF16/LIBXSTREAM_OZAKI_TZDETECT |
 | LIBXSTREAM_OZAKI_COMPLEX_3M_MIN | (auto)  | Cube root of M*N*K from which auto takes 3M (1024 coherent, 4096 discrete)                                                           |
-| LIBXSTREAM_OZAKI_SWIZZLE        | (auto)  | Work-group rasterization width (0=launch order); auto: 8 on compute capability 12.x, else 0                                          |
+| LIBXSTREAM_OZAKI_SWIZZLE        | (auto)  | Work-group rasterization width (0=launch order); auto: 8 on compute capability 12.x and on Hopper (int8), else 0                     |
 | LIBXSTREAM_OZAKI_KCHUNK         | 0       | Unfused GEMM in launches of this many K (0=all of K at once), rounded up to the K-step; see below                                    |
 | LIBXSTREAM_OZAKI_PERSIST        | (auto)  | Unfused GEMM: work-groups per CU taking (modulus, tile) units in turn; <0: in all, 0: one per tile; auto: 2 on compute capability 12.x, 1 on other NVIDIA and for the shared-load MFMA GEMM with direct loads, else 0 |
 | LIBXSTREAM_OZAKI_PINGPONG       | 0       | Shared-load MFMA GEMM with direct loads: half the waves run a phase behind, matrix instructions against loads                        |
