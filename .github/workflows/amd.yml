@@ -206,8 +206,9 @@ jobs:
       env:
         OZAKI_GPUS: amd/mi250x amd/mi300x amd/mi350x amd/rx7900xtx amd/rx9070xt
         LOGS: ${{ runner.temp }}/ozaki
-        CASES: ${{ github.event.inputs.cases }}
-        DUMP: ${{ github.event.inputs.dump }}
+        # an empty input leaves what the environment input set (CASES, DUMP)
+        CASES: ${{ github.event.inputs.cases || env.CASES }}
+        DUMP: ${{ github.event.inputs.dump || env.DUMP }}
         META: "ROCm 7.2.4, PantheonSim 0.2.2"
       run: |
         STATUS=0

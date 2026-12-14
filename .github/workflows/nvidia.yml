@@ -174,8 +174,9 @@ jobs:
         # Blackwell, Blackwell Ultra and Rubin (as sm_103, which LLVM targets from 21 on) for the fifth-generation MMA (tcgen05)
         GPUS: ${{ github.event.inputs.gpus || 'nvidia/h100-pcie nvidia/gh200-480gb nvidia/b200 nvidia/b300 nvidia/vr200:sm_103' }}
         LOGS: ${{ runner.temp }}/ozaki
-        CASES: ${{ github.event.inputs.cases }}
-        DUMP: ${{ github.event.inputs.dump }}
+        # an empty input leaves what the environment input set (CASES, DUMP)
+        CASES: ${{ github.event.inputs.cases || env.CASES }}
+        DUMP: ${{ github.event.inputs.dump || env.DUMP }}
         META: "PoCL 7.2 with LLVM ${{ env.POCL_LLVM }}, PantheonSim 0.2.2"
       run: |
         STATUS=0
