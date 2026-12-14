@@ -531,12 +531,26 @@
       (R) = OZAKI_MOD_NEGATE(ar_, oz2g_moduli[(PIDX)], 0 != ar_ && 0 > av_); \
     }
 #endif
+/**
+ * What a fold leaves in an accumulator for the residue R modulo M. An fp32 accumulator of
+ * symmetric residues takes OZAKI_ACC_KMAX more terms on top of it, and those alone reach 2^24
+ * for the modulus 256 (-128 times -128 on every term), so a positive residue would leave the
+ * exact range. It is carried as R - M instead (zero stays zero): the products only go down
+ * to -128 times 127, which leaves the negative side more room than a modulus. By mask rather
+ * than a conditional expression, for the reason OZAKI_MOD_NEGATE gives. Unsigned residues
+ * stay below the range by more than a modulus and keep R.
+ */
+#if defined(OZAKI_BF16) && (OZAKI_BF16) && defined(OZAKI_SYMRES) && (OZAKI_SYMRES)
+# define OZAKI_ACC_CARRY(R, M) ((int)(R) - (int)((M) & (0u - (uint)(0 != (R)))))
+#else
+# define OZAKI_ACC_CARRY(R, M) (R)
+#endif
 /* Fold an accumulator element in place: its residue, in the accumulator's form (bf16 folds). */
 #define OZAKI_ACC_FOLD_ELEM(X, PIDX) \
   do { \
     uint fe_; \
     OZAKI_MOD_REDUCE_ELEM(X, PIDX, fe_); \
-    (X) = OZAKI_ACC_OF(fe_); \
+    (X) = OZAKI_ACC_OF(OZAKI_ACC_CARRY(fe_, oz2g_moduli[(PIDX)])); \
   } while (0)
 /* As OZAKI_MOD_REDUCE_ELEM, by the modulus M and its Barrett constant INV (oz2g_mod_mi). */
 #if defined(OZAKI_U8) && (OZAKI_U8)
@@ -1576,7 +1590,7 @@
             UNROLL_FORCE(32) for (fj_ = 0; fj_ < 32; ++fj_) { \
               uint rd_; \
               OZAKI_MOD_REDUCE_ELEM((int)v_[fj_], (PIDX), rd_); \
-              v_[fj_] = (uint)OZAKI_ACC_OF(rd_); \
+              v_[fj_] = (uint)OZAKI_ACC_OF(OZAKI_ACC_CARRY(rd_, oz2g_moduli[(PIDX)])); \
             } \
             __asm__ volatile(OZAKI_SPLICE("tcgen05.st.sync.aligned.16x256b.x8.b32 [%0], {%1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31, %32};") \
               :: "r"((RL) + fb_ * 64), "r"(v_[0]), "r"(v_[1]), "r"(v_[2]), "r"(v_[3]), "r"(v_[4]), "r"(v_[5]), "r"(v_[6]), "r"(v_[7]), "r"(v_[8]), "r"(v_[9]), "r"(v_[10]), "r"(v_[11]), "r"(v_[12]), "r"(v_[13]), "r"(v_[14]), "r"(v_[15]), "r"(v_[16]), "r"(v_[17]), "r"(v_[18]), "r"(v_[19]), "r"(v_[20]), "r"(v_[21]), "r"(v_[22]), "r"(v_[23]), "r"(v_[24]), "r"(v_[25]), "r"(v_[26]), "r"(v_[27]), "r"(v_[28]), "r"(v_[29]), "r"(v_[30]), "r"(v_[31]) : "memory"); \

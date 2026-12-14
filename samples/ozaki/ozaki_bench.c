@@ -36,6 +36,11 @@
 #endif
 
 
+/* Terms a floating-point accumulator of symmetric residues takes exactly (PEAK). */
+#if !defined(OZAKI_PEAK_WINDOW)
+# define OZAKI_PEAK_WINDOW 1024
+#endif
+
 LIBXS_EXTERN void DGEMM(const char* transa, const char* transb, const int* m, const int* n, const int* k, const double* alpha, const double* a,
   const int* lda, const double* b, const int* ldb, const double* beta, double* c, const int* ldc);
 LIBXS_EXTERN void SGEMM(const char* transa, const char* transb, const int* m, const int* n, const int* k, const float* alpha, const float* a,
@@ -48,6 +53,8 @@ static double gemm_normf(int use_double, const void* x, int rows, int cols, int 
 static double gemm_opnorm(int use_double, char transa, char transb, int M, int N, int K, double alpha,
   const void* a, int lda, const void* b, int ldb, double beta, const void* c, int ldc);
 static double ozaki_duration(double* times, int nrepeat, double total);
+static unsigned int peak_byte(int peak, int side, int k);
+static void peak_fill(int use_double, int peak, int side, int kcols, void* x, int rows, int cols, int ld);
 static int xref_row(int s, int xrows, int m);
 static void xref_gather(void* dst, const void* src, int xrows, int M, int N, int ldc, size_t elem_size);
 static void xref_print(const char* key, const libxs_matdiff_t* diff, int graded);
@@ -104,6 +111,21 @@ int main(int argc, char* argv[])
   const int evil = (NULL != env_evil && 0 != *env_evil) ? atoi(env_evil) : 0;
   const char* const env_tame = getenv("TAME");
   const int tame = (NULL != env_tame && 0 != *env_tame) ? atoi(env_tame) : 0;
+  /**
+   * PEAK=1|2|3 replaces A and B (EVIL and TAME do not apply) by operands that drive every
+   * accumulator of Scheme 2 to the bound of what a floating-point accumulator holds exactly
+   * (bf16 carrier, 2^24). All elements share a binade, hence an aligned mantissa is the
+   * element's own (moduli that carry the full significand), and its low byte, the residue
+   * modulo 256, follows from the K index alone: every element of C accumulates the same sums.
+   * 1: symmetric residues at their bound, -128 times -128 on every term but one odd product
+   *    (127 times 127) per OZAKI_PEAK_WINDOW terms: any window of consecutive terms sums to
+   *    2^24 - 255, an odd number of 24 bits.
+   * 2: that bound on top of a carry: two windows that leave the residues 1 and 2, then
+   *    -128 times -128 on every term, which a folded accumulator takes on top of its residue.
+   * 3: unsigned residues at their bound, 255 times 255 on every term.
+   */
+  const char* const env_peak = getenv("PEAK");
+  const int peak = (NULL != env_peak && 0 != *env_peak) ? atoi(env_peak) : 0;
   void* x_ref = NULL;
   int xrows = 0;
 #if defined(__CUBLAS)
@@ -247,14 +269,15 @@ int main(int argc, char* argv[])
         }
       }
       /* stamped by the driver, so a row records the data it was given and not what was asked */
-      fprintf(stderr, "DATA: matrng=%i evil=%i tame=%i scale=0\n", LIBXS_MATRNG_VERSION, evil, tame);
+      if (0 >= peak) fprintf(stderr, "DATA: matrng=%i evil=%i tame=%i scale=0\n", LIBXS_MATRNG_VERSION, evil, tame);
+      else fprintf(stderr, "DATA: matrng=%i evil=0 tame=0 scale=0 peak=%i\n", LIBXS_MATRNG_VERSION, peak);
       /**
        * TAME keeps that many mantissa bits and clears the rest, matching the harness knob
        * of the same name (libxs samples/ozaki/gemm.c, where it is EVIL's sibling on the
        * significand axis). It exercises the precision detection against a known answer: the
        * trimmable low bits reported must come out at the mantissa width (53 or 24) minus TAME.
        */
-      { const int mbits = tame;
+      { const int mbits = (0 >= peak) ? tame : 0;
         if (0 < mbits) {
           const int mant = use_double ? 53 : 24;
           const int drop = (mbits < mant) ? (mant - mbits) : 0;
@@ -275,6 +298,10 @@ int main(int argc, char* argv[])
             }
           }
         }
+      }
+      if (0 < peak) { /* K runs along the columns of A and the rows of B unless transposed */
+        peak_fill(use_double, peak, 0 /*A*/, 0 == ta, a, a_rows, a_cols, lda);
+        peak_fill(use_double, peak, 1 /*B*/, 0 != tb, b, b_rows, b_cols, ldb);
       }
       memcpy(c_ref, c_oz, (size_t)ldc * N * elem_size);
       if (0 != xref) { /* rows of the original C, where the single reference call starts */
@@ -576,6 +603,43 @@ static void print_diff(FILE* ostream, const char* label, const libxs_matdiff_t* 
 
 
 /* Row of C that the s-th of xrows samples grades: evenly spread, first row included. */
+/* Low byte of the aligned mantissas of A (side 0) and B (side 1) at index k of K (PEAK). */
+static unsigned int peak_byte(int peak, int side, int k)
+{
+  unsigned int result;
+  if (1 == peak) result = (0 == (k % OZAKI_PEAK_WINDOW)) ? 127U : 128U;
+  else if (2 != peak) result = 255U;
+  else if (2 * OZAKI_PEAK_WINDOW <= k) result = 128U;
+  else if (0 == k) result = 1U;
+  else if (OZAKI_PEAK_WINDOW == k) result = (0 == side) ? 1U : 2U;
+  else result = 0U;
+  return result;
+}
+
+
+/**
+ * Elements in [1, 2) whose significand ends in peak_byte, with the bits above it hashed per
+ * element: the moduli other than 256 see ordinary residues. Padding is left as it is.
+ */
+static void peak_fill(int use_double, int peak, int side, int kcols, void* x, int rows, int cols, int ld)
+{
+  const int mant = (0 != use_double) ? 52 : 23;
+  int i, j;
+  for (j = 0; j < cols; ++j) {
+    for (i = 0; i < rows; ++i) {
+      unsigned int h = (unsigned int)(side + 1) * 7919U + (unsigned int)i * 104729U + (unsigned int)j * 1299709U + 1U;
+      unsigned long long m;
+      h ^= h >> 13;
+      h *= 0x5bd1e995U;
+      h ^= h >> 15;
+      m = (1ULL << mant) | ((unsigned long long)(h & 0x7FFFU) << 8) | peak_byte(peak, side, 0 != kcols ? j : i);
+      if (0 != use_double) ((double*)x)[(size_t)j * ld + i] = ldexp((double)m, -mant);
+      else ((float*)x)[(size_t)j * ld + i] = (float)ldexp((double)m, -mant);
+    }
+  }
+}
+
+
 static int xref_row(int s, int xrows, int m)
 {
   return (int)(((size_t)s * (size_t)m) / (size_t)(0 < xrows ? xrows : 1));

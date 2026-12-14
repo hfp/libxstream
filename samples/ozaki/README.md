@@ -383,6 +383,7 @@ With `transb`, B is uploaded whole. The panel slots are `OZAKI_NSLOTS`
 | GRADE         | 0       | Componentwise grade of every result (non-zero=on)                                  |
 | EVIL          | 0       | Exponent span: n>0 per column over 2n binades, n<0 per element over -n binades      |
 | TAME          | 0       | Keep n mantissa bits of A and B, clear the rest                                    |
+| PEAK          | 0       | Residues at an fp32 accumulator's bound: 1 symmetric, 2 over a carry, 3 unsigned    |
 | XREF          | 0       | Compensated reference on n rows (negative=all)                                     |
 | OZAKI_SCRATCH | 0       | Non-zero=supply caller-owned device scratch (ozaki_scratch_size/ozaki_scratch_set) |
 | OZAKI_SWITCH  | (unset) | Switch to n moduli after the warm-up call (2 up to the initial count)              |

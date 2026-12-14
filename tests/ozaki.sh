@@ -36,7 +36,13 @@
 # certify no window count, the per-element certificate does (as one more GEMM,
 # and on the vector units under LIBXSTREAM_OZAKI_GRADE_ELEM=1, with the same result),
 # and a run that it does not, or whose componentwise grade is not below K, is a
-# failure.
+# failure. Where the carrier can be bf16 (warp-group MMA, the fifth generation,
+# and warp-level MMA on the same GPUs), operands at the bound of what its fp32
+# accumulators hold exactly (the sample's PEAK) run over several fold segments:
+# symmetric residues at the bound, the bound on top of a folded residue, and
+# unsigned residues at theirs, each against the integer carrier's result. The
+# fifth generation also runs with its work-groups rasterized by rows
+# (LIBXSTREAM_OZAKI_SWIZZLE=1), which is not its default order.
 #
 # What ran is asserted rather than assumed, since a kernel that fails to build
 # downgrades to another path whose result is still right. A run passes if it
@@ -159,6 +165,31 @@ cases() {
         fi
       fi
     fi
+    # residues at the bound of an fp32 accumulator (PEAK: 1 symmetric, 2 on top of a folded residue,
+    # 3 unsigned), K of more than two fold segments ("M N K"): the integer carrier first, whose
+    # result every bf16 path has to give, then bf16 on warp-level MMA
+    if [ 256 = "${N}" ] && [ "LIBXSTREAM_NV" = "${VAR}" ] && { [ -n "${WG}" ] || [ -n "${TC}" ]; }; then
+      local PK1="128 128 2112" PK2="128 128 4096" PK3="128 128 1088"
+      local BF="OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1"
+      echo "oz2int8_peak1_double|OZAKI=2 PEAK=1 ${CERT}|${PK1}"
+      echo "oz2int8_peak2_double|OZAKI=2 PEAK=2 ${CERT}|${PK2}"
+      echo "oz2int8_peak3_double|OZAKI=2 PEAK=3 ${CERT}|${PK3}"
+      echo "oz2bf16_mma_peak1_double|OZAKI=2 PEAK=1 ${BF} ${CERT}|${PK1}"
+      echo "oz2bf16_mma_peak2_double|OZAKI=2 PEAK=2 ${BF} ${CERT}|${PK2}"
+      if [ -n "${WG}" ]; then
+        echo "oz2bf16_wgmma_peak1_double|OZAKI=2 PEAK=1 ${BF} ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${PK1}"
+        echo "oz2bf16_wgmma_peak2_double|OZAKI=2 PEAK=2 ${BF} ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${PK2}"
+      fi
+      # the fifth generation folds by segment into two accumulators (TC_WS=2) or one in place (TC_WS=0)
+      if [ -n "${TC}" ]; then
+        local TCP="${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}"
+        echo "oz2bf16_tcgen05_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP}|${PK1}"
+        echo "oz2bf16_tcgen05_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP}|${PK2}"
+        echo "oz2bf16_tcgen05loop_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP} LIBXSTREAM_OZAKI_TC_WS=0|${PK1}"
+        echo "oz2bf16_tcgen05loop_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} LIBXSTREAM_OZAKI_TC_WS=0|${PK2}"
+        echo "oz2bf16u8_tcgen05_peak3_double|OZAKI=2 PEAK=3 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=0 ${TCP}|${PK3}"
+      fi
+    fi
     if [ -n "${WG}" ]; then
       echo "oz2int8_wgmma_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
       echo "oz2sym_wgmma_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
@@ -185,6 +216,9 @@ cases() {
       echo "oz2int8_tcgen05loop_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0|${N}"
       echo "oz2int8_tcgen05loopwide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0 ${WIDE}|${N}"
       echo "oz2int8_tcgen05looppersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      # tiles by rows instead of the launch order's columns, per work-group and per unit of the persistent loop
+      echo "oz2int8_tcgen05swizzle_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_SWIZZLE=1|${N}"
+      echo "oz2int8_tcgen05swizzlepersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_SWIZZLE=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       echo "oz2int8_tcgen05looprefill_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0 LIBXSTREAM_OZAKI_WGMMA_KU=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
     fi
     if [ -n "${TC}" ]; then
@@ -210,6 +244,7 @@ cases() {
       echo "oz2bf16u8_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=0 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
       echo "oz2bf16_tcgen05loop_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0|${N}"
       echo "oz2bf16_tcgen05wide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
+      echo "oz2bf16_tcgen05swizzle_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_SWIZZLE=1|${N}"
       echo "oz2bf16_tcgen05persist_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       # accumulators by turns within a unit (TC_WS=2): K long enough that each is folded more than once,
       # an odd and an even number of segments (258 of K each unsigned, 1032 symmetric); "M N K"
@@ -448,7 +483,7 @@ for SPEC in ${GPUS}; do
         ELEMWIN=$(sed -n "s/^INFO OZAKI: per-element certificate${BY} (K=[0-9]*) -> \([0-9]*\) windows*$/\2/p" "${LOG}" 2> /dev/null | sort -u | paste -sd' ' -)
         GRADED=$(sed -n 's/^GRADE: //p' "${LOG}" 2> /dev/null | head -n1)
       fi
-      KEY=$(value OZAKI "${SETENV}")_$(value EVIL "${SETENV}")_${N}
+      KEY=$(value OZAKI "${SETENV}")_$(value EVIL "${SETENV}")_$(value PEAK "${SETENV}")_${N}
       if [ "0" != "${CODE}" ]; then
         RESULT="FAIL: exit status ${CODE:-unknown}"
       elif grep -q "ERROR" "${LOG}"; then
@@ -461,6 +496,14 @@ for SPEC in ${GPUS}; do
         RESULT="FAIL: level 6 does not carry bf16 (${CONFIG#INFO OZAKI: })"
       elif [ -n "${VAR}" ] && [ "${EXPECT}" != "${BUILT}" ]; then
         RESULT="FAIL: not built for level ${LEVEL} (${BUILT:-no build line})"
+      elif [ 1 = "$(value OZAKI_BF16 "${SETENV}")" ] && [ 1 != "$(value bf16 "${CONFIG}")" ]; then
+        RESULT="FAIL: not the bf16 carrier (${CONFIG#INFO OZAKI: })"
+      elif [ -n "$(value LIBXSTREAM_OZAKI_SWIZZLE "${SETENV}")" ] \
+        && ! grep -q -- "-DOZAKI_SWIZZLE=$(value LIBXSTREAM_OZAKI_SWIZZLE "${SETENV}")\>" "${LOG}"; then
+        RESULT="FAIL: not the rasterization asked for"
+      elif [ -n "$(value PEAK "${SETENV}")" ] \
+        && ! grep -q "^INFO OZAKI: [0-9]* moduli carry 53 of 53 significand bits" "${LOG}"; then
+        RESULT="FAIL: truncated operands are not at the bound (PEAK)"
       elif [ "${WGMMA:-0}" != "$(value wgmma "${CONFIG}" | grep . || echo 0)" ]; then
         RESULT="FAIL: warp-group MMA is not ${WGMMA:-0} (${CONFIG#INFO OZAKI: })"
       elif [ -n "$(value LIBXSTREAM_OZAKI_PERSIST "${SETENV}")" ] \
