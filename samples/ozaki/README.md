@@ -155,7 +155,7 @@ and the most windows a part took.
 | OZAKI_BF16                      | 0       | Carry the residues in bf16 rather than int8 (see below)                                                                              |
 | OZAKI_COMPLEX_3M                | (auto)  | Complex: 1=3M on residues, 0=4M; auto: 3M from _MIN on. Needs LIBXSTREAM_OZAKI_UNFUSE, not with OZAKI_BF16/LIBXSTREAM_OZAKI_TZDETECT |
 | LIBXSTREAM_OZAKI_COMPLEX_3M_MIN | (auto)  | Cube root of M*N*K from which auto takes 3M (1024 coherent, 4096 discrete)                                                           |
-| LIBXSTREAM_OZAKI_SWIZZLE        | (auto)  | Work-group rasterization width (0=launch order); auto: 8 on compute capability 12.x and on Hopper (int8), else 0                     |
+| LIBXSTREAM_OZAKI_SWIZZLE        | (auto)  | Work-group rasterization width (0=launch order); auto: 8 on compute capability 12.x and Hopper (int8), 16 on tcgen05 (int8), else 0  |
 | LIBXSTREAM_OZAKI_KCHUNK         | 0       | Unfused GEMM in launches of this many K (0=all of K at once), rounded up to the K-step; see below                                    |
 | LIBXSTREAM_OZAKI_PERSIST        | (auto)  | Unfused GEMM: work-groups per CU taking (modulus, tile) units in turn; <0: in all, 0: one per tile; auto: 2 on compute capability 12.x, 1 on other NVIDIA and for the shared-load MFMA GEMM with direct loads, else 0 |
 | LIBXSTREAM_OZAKI_PINGPONG       | 0       | Shared-load MFMA GEMM with direct loads: half the waves run a phase behind, matrix instructions against loads                        |
@@ -224,7 +224,7 @@ The complex variables take effect through the LIBXS interceptor
 | LIBXSTREAM_OZAKI_WGMMA_RESIDE_MKT | 2.5E8   | Sch.2: bound on M*K*tiles per SM for 128x128 (0=no bound)                                                       |
 | LIBXSTREAM_OZAKI_MAXNREG          | 0       | Sch.2 wgmma: registers per thread of the GEMM (0=derived)                                                       |
 | LIBXSTREAM_OZAKI_ABLOCK           | 1       | wgmma: A in the fragment layout (0=plain layout; OZAKI_BF16 needs 1); tcgen05 ignores it (A by bulk copy into shared memory) |
-| LIBXSTREAM_OZAKI_TC_WS            | (auto)  | tcgen05: a producer and an issuer warp of their own, and two accumulators, so a unit's MMAs overlap the previous unit's readout (int8), or with bf16 take turns by fold segment so the MMAs run while the other one is folded. 0=off                                                         |
+| LIBXSTREAM_OZAKI_TC_WS            | (auto)  | tcgen05: a producer and an issuer warp of their own, and two accumulators. int8 takes turns by unit, so a unit's MMAs overlap the previous unit's readout, and from K=4096 by segments of 256 of K; bf16 takes turns by fold segment, so the MMAs run while the other one is folded. 0=off   |
 | LIBXSTREAM_OZAKI_BVNNI            | 1       | Sch.2: pre-interleave B so each operand is one aligned uint. Not with wgmma or LIBXSTREAM_OZAKI_BKMAJOR         |
 | LIBXSTREAM_OZAKI_BKMAJOR          | 0       | Sch.2 without wgmma: transpose B to [N][K] instead (see below)                                                  |
 | LIBXSTREAM_OZAKI_BKLANE           | (auto)  | Sch.2: lanes of the B preparation along K, where B's layout runs along K (not plain, not blocked); auto: MFMA   |

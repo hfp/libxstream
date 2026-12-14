@@ -198,13 +198,17 @@ cases() {
         echo "oz2bf16_tcgen05segbound_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP} ${SEGB}|${PK1}"
         echo "oz2bf16_tcgen05segbound_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} ${SEGB}|${PK2}"
         echo "oz2bf16_tcgen05loopfoldk_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} LIBXSTREAM_OZAKI_TC_WS=0 ${FOLDK}|${PK2}"
-        # int8 takes turns by segment as well (OZAKI_TC_SEG, nothing folds): an odd and an even number of segments
+        # int8 takes turns by unit below a K of 4096 (peak1) and by segment from there (peak2, nothing folds);
+        # either loop for any K by definition: by segment (an odd number of them), and by unit alone
         if [ 1 = "${TCI}" ]; then
+          local TCI8="${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}"
           local SEG="LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_TC_SEG"
-          echo "oz2int8_tcgen05_peak1_double|OZAKI=2 PEAK=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${PK1}"
-          echo "oz2int8_tcgen05seg_peak1_double|OZAKI=2 PEAK=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${SEG}=256|${PK1}"
-          echo "oz2int8_tcgen05seg_peak2_double|OZAKI=2 PEAK=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${SEG}=512|${PK2}"
-          echo "oz2int8_tcgen05seg_peak3_double|OZAKI=2 PEAK=3 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${SEG}=512|${PK3}"
+          echo "oz2int8_tcgen05_peak1_double|OZAKI=2 PEAK=1 ${TCI8}|${PK1}"
+          echo "oz2int8_tcgen05_peak2_double|OZAKI=2 PEAK=2 ${TCI8}|${PK2}"
+          echo "oz2int8_tcgen05seg_peak1_double|OZAKI=2 PEAK=1 ${TCI8} ${SEG}_KMIN=0|${PK1}"
+          echo "oz2int8_tcgen05seg_peak3_double|OZAKI=2 PEAK=3 ${TCI8} ${SEG}_KMIN=0|${PK3}"
+          echo "oz2int8_tcgen05seg512_peak2_double|OZAKI=2 PEAK=2 ${TCI8} ${SEG}=512|${PK2}"
+          echo "oz2int8_tcgen05unit_peak2_double|OZAKI=2 PEAK=2 ${TCI8} ${SEG}=0|${PK2}"
         fi
       fi
     fi

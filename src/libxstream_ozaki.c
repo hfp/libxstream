@@ -1971,10 +1971,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * otherwise form a column strip of the tile grid and share one B panel while each reads
        * its own A panel, which is why only the A-term of the residue traffic counts. Walking
        * the grid in strips makes a wave cover a block instead. Automatic on compute capability
-       * 12.x and on Hopper's int8 warp-group MMA (not on tcgen05, not for the bf16 carrier).
+       * 12.x and for the int8 carrier on warp-group MMA (wider strips on tcgen05), not for bf16.
        */
-      { const int swizzle_dfl = (0 != ctx->nv_consumer ||
-                                  (0 != ctx->wgmma && 0 == ctx->tcgen05 && 0 == ctx->use_bf16)) ? 8 : 0;
+      { const int swizzle_dfl = (0 != ctx->wgmma && 0 != ctx->tcgen05 && 0 == ctx->use_bf16) ? 16
+          : ((0 != ctx->nv_consumer || (0 != ctx->wgmma && 0 == ctx->use_bf16)) ? 8 : 0);
         const int swizzle = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_SWIZZLE", swizzle_dfl), 0);
         if (0 != swizzle) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff,

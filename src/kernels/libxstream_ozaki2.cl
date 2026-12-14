@@ -1418,15 +1418,25 @@
  * MMAs of one unit run while the tile's warps drain the previous one (see gemm_crt_fused).
  * The bf16 carrier takes OZAKI_TC_WS=2: the accumulators take turns within a unit instead,
  * one fold segment each, so the MMAs run while the tile's warps fold the other accumulator.
- * A probe lets the int8 carrier take turns by segments of OZAKI_TC_SEG of K as well: nothing
- * folds, the tile's warps only hand each accumulator back, and the readout adds the two.
+ * The int8 carrier takes turns by segments of OZAKI_TC_SEG of K as well (0: never) once K
+ * reaches OZAKI_TC_SEG_KMIN: nothing folds, the tile's warps only hand each accumulator back,
+ * and the readout adds the two. Below that K it takes turns by unit, since a short unit gains
+ * more from its readout overlapping the next unit's MMAs. Both loops are compiled then, and
+ * a call takes one of them by its K.
  */
+#   if !defined(OZAKI_TC_SEG)
+#     define OZAKI_TC_SEG 256
+#   endif
+#   if !defined(OZAKI_TC_SEG_KMIN)
+#     define OZAKI_TC_SEG_KMIN 4096
+#   endif
 #   if defined(OZAKI_TC_WS) && (OZAKI_TC_WS) && defined(OZAKI_BF16) && (OZAKI_BF16)
 #     undef OZAKI_TC_WS
 #     define OZAKI_TC_WS 2 /* a fold overlaps the MMAs only by segment */
-#   elif defined(OZAKI_TC_WS) && (OZAKI_TC_WS) && defined(OZAKI_TC_SEG) && (0 < (OZAKI_TC_SEG))
+#   elif defined(OZAKI_TC_WS) && (OZAKI_TC_WS) && (0 < (OZAKI_TC_SEG))
 #     undef OZAKI_TC_WS
 #     define OZAKI_TC_WS 2 /* by segment without folds */
+#     define OZAKI_TC_BYUNIT 1 /* and by unit, for a K below OZAKI_TC_SEG_KMIN */
 #   elif defined(OZAKI_TC_WS) && (2 == OZAKI_TC_WS)
 #     undef OZAKI_TC_WS
 #     define OZAKI_TC_WS 1 /* no folds to overlap */
@@ -3849,7 +3859,8 @@ kernel void gemm_crt_fused(
    * accumulator LU%2, so each role waits on its mbarriers in order. OZAKI_TC_WS=2 (bf16) hands
    * over by fold segment instead: segment S of a unit goes into accumulator S%2, the tile's warps
    * fold one while the other fills, and the readout folds the last two into one; both roles
-   * count each accumulator's handoffs as they go.
+   * count each accumulator's handoffs as they go. The int8 carrier has both loops (OZAKI_TC_BYUNIT)
+   * and takes turns by segment only for a K of OZAKI_TC_SEG_KMIN or more.
    */
   (void)nb_base; /* every role derives its tile from the unit */
   { const int ngrp = (int)(get_num_groups(0) * get_num_groups(1));
@@ -3859,7 +3870,8 @@ kernel void gemm_crt_fused(
 #if (2 == OZAKI_TC_WS)
     const int nfold = OZAKI_TC_NFOLD;
     const int nh = 1 + (nr - 1) / nfold;
-#else
+#endif
+#if (2 != OZAKI_TC_WS) || defined(OZAKI_TC_BYUNIT)
     int lu;
 #endif
     const int u0 = (int)get_group_id(0) + (int)get_num_groups(0) * (int)get_group_id(1);
@@ -3878,119 +3890,139 @@ kernel void gemm_crt_fused(
         }
       }
     }
-#if (2 == OZAKI_TC_WS)
-    else if (NTM * NTN + 1 == sg_id) { /* the issuer: segment S of a unit (NFOLD rounds) into accumulator S%2 */
-      if (0 == sg_lid) {
-        int g = 0, hs[OZAKI_TC_NACC] = {0}; /* handoffs of every accumulator so far */
-        for (u = u0; u < nunit; u += ngrp) {
-          int s;
-          for (s = 0; s < nh; ++s) {
-            const int ac = (s & 1), r1 = min((s + 1) * nfold, nr);
-            const int hc = hs[ac];
-            const uint ta = tc_taddr + (uint)(ac * BN);
-            if (0 < hc) { /* the tile's warps folded or read what it held */
-              OZAKI_NV_WAIT(tc_acce + ac, (hc - 1) & 1);
-              OZAKI_TC_FENCE_AFTER();
-            }
-            for (r = s * nfold; r < r1; ++r) { /* a unit's first two segments start their accumulators */
-              OZAKI_TC_ISSUE(g + r, 2 > s && s * nfold == r, wg_sb, wg_sa, ta, tc_full, tc_empty);
-            }
-            OZAKI_TC_COMMIT(tc_accf + ac);
-            ++hs[ac];
-          }
-          g += nr;
-        }
-      }
-    }
-    else { /* the tile's warps: fold every segment but the last two, which the readout combines */
-      const uint rl = tc_taddr + ((uint)(32 * (sg_id % 4) + 16 * (sg_id / 4)) << 16);
-      int hs[OZAKI_TC_NACC] = {0};
-      for (u = u0; u < nunit; u += ngrp) {
-        int s;
-        pu = u / ntile;
-        OZAKI_TILE_IDX(u - pu * ntile, M, N, ib_idx, jb_idx);
-        for (s = 0; s < nh - 2; ++s) {
-          const int ac = (s & 1);
-          const uint ra = rl + (uint)(ac * BN);
-          OZAKI_NV_WAIT(tc_accf + ac, hs[ac] & 1);
-          OZAKI_NV_SYNCWARP();
-          OZAKI_TC_FENCE_AFTER();
-          OZAKI_TC_FOLD_BODY(ra, pu);
-          OZAKI_TC_FENCE_BEFORE();
-          OZAKI_NV_SYNCWARP();
-          if (0 == sg_lid) OZAKI_NV_ARRIVE(tc_acce + ac);
-          ++hs[ac];
-        }
-        { /* the readout: the last segment's accumulator folded into the other one's, if two */
-          const int ay = (1 < nh ? ((nh - 2) & 1) : 0), ax = (1 < nh ? ((nh - 1) & 1) : 1);
-          const uint ry = rl + (uint)(ay * BN);
-          OZAKI_ACC_DECL(acc);
-          int rn;
-          OZAKI_NV_WAIT(tc_accf + ay, hs[ay] & 1);
-          if (1 < nh) OZAKI_NV_WAIT(tc_accf + ax, hs[ax] & 1);
-          OZAKI_NV_SYNCWARP();
-          OZAKI_TC_FENCE_AFTER();
-          UNROLL_FORCE(RTN / 8) for (rn = 0; rn < RTN / 8; ++rn) {
-            OZAKI_TC_LOAD8(ry + rn * 64, OZAKI_ACC_FRAGS(acc) + rn * 8);
-          }
-          if (1 < nh) OZAKI_TC_FOLD2_REGS(rl + (uint)(ax * BN), pu, OZAKI_ACC_FRAGS(acc));
-          OZAKI_TC_FENCE_BEFORE();
-          OZAKI_NV_SYNCWARP();
-          if (0 == sg_lid) {
-            OZAKI_NV_ARRIVE(tc_acce + ay);
-            if (1 < nh) OZAKI_NV_ARRIVE(tc_acce + ax);
-          }
-          ++hs[ay];
-          if (1 < nh) ++hs[ax];
-          OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pu,
-            res_base + res_index + OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid) + (long)pu * OZAKI_RES_TILE, racc);
-        }
-      }
-    }
-#else
     else if (NTM * NTN + 1 == sg_id) { /* the issuer */
       if (0 == sg_lid) {
-        int g = 0;
-        for (u = u0, lu = 0; u < nunit; u += ngrp, ++lu) {
-          const int ac = lu & 1;
-          const uint ta = tc_taddr + (uint)(ac * BN);
-          if (2 <= lu) { /* the tile's warps read what it held two units back */
-            OZAKI_NV_WAIT(tc_acce + ac, ((lu >> 1) - 1) & 1);
-            OZAKI_TC_FENCE_AFTER();
+#if (2 == OZAKI_TC_WS)
+# if defined(OZAKI_TC_BYUNIT)
+        if (OZAKI_TC_SEG_KMIN <= K_pad)
+# endif
+        { /* segment S of a unit (NFOLD rounds) into accumulator S%2 */
+          int g = 0, hs[OZAKI_TC_NACC] = {0}; /* handoffs of every accumulator so far */
+          for (u = u0; u < nunit; u += ngrp) {
+            int s;
+            for (s = 0; s < nh; ++s) {
+              const int ac = (s & 1), r1 = min((s + 1) * nfold, nr);
+              const int hc = hs[ac];
+              const uint ta = tc_taddr + (uint)(ac * BN);
+              if (0 < hc) { /* the tile's warps folded or read what it held */
+                OZAKI_NV_WAIT(tc_acce + ac, (hc - 1) & 1);
+                OZAKI_TC_FENCE_AFTER();
+              }
+              for (r = s * nfold; r < r1; ++r) { /* a unit's first two segments start their accumulators */
+                OZAKI_TC_ISSUE(g + r, 2 > s && s * nfold == r, wg_sb, wg_sa, ta, tc_full, tc_empty);
+              }
+              OZAKI_TC_COMMIT(tc_accf + ac);
+              ++hs[ac];
+            }
+            g += nr;
           }
-          for (r = 0; r < nr; ++r) {
-            OZAKI_TC_ISSUE(g + r, 0 == r, wg_sb, wg_sa, ta, tc_full, tc_empty);
-          }
-          OZAKI_TC_COMMIT(tc_accf + ac);
-          g += nr;
         }
+#endif
+#if (2 != OZAKI_TC_WS) || defined(OZAKI_TC_BYUNIT)
+# if (2 == OZAKI_TC_WS)
+        else
+# endif
+        { /* unit LU into accumulator LU%2 */
+          int g = 0;
+          for (u = u0, lu = 0; u < nunit; u += ngrp, ++lu) {
+            const int ac = lu & 1;
+            const uint ta = tc_taddr + (uint)(ac * BN);
+            if (2 <= lu) { /* the tile's warps read what it held two units back */
+              OZAKI_NV_WAIT(tc_acce + ac, ((lu >> 1) - 1) & 1);
+              OZAKI_TC_FENCE_AFTER();
+            }
+            for (r = 0; r < nr; ++r) {
+              OZAKI_TC_ISSUE(g + r, 0 == r, wg_sb, wg_sa, ta, tc_full, tc_empty);
+            }
+            OZAKI_TC_COMMIT(tc_accf + ac);
+            g += nr;
+          }
+        }
+#endif
       }
     }
     else { /* the tile's warps, each on its 16 rows of the accumulators */
       const uint rl = tc_taddr + ((uint)(32 * (sg_id % 4) + 16 * (sg_id / 4)) << 16);
-      for (u = u0, lu = 0; u < nunit; u += ngrp, ++lu) {
-        const int ac = lu & 1;
-        const uint ra = rl + (uint)(ac * BN);
-        pu = u / ntile;
-        OZAKI_TILE_IDX(u - pu * ntile, M, N, ib_idx, jb_idx);
-        { /* the readout fills every accumulator register, which live only from here */
-          OZAKI_ACC_DECL(acc);
-          int rn;
-          OZAKI_NV_WAIT(tc_accf + ac, (lu >> 1) & 1);
-          OZAKI_NV_SYNCWARP();
-          OZAKI_TC_FENCE_AFTER();
-          UNROLL_FORCE(RTN / 8) for (rn = 0; rn < RTN / 8; ++rn) {
-            OZAKI_TC_LOAD8(ra + rn * 64, OZAKI_ACC_FRAGS(acc) + rn * 8);
+#if (2 == OZAKI_TC_WS)
+# if defined(OZAKI_TC_BYUNIT)
+      if (OZAKI_TC_SEG_KMIN <= K_pad)
+# endif
+      { /* fold every segment but the last two, which the readout combines */
+        int hs[OZAKI_TC_NACC] = {0};
+        for (u = u0; u < nunit; u += ngrp) {
+          int s;
+          pu = u / ntile;
+          OZAKI_TILE_IDX(u - pu * ntile, M, N, ib_idx, jb_idx);
+          for (s = 0; s < nh - 2; ++s) {
+            const int ac = (s & 1);
+            const uint ra = rl + (uint)(ac * BN);
+            OZAKI_NV_WAIT(tc_accf + ac, hs[ac] & 1);
+            OZAKI_NV_SYNCWARP();
+            OZAKI_TC_FENCE_AFTER();
+            OZAKI_TC_FOLD_BODY(ra, pu);
+            OZAKI_TC_FENCE_BEFORE();
+            OZAKI_NV_SYNCWARP();
+            if (0 == sg_lid) OZAKI_NV_ARRIVE(tc_acce + ac);
+            ++hs[ac];
           }
-          OZAKI_TC_FENCE_BEFORE();
-          OZAKI_NV_SYNCWARP();
-          if (0 == sg_lid) OZAKI_NV_ARRIVE(tc_acce + ac);
-          OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pu,
-            res_base + res_index + OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid) + (long)pu * OZAKI_RES_TILE, racc);
+          { /* the readout: the last segment's accumulator folded into the other one's, if two */
+            const int ay = (1 < nh ? ((nh - 2) & 1) : 0), ax = (1 < nh ? ((nh - 1) & 1) : 1);
+            const uint ry = rl + (uint)(ay * BN);
+            OZAKI_ACC_DECL(acc);
+            int rn;
+            OZAKI_NV_WAIT(tc_accf + ay, hs[ay] & 1);
+            if (1 < nh) OZAKI_NV_WAIT(tc_accf + ax, hs[ax] & 1);
+            OZAKI_NV_SYNCWARP();
+            OZAKI_TC_FENCE_AFTER();
+            UNROLL_FORCE(RTN / 8) for (rn = 0; rn < RTN / 8; ++rn) {
+              OZAKI_TC_LOAD8(ry + rn * 64, OZAKI_ACC_FRAGS(acc) + rn * 8);
+            }
+            if (1 < nh) OZAKI_TC_FOLD2_REGS(rl + (uint)(ax * BN), pu, OZAKI_ACC_FRAGS(acc));
+            OZAKI_TC_FENCE_BEFORE();
+            OZAKI_NV_SYNCWARP();
+            if (0 == sg_lid) {
+              OZAKI_NV_ARRIVE(tc_acce + ay);
+              if (1 < nh) OZAKI_NV_ARRIVE(tc_acce + ax);
+            }
+            ++hs[ay];
+            if (1 < nh) ++hs[ax];
+            OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pu,
+              res_base + res_index + OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid) + (long)pu * OZAKI_RES_TILE,
+              racc);
+          }
         }
       }
-    }
 #endif
+#if (2 != OZAKI_TC_WS) || defined(OZAKI_TC_BYUNIT)
+# if (2 == OZAKI_TC_WS)
+      else
+# endif
+      { /* a unit's accumulator is read while the next unit fills the other one */
+        for (u = u0, lu = 0; u < nunit; u += ngrp, ++lu) {
+          const int ac = lu & 1;
+          const uint ra = rl + (uint)(ac * BN);
+          pu = u / ntile;
+          OZAKI_TILE_IDX(u - pu * ntile, M, N, ib_idx, jb_idx);
+          { /* the readout fills every accumulator register, which live only from here */
+            OZAKI_ACC_DECL(acc);
+            int rn;
+            OZAKI_NV_WAIT(tc_accf + ac, (lu >> 1) & 1);
+            OZAKI_NV_SYNCWARP();
+            OZAKI_TC_FENCE_AFTER();
+            UNROLL_FORCE(RTN / 8) for (rn = 0; rn < RTN / 8; ++rn) {
+              OZAKI_TC_LOAD8(ra + rn * 64, OZAKI_ACC_FRAGS(acc) + rn * 8);
+            }
+            OZAKI_TC_FENCE_BEFORE();
+            OZAKI_NV_SYNCWARP();
+            if (0 == sg_lid) OZAKI_NV_ARRIVE(tc_acce + ac);
+            OZAKI_CRT_STORE_RESIDUES(OZAKI_ACC_FRAGS(acc), pu,
+              res_base + res_index + OZAKI_RES_BASE(ib_idx, jb_idx, N, sg_id, sg_lid) + (long)pu * OZAKI_RES_TILE,
+              racc);
+          }
+        }
+      }
+#endif
+    }
   }
 #else
   /* the tile's bases are the unit's, which the K-loop reads by name */
