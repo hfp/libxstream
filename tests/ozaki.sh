@@ -62,6 +62,8 @@
 # construction and must not come out right, which shows that the patched kernel
 # is what the second one ran; unpatched, the fifth generation never completes,
 # hence a step budget for it (PRIME_STEPS per thread, default 20000000).
+# Its certificate by one more GEMM is primed twice, since that GEMM may take a
+# kernel of its own, which is built only once the first one runs.
 #
 # Every checked run on a simulated GPU is counted (scripts/tool_collect.sh
 # count). Into LOGS (default: ./ozaki): the logs, counts.tsv (per kernel and
@@ -219,6 +221,11 @@ cases() {
       echo "oz2int8_wgmmawide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
       echo "oz2int8_wgmmapersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       echo "oz2bf16_wgmmawide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
+      # the accuracy certificate where the GEMMs of its windows are warp-group MMA, on either carrier
+      local WGG="EVIL=-16 GRADE=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}"
+      echo "oz2grade_wgmma_n${N}_double|OZAKI=2 ${WGG} LIBXSTREAM_OZAKI_GRADE_ELEM=1|${N}"
+      echo "oz2grade_gemm_wgmma_n${N}_double|OZAKI=2 ${WGG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
+      echo "oz2grade_gemm_wgmmabf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${WGG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
     fi
     # level 5 takes the fifth generation by default (no LIBXSTREAM_OZAKI_TCGEN05): named _nv5_, which the
     # check below expects to report it; a local part whose probe chose bf16 reports level 6
@@ -242,6 +249,15 @@ cases() {
       echo "oz2int8_tcgen05swizzle_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_SWIZZLE=1|${N}"
       echo "oz2int8_tcgen05swizzlepersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_SWIZZLE=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       echo "oz2int8_tcgen05looprefill_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0 LIBXSTREAM_OZAKI_WGMMA_KU=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+    fi
+    # the accuracy certificate where the GEMMs of its windows are the fifth generation's: int8 where it has it, and bf16
+    if [ -n "${TC}" ]; then
+      local TCG="EVIL=-16 GRADE=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}"
+      if [ 1 = "${TCI}" ]; then
+        echo "oz2grade_tcgen05_n${N}_double|OZAKI=2 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=1|${N}"
+        echo "oz2grade_gemm_tcgen05_n${N}_double|OZAKI=2 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
+      fi
+      echo "oz2grade_gemm_tcgen05bf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
     fi
     if [ -n "${TC}" ]; then
       # level 6 takes bf16 by default, and without a level the carrier probe decides 5 or 6;
@@ -425,6 +441,16 @@ for SPEC in ${GPUS}; do
           SPLICED=$((SPLICED + 1))
         fi
       done < <(grep -rlE --include='*.ptx' "// (WGMMA_SLOT n|SPLICE )" "${POCL_CACHE_DIR}" 2> /dev/null)
+      # the certificate's own GEMM may take a kernel of its own, which the fifth generation builds only
+      # once the first one runs: primed once more, and what that run built is patched as well
+      if [ 0 != "${SPLICED}" ] && [[ "${NAME}" == oz2grade_gemm_* ]] && [ -n "$(value LIBXSTREAM_OZAKI_TCGEN05 "${SETENV}")" ]; then
+        PRIME2=${PRIME%.log}-2.log
+        # shellcheck disable=SC2086
+        { (ulimit -c 0 && exec env ${SETENV} VGPU_MAX_STEPS="${PRIME_STEPS:-20000000}" "${BIN}/ozaki.x" ${N} > "${PRIME2}" 2>&1); } 2> /dev/null
+        while read -r PTX; do
+          "${BIN}/ozaki_splice.x" "${PTX}" "${PTX}" gemm_crt_fused "${MAXNREG:-0}" >> "${PRIME2}" 2>&1
+        done < <(grep -rlE --include='*.ptx' "// (WGMMA_SLOT n|SPLICE )" "${POCL_CACHE_DIR}" 2> /dev/null)
+      fi
       if [ 0 = "${SPLICED}" ]; then
         RESULT="FAIL: no warp-group kernel to patch"
       elif grep "^DIFF: " "${PRIME}" | grep -qv " -> "; then
