@@ -24,10 +24,12 @@ CPPBASEFLAGS="-dD -P -fpreprocessed"
 # delimiters allowed in CSV-file
 DELIMS=";,\t|/"
 
-# GNU sed is desired (macOS)
+# GNU sed is desired (macOS), but expressions stay portable to BSD sed: a label or branch ends
+# its expression (-e), "}" follows ";", and no GNU extensions (\s, \r, address 0)
 if [ ! "${SED}" ]; then
   SED=$(command -v sed)
 fi
+CR=$(printf '\r')
 
 trap_exit() {
   if [ "0" != "$?" ] && [ "${HFILE}" ]; then ${RM} -f "${OFILE}"; fi
@@ -46,12 +48,12 @@ process_pre() {
         eval "${CPP} ${CPPBASEFLAGS} \"$1\"" 2>/dev/null
       fi
     else # fallback to sed
-      ${SED} -r ':a;s%(.*)/\*.*\*/%\1%;ta;/\/\*/!b;N;ba' "$1"
+      ${SED} -E -e ':a' -e 's%(.*)/\*.*\*/%\1%' -e 'ta' -e '/\/\*/!b' -e 'N' -e 'ba' "$1"
     fi | \
     if [ ! "$2" ] || [ "0" = "$2" ]; then # strip include guards
       GUARD=$(${BASENAME} "$1" | ${TR} '[:lower:]' '[:upper:]' | ${TR} '.' '_')
       if [ "${GUARD}" ] && [ "$(${SED} -n "/${GUARD}/p" "$1")" ]; then
-        ${SED} "/${GUARD}/d;\${/\s*\#\s*endif/d}"
+        ${SED} -e "/${GUARD}/d" -e '$!b' -e '/#[[:space:]]*endif/d'
       else
         ${CAT}
       fi
@@ -231,7 +233,7 @@ then
         MATCH=$(${SED} -n "1s/[^${DELIM}]//gp" "${CSVFILE}" 2>/dev/null)
       fi
       if [ "${DELIM}" ]; then
-        CHECK=$(${SED} "/^[[:space:]]*$/d;s/[^${DELIM}]//g" "${CSVFILE}" | ${SORT} -u | ${SED} -n "0,/./p")
+        CHECK=$(${SED} "/^[[:space:]]*$/d;s/[^${DELIM}]//g" "${CSVFILE}" | ${SORT} -u | ${SED} -n 'p;/./q')
         if [ "0" != "$((${#MATCH}<${#CHECK}))" ]; then
           ERRFILE=${CSVFILES[0]}
         elif [ "${MATCH}" != "${CHECK}" ]; then
@@ -269,7 +271,7 @@ then
         echo
         echo "#define ${MNAME} ${VNAME}"
         echo "#define ${SNAME} \\"
-        CSVLINES=$(for CSVFILE in "${CSVFILES[@]}"; do ${SED} "1d;/^[[:space:]]*$/d;s/[\r]*$/\\\n\" \\\/" "${CSVFILE}"; done)
+        CSVLINES=$(for CSVFILE in "${CSVFILES[@]}"; do ${SED} "1d;/^[[:space:]]*$/d;s/${CR}*$/\\\n\" \\\/" "${CSVFILE}"; done)
         for LINE in ${CSVLINES}; do
           I=0; IDEVICE=$(${SED} "${DEVPAT}" <<<"${LINE}")
           for DEVICE in ${DEVICES}; do
@@ -313,7 +315,7 @@ then
           CSVFILE="${BINFILE%.bin}.csv"
           DEVNAME=""
           if [ -f "${CSVFILE}" ]; then
-            DEVNAME=$(${SED} -n "2{${DEVPAT};p}" "${CSVFILE}" 2>/dev/null)
+            DEVNAME=$(${SED} -n "2{${DEVPAT};p;}" "${CSVFILE}" 2>/dev/null)
           fi
           DIDX=-1
           if [ "${DEVNAME}" ]; then

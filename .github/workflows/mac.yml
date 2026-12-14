@@ -49,10 +49,18 @@ jobs:
 
       - name: Build LIBXSTREAM
         if: matrix.libxs != 'header-only'
-        run: make -j $(sysctl -n hw.ncpu) ${{ matrix.flags }}
+        run: |
+          set -o pipefail
+          make -j $(sysctl -n hw.ncpu) ${{ matrix.flags }} 2>&1 | tee "${{ runner.temp }}/build.log"
+          # kernel headers are generated with the system sed (BSD), whose failure leaves the build green
+          if grep -E "sed: |malformed and ignored" "${{ runner.temp }}/build.log"; then exit 1; fi
 
       - name: Test
-        run: make -j $(sysctl -n hw.ncpu) ${{ matrix.flags }} test
+        run: |
+          set -o pipefail
+          make -j $(sysctl -n hw.ncpu) ${{ matrix.flags }} test 2>&1 | tee "${{ runner.temp }}/build.log"
+          # kernel headers are generated with the system sed (BSD), whose failure leaves the build green
+          if grep -E "sed: |malformed and ignored" "${{ runner.temp }}/build.log"; then exit 1; fi
 
   CMake:
     runs-on: macos-latest
@@ -78,7 +86,11 @@ jobs:
                 -DBUILD_SHARED_LIBS=$( [ "${{ matrix.shared }}" = "shared" ] && echo ON || echo OFF )
 
       - name: Build
-        run: cmake --build build -j $(sysctl -n hw.ncpu)
+        run: |
+          set -o pipefail
+          cmake --build build -j $(sysctl -n hw.ncpu) 2>&1 | tee "${{ runner.temp }}/build.log"
+          # kernel headers are generated with the system sed (BSD), whose failure leaves the build green
+          if grep -E "sed: |malformed and ignored" "${{ runner.temp }}/build.log"; then exit 1; fi
 
       - name: Test
         run: ctest --test-dir build --output-on-failure -j $(sysctl -n hw.ncpu)
