@@ -204,6 +204,14 @@ cases() {
         echo "oz2bf16_tcgen05segbound_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP} ${SEGB}|${PK1}"
         echo "oz2bf16_tcgen05segbound_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} ${SEGB}|${PK2}"
         echo "oz2bf16_tcgen05loopfoldk_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} LIBXSTREAM_OZAKI_TC_WS=0 ${FOLDK}|${PK2}"
+        # int8 takes turns by segment as well (OZAKI_TC_SEG, nothing folds): an odd and an even number of segments
+        if [ 1 = "${TCI}" ]; then
+          local SEG="LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_TC_SEG"
+          echo "oz2int8_tcgen05_peak1_double|OZAKI=2 PEAK=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${PK1}"
+          echo "oz2int8_tcgen05seg_peak1_double|OZAKI=2 PEAK=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${SEG}=256|${PK1}"
+          echo "oz2int8_tcgen05seg_peak2_double|OZAKI=2 PEAK=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${SEG}=512|${PK2}"
+          echo "oz2int8_tcgen05seg_peak3_double|OZAKI=2 PEAK=3 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${SEG}=512|${PK3}"
+        fi
         # the units take two pairs of accumulators by turns (OZAKI_TC_PAIR): an odd and an even number of segments
         local PAIR="LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_TC_PAIR=1"
         echo "oz2bf16_tcgen05pair_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP} ${PAIR}|${PK1}"

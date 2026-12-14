@@ -1455,11 +1455,18 @@
  * The bf16 carrier takes OZAKI_TC_WS=2: the accumulators take turns within a unit instead,
  * one fold segment each, so the MMAs run while the tile's warps fold the other accumulator.
  * A probe gives the units two such pairs by turns where the columns allow (OZAKI_TC_PAIR),
- * so the next unit's MMAs also run while the tile's warps read a unit out.
+ * so the next unit's MMAs also run while the tile's warps read a unit out. Another one lets
+ * the int8 carrier take turns by segments of OZAKI_TC_SEG of K as well: nothing folds, the
+ * tile's warps only hand each accumulator back, and the readout adds the two.
  */
 #   if defined(OZAKI_TC_WS) && (OZAKI_TC_WS) && defined(OZAKI_BF16) && (OZAKI_BF16)
 #     undef OZAKI_TC_WS
 #     define OZAKI_TC_WS 2 /* a fold overlaps the MMAs only by segment */
+#   elif defined(OZAKI_TC_WS) && (OZAKI_TC_WS) && defined(OZAKI_TC_SEG) && (0 < (OZAKI_TC_SEG))
+#     undef OZAKI_TC_WS
+#     define OZAKI_TC_WS 2 /* by segment without folds */
+#     undef OZAKI_ACC_FOLD_REGS
+#     define OZAKI_ACC_FOLD_REGS 1
 #   elif defined(OZAKI_TC_WS) && (2 == OZAKI_TC_WS)
 #     undef OZAKI_TC_WS
 #     define OZAKI_TC_WS 1 /* no folds to overlap */
@@ -1736,6 +1743,21 @@
             OZAKI_TC_FENCE_AFTER(); \
           } \
         } while (0)
+#   elif !(defined(OZAKI_BF16) && (OZAKI_BF16)) && defined(OZAKI_TC_WS) && (2 == OZAKI_TC_WS)
+/* The int32 accumulators of a modulus by segment: a segment in rounds, and RX added to the registers ACC. */
+#     define OZAKI_TC_NFOLD ((OZAKI_TC_SEG) < WBK ? 1 : (OZAKI_TC_SEG) / WBK)
+#     define OZAKI_TC_FOLD_BODY(RL, PIDX) ((void)0)
+#     define OZAKI_TC_FOLD2_REGS(RX, PIDX, ACC) \
+        do { \
+          int fb_, fj_; \
+          UNROLL_FORCE(RTN / 8) for (fb_ = 0; fb_ < RTN / 8; ++fb_) { \
+            int4 x_[8]; \
+            OZAKI_TC_LOAD8((RX) + fb_ * 64, x_); \
+            UNROLL_FORCE(8) for (fj_ = 0; fj_ < 8; ++fj_) (ACC)[fb_ * 8 + fj_] += x_[fj_]; \
+          } \
+        } while (0)
+#     define OZAKI_TC_FOLD2_BODY(RX, RY, PIDX) ((void)0)
+#     define OZAKI_TC_FOLD(R, NR, RL, PIDX, G, EMPTY) ((void)0)
 #   else
 #     define OZAKI_TC_FOLD_BODY(RL, PIDX) ((void)0)
 #     define OZAKI_TC_FOLD2_REGS(RX, PIDX, ACC) ((void)0)

@@ -160,6 +160,7 @@
 #define KERNELS_OZAKI_TCGEN05_BF16_SYMRES \
   KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=3 -DOZAKI_BBLOCK=2 -DOZAKI_BS_NB=256 -DOZAKI_SYMRES=1 -DOZAKI_BF16=1"
 #define KERNELS_OZAKI_TCGEN05_WS KERNELS_OZAKI_TCGEN05 " -DOZAKI_TC_WS=1"
+#define KERNELS_OZAKI_TCGEN05_SEG KERNELS_OZAKI_TCGEN05_WS " -DOZAKI_TC_SEG=512"
 #define KERNELS_OZAKI_TCGEN05_BF16_WS2 KERNELS_OZAKI_TCGEN05_BF16 " -DOZAKI_TC_WS=2"
 /* Symmetric residues fold in fp32; the probes: two pairs of accumulators, the integer fold, no fold at all. */
 #define KERNELS_OZAKI_TCGEN05_BF16_SYMRES_WS2 KERNELS_OZAKI_TCGEN05_BF16_SYMRES " -DOZAKI_TC_WS=2"
@@ -315,6 +316,7 @@ static const kernels_file_t kernel_files[] = {
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16", KERNELS_OZAKI_TCGEN05_BF16, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16sym", KERNELS_OZAKI_TCGEN05_BF16_SYMRES, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05ws", KERNELS_OZAKI_TCGEN05_WS, 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05seg", KERNELS_OZAKI_TCGEN05_SEG, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16ws2", KERNELS_OZAKI_TCGEN05_BF16_WS2, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16symws2", KERNELS_OZAKI_TCGEN05_BF16_SYMRES_WS2, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16pair", KERNELS_OZAKI_TCGEN05_BF16_PAIR, 1, 0, 0 },
