@@ -602,7 +602,6 @@ static void print_diff(FILE* ostream, const char* label, const libxs_matdiff_t* 
 }
 
 
-/* Row of C that the s-th of xrows samples grades: evenly spread, first row included. */
 /* Low byte of the aligned mantissas of A (side 0) and B (side 1) at index k of K (PEAK). */
 static unsigned int peak_byte(int peak, int side, int k)
 {
@@ -640,6 +639,7 @@ static void peak_fill(int use_double, int peak, int side, int kcols, void* x, in
 }
 
 
+/* Row of C that the s-th of xrows samples grades: evenly spread, first row included. */
 static int xref_row(int s, int xrows, int m)
 {
   return (int)(((size_t)s * (size_t)m) / (size_t)(0 < xrows ? xrows : 1));
