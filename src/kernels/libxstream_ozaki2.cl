@@ -502,23 +502,14 @@
 #endif
 #define OZAKI_ACC_KMAX ((1L << OZAKI_ACC_BITS) / (OZAKI_ACC_RMAX * OZAKI_ACC_RMAX))
 /**
- * The K between two folds of an fp32 accumulator: its exact range, unless a probe shortens it
- * (OZAKI_FOLD_K), which stays exact and prices folds that come more often. Every engine
- * rounds it down to its own step and takes at least one.
+ * The K between two folds of an fp32 accumulator: its exact range, unless OZAKI_FOLD_K
+ * shortens it, which stays exact. Every engine rounds it down to its own step and takes at
+ * least one.
  */
 #if defined(OZAKI_FOLD_K) && (0 < (OZAKI_FOLD_K)) && ((OZAKI_FOLD_K) < OZAKI_ACC_KMAX)
 # define OZAKI_ACC_KFOLD (OZAKI_FOLD_K)
 #else
 # define OZAKI_ACC_KFOLD OZAKI_ACC_KMAX
-#endif
-/**
- * OZAKI_FOLD selects the fold of an fp32 accumulator: 1 folds in fp32 where the residues are
- * symmetric (default), 2 in integers. Two more only time a kernel, and its result is wrong
- * past the accumulator's range: 3 folds without the arithmetic (the drain, the loads and the
- * stores stay), 0 does not fold at all.
- */
-#if !defined(OZAKI_FOLD)
-# define OZAKI_FOLD 1
 #endif
 /**
  * A signed accumulator reduces through the MAGNITUDE and then corrects, rather than
@@ -555,8 +546,8 @@
  * next OZAKI_ACC_KMAX terms cannot push out of the exact range. OZAKI_ACC_FOLD_DECL declares
  * what a fold by the modulus PIDX needs, once per fold rather than per element.
  *
- * An fp32 accumulator of symmetric residues folds in fp32, X - M * ceil(X / M): three
- * instructions against a Barrett reduction, a sign correction and two conversions. The
+ * The fp32 accumulator carries symmetric residues only and folds in fp32, X - M * ceil(X / M):
+ * three instructions against a Barrett reduction, a sign correction and two conversions. The
  * quotient is formed with the rounded reciprocal (oz2g_finv) and may come out one short,
  * so the result lies in [-M, 1] and not in (-M, 0]; for the modulus 256 the quotient is
  * exact and the result never positive. That one matters: its next terms alone reach 2^24
@@ -567,52 +558,25 @@
  * because the accumulator is. The readout takes any value of the class (the signed branch
  * of OZAKI_MOD_REDUCE_ELEM).
  *
- * Unsigned residues keep the integer fold: their readout reduces without a sign, and they
- * stay below the range by more than a modulus anyway. The integer fold of symmetric residues
- * (OZAKI_FOLD=2) carries a residue R as R - M, zero as zero, for the same reason: by mask
- * rather than a conditional expression (see OZAKI_MOD_NEGATE).
+ * Two accumulators of a modulus are combined in registers (OZAKI_ACC_FOLD_INTO): one is
+ * folded and the other takes it on top, which stays exact for the reason the fold does. They
+ * are summed as integers, which no rewrite of the fp32 terms can reach.
  */
-#if defined(OZAKI_BF16) && (OZAKI_BF16) && defined(OZAKI_SYMRES) && (OZAKI_SYMRES)
-# define OZAKI_ACC_CARRY(R, M) ((int)(R) - (int)((M) & (0u - (uint)(0 != (R)))))
-#else
-# define OZAKI_ACC_CARRY(R, M) (R)
-#endif
-#if defined(OZAKI_BF16) && (OZAKI_BF16) && defined(OZAKI_SYMRES) && (OZAKI_SYMRES) && (1 == OZAKI_FOLD)
+#if defined(OZAKI_BF16) && (OZAKI_BF16)
+# if defined(OZAKI_U8) && (OZAKI_U8)
+#   error OZAKI_BF16 implies OZAKI_SYMRES: an fp32 accumulator folds symmetric residues only.
+# endif
 # define OZAKI_ACC_FOLD_DECL(PIDX) const float fold_m_ = (float)oz2g_moduli[(PIDX)], fold_i_ = oz2g_finv[(PIDX)]
 # define OZAKI_ACC_FOLD_ELEM(X) \
     do { \
       const float fx_ = as_float((int)(X)); \
       (X) = as_int(fma(-fold_m_, ceil(fx_ * fold_i_), fx_)); \
     } while (0)
-/* Y takes the fold of X on top (see OZAKI_ACC_FOLD_REGS); summed as integers, which no rewrite of the fp32 terms can reach. */
 # define OZAKI_ACC_FOLD_INTO(X, Y) \
     do { \
       const float fx_ = as_float((int)(X)); \
       (Y) = OZAKI_ACC_OF((int)fma(-fold_m_, ceil(fx_ * fold_i_), fx_) + OZAKI_ACC_INT(Y)); \
     } while (0)
-#elif (0 == OZAKI_FOLD) || (3 == OZAKI_FOLD)
-# define OZAKI_ACC_FOLD_DECL(PIDX) const SINT fold_p_ = (PIDX)
-# define OZAKI_ACC_FOLD_ELEM(X) ((void)fold_p_)
-# define OZAKI_ACC_FOLD_INTO(X, Y) ((void)fold_p_)
-#else
-# define OZAKI_ACC_FOLD_DECL(PIDX) const SINT fold_p_ = (PIDX)
-# define OZAKI_ACC_FOLD_ELEM(X) \
-    do { \
-      uint fe_; \
-      OZAKI_MOD_REDUCE_ELEM(X, fold_p_, fe_); \
-      (X) = OZAKI_ACC_OF(OZAKI_ACC_CARRY(fe_, oz2g_moduli[fold_p_])); \
-    } while (0)
-#endif
-/**
- * Two accumulators of a modulus are combined in registers where the fold is in fp32: one is
- * folded and the other takes it on top, which stays exact for the reason the fold does (the
- * folded one lies in [-M, 1], never positive for the modulus 256). The integer fold combines
- * them in place instead, both reduced.
- */
-#if defined(OZAKI_BF16) && (OZAKI_BF16) && ((defined(OZAKI_SYMRES) && (OZAKI_SYMRES) && (1 == OZAKI_FOLD)) || (3 == OZAKI_FOLD))
-# define OZAKI_ACC_FOLD_REGS 1
-#else
-# define OZAKI_ACC_FOLD_REGS 0
 #endif
 /* As OZAKI_MOD_REDUCE_ELEM, by the modulus M and its Barrett constant INV (oz2g_mod_mi). */
 #if defined(OZAKI_U8) && (OZAKI_U8)
@@ -1306,7 +1270,7 @@
  * An integer accumulator reaches K in the tens of thousands (see the moduli table), so
  * the bounded-K budget already keeps it exact and the periodic form is bf16's alone.
  */
-# if defined(OZAKI_BF16) && (OZAKI_BF16) && (0 != OZAKI_FOLD)
+# if defined(OZAKI_BF16) && (OZAKI_BF16)
 /**
  * The cadence is counted in INSTRUCTIONS rather than rounds, because the staging depth
  * is tuned for the ring and not for the accumulator: a round can be shorter than the
@@ -1454,10 +1418,8 @@
  * MMAs of one unit run while the tile's warps drain the previous one (see gemm_crt_fused).
  * The bf16 carrier takes OZAKI_TC_WS=2: the accumulators take turns within a unit instead,
  * one fold segment each, so the MMAs run while the tile's warps fold the other accumulator.
- * A probe gives the units two such pairs by turns where the columns allow (OZAKI_TC_PAIR),
- * so the next unit's MMAs also run while the tile's warps read a unit out. Another one lets
- * the int8 carrier take turns by segments of OZAKI_TC_SEG of K as well: nothing folds, the
- * tile's warps only hand each accumulator back, and the readout adds the two.
+ * A probe lets the int8 carrier take turns by segments of OZAKI_TC_SEG of K as well: nothing
+ * folds, the tile's warps only hand each accumulator back, and the readout adds the two.
  */
 #   if defined(OZAKI_TC_WS) && (OZAKI_TC_WS) && defined(OZAKI_BF16) && (OZAKI_BF16)
 #     undef OZAKI_TC_WS
@@ -1465,18 +1427,12 @@
 #   elif defined(OZAKI_TC_WS) && (OZAKI_TC_WS) && defined(OZAKI_TC_SEG) && (0 < (OZAKI_TC_SEG))
 #     undef OZAKI_TC_WS
 #     define OZAKI_TC_WS 2 /* by segment without folds */
-#     undef OZAKI_ACC_FOLD_REGS
-#     define OZAKI_ACC_FOLD_REGS 1
 #   elif defined(OZAKI_TC_WS) && (2 == OZAKI_TC_WS)
 #     undef OZAKI_TC_WS
 #     define OZAKI_TC_WS 1 /* no folds to overlap */
 #   endif
 #   if defined(OZAKI_TC_WS) && (OZAKI_TC_WS) && defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
-#     if (2 == OZAKI_TC_WS) && defined(OZAKI_TC_PAIR) && (OZAKI_TC_PAIR) && (512 >= 4 * BN)
-#       define OZAKI_TC_NACC 4
-#     else
-#       define OZAKI_TC_NACC 2
-#     endif
+#     define OZAKI_TC_NACC 2
 #   else
 #     undef OZAKI_TC_WS
 #     define OZAKI_TC_NACC 1
@@ -1640,8 +1596,8 @@
       } while (0)
 /**
  * The bf16 carrier accumulates in fp32, exact for OZAKI_ACC_KMAX of K, so the accumulators
- * are folded back into residues every OZAKI_TC_NFOLD rounds (as many as fit, the bound need
- * not be a multiple of a round: 258 for unsigned residues), in place in tensor memory:
+ * are folded back into residues every OZAKI_TC_NFOLD rounds (as many as fit), in place in
+ * tensor memory:
  * once the round's commit drained the MMAs, each warp reads its accumulators eight blocks at
  * a time, reduces them and stores them back, and the work-group barrier holds the next issue
  * until every warp stored. In place needs no second set of columns, which the 128x256 tile
@@ -1663,8 +1619,6 @@
 #       define OZAKI_TC_KFOLD OZAKI_ACC_KFOLD
 #     endif
 #     define OZAKI_TC_NFOLD ((OZAKI_TC_KFOLD) < WBK ? 1 : (OZAKI_TC_KFOLD) / WBK)
-#   endif
-#   if defined(OZAKI_BF16) && (OZAKI_BF16) && (0 != OZAKI_FOLD)
 /* The fold of one accumulator in place: read eight blocks at a time, reduce, store back. */
 #     define OZAKI_TC_FOLD_BODY(RL, PIDX) \
         do { \
@@ -1685,7 +1639,7 @@
           } \
           __asm__ volatile(OZAKI_SPLICE("tcgen05.wait::st.sync.aligned;") ::: "memory"); \
         } while (0)
-/* Fold accumulator RX into the registers ACC that hold the other one of the modulus (OZAKI_ACC_FOLD_REGS). */
+/* Fold accumulator RX into the registers ACC that hold the other one of the modulus. */
 #     define OZAKI_TC_FOLD2_REGS(RX, PIDX, ACC) \
         do { \
           int fb_, fj_; \
@@ -1700,35 +1654,6 @@
               OZAKI_ACC_FOLD_INTO(x_[fj_].w, (ACC)[fb_ * 8 + fj_].w); \
             } \
           } \
-        } while (0)
-/* Fold accumulator RX into RY, both reduced (each below the modulus, so their sum is exact), eight blocks at a time. */
-#     define OZAKI_TC_FOLD2_BODY(RX, RY, PIDX) \
-        do { \
-          int fb_, fj_; \
-          UNROLL_FORCE(RTN / 8) for (fb_ = 0; fb_ < RTN / 8; ++fb_) { \
-            int4 x_[8], y_[8]; \
-            uint w_[32]; \
-            OZAKI_TC_LOAD8((RX) + fb_ * 64, x_); \
-            OZAKI_TC_LOAD8((RY) + fb_ * 64, y_); \
-            UNROLL_FORCE(8) for (fj_ = 0; fj_ < 8; ++fj_) { \
-              uint r0_, r1_, r2_, r3_, s0_, s1_, s2_, s3_; \
-              OZAKI_MOD_REDUCE_ELEM(x_[fj_].x, (PIDX), r0_); \
-              OZAKI_MOD_REDUCE_ELEM(x_[fj_].y, (PIDX), r1_); \
-              OZAKI_MOD_REDUCE_ELEM(x_[fj_].z, (PIDX), r2_); \
-              OZAKI_MOD_REDUCE_ELEM(x_[fj_].w, (PIDX), r3_); \
-              OZAKI_MOD_REDUCE_ELEM(y_[fj_].x, (PIDX), s0_); \
-              OZAKI_MOD_REDUCE_ELEM(y_[fj_].y, (PIDX), s1_); \
-              OZAKI_MOD_REDUCE_ELEM(y_[fj_].z, (PIDX), s2_); \
-              OZAKI_MOD_REDUCE_ELEM(y_[fj_].w, (PIDX), s3_); \
-              w_[4 * fj_] = (uint)OZAKI_ACC_OF(r0_ + s0_); \
-              w_[4 * fj_ + 1] = (uint)OZAKI_ACC_OF(r1_ + s1_); \
-              w_[4 * fj_ + 2] = (uint)OZAKI_ACC_OF(r2_ + s2_); \
-              w_[4 * fj_ + 3] = (uint)OZAKI_ACC_OF(r3_ + s3_); \
-            } \
-            __asm__ volatile(OZAKI_SPLICE("tcgen05.st.sync.aligned.16x256b.x8.b32 [%0], {%1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31, %32};") \
-              :: "r"((RY) + fb_ * 64), "r"(w_[0]), "r"(w_[1]), "r"(w_[2]), "r"(w_[3]), "r"(w_[4]), "r"(w_[5]), "r"(w_[6]), "r"(w_[7]), "r"(w_[8]), "r"(w_[9]), "r"(w_[10]), "r"(w_[11]), "r"(w_[12]), "r"(w_[13]), "r"(w_[14]), "r"(w_[15]), "r"(w_[16]), "r"(w_[17]), "r"(w_[18]), "r"(w_[19]), "r"(w_[20]), "r"(w_[21]), "r"(w_[22]), "r"(w_[23]), "r"(w_[24]), "r"(w_[25]), "r"(w_[26]), "r"(w_[27]), "r"(w_[28]), "r"(w_[29]), "r"(w_[30]), "r"(w_[31]) : "memory"); \
-          } \
-          __asm__ volatile(OZAKI_SPLICE("tcgen05.wait::st.sync.aligned;") ::: "memory"); \
         } while (0)
 #     define OZAKI_TC_FOLD(R, NR, RL, PIDX, G, EMPTY) \
         do { \
@@ -1756,12 +1681,10 @@
             UNROLL_FORCE(8) for (fj_ = 0; fj_ < 8; ++fj_) (ACC)[fb_ * 8 + fj_] += x_[fj_]; \
           } \
         } while (0)
-#     define OZAKI_TC_FOLD2_BODY(RX, RY, PIDX) ((void)0)
 #     define OZAKI_TC_FOLD(R, NR, RL, PIDX, G, EMPTY) ((void)0)
 #   else
 #     define OZAKI_TC_FOLD_BODY(RL, PIDX) ((void)(RL))
 #     define OZAKI_TC_FOLD2_REGS(RX, PIDX, ACC) ((void)0)
-#     define OZAKI_TC_FOLD2_BODY(RX, RY, PIDX) ((void)0)
 #     define OZAKI_TC_FOLD(R, NR, RL, PIDX, G, EMPTY) ((void)0)
 #   endif
 /**
@@ -2216,7 +2139,7 @@
  * the accumulators are plain registers between two instructions. An integer accumulator
  * still never reaches the cadence, so the counter and the test fold away.
  */
-# if defined(OZAKI_BF16) && (OZAKI_BF16) && (0 != OZAKI_FOLD)
+# if defined(OZAKI_BF16) && (OZAKI_BF16)
 #   if !defined(OZAKI_ACC_NKSTEP)
 #     define OZAKI_ACC_NKSTEP ((OZAKI_ACC_KFOLD) < (KU * BK) ? 1 : (OZAKI_ACC_KFOLD) / (KU * BK))
 #   endif
@@ -2478,7 +2401,7 @@ typedef struct oz2g_grade_t {
  * the vector path, and awaiting it awaits every load staged before it.
  */
 constant uint oz2g_moduli[] = {211, 199, 163, 256, 251, 223, 197, 167, 243, 227, 193, 169, 241, 229, 191, 173, 239, 233, 181, 179};
-#if defined(OZAKI_BF16) && (OZAKI_BF16) && defined(OZAKI_SYMRES) && (OZAKI_SYMRES)
+#if defined(OZAKI_BF16) && (OZAKI_BF16)
 /* Their reciprocals in fp32, rounded to nearest (OZAKI_ACC_FOLD_ELEM). */
 constant float oz2g_finv[] = {
   0.00473933667f, 0.00502512557f, 0.00613496918f, 0.00390625f, 0.00398406386f,
@@ -3926,8 +3849,7 @@ kernel void gemm_crt_fused(
    * accumulator LU%2, so each role waits on its mbarriers in order. OZAKI_TC_WS=2 (bf16) hands
    * over by fold segment instead: segment S of a unit goes into accumulator S%2, the tile's warps
    * fold one while the other fills, and the readout folds the last two into one; both roles
-   * count each accumulator's handoffs as they go. With four accumulators, unit LU takes the
-   * pair LU%2.
+   * count each accumulator's handoffs as they go.
    */
   (void)nb_base; /* every role derives its tile from the unit */
   { const int ngrp = (int)(get_num_groups(0) * get_num_groups(1));
@@ -3959,12 +3881,11 @@ kernel void gemm_crt_fused(
 #if (2 == OZAKI_TC_WS)
     else if (NTM * NTN + 1 == sg_id) { /* the issuer: segment S of a unit (NFOLD rounds) into accumulator S%2 */
       if (0 == sg_lid) {
-        int g = 0, lu = 0, hs[OZAKI_TC_NACC] = {0}; /* handoffs of every accumulator so far */
-        for (u = u0; u < nunit; u += ngrp, ++lu) {
-          const int pb = (OZAKI_TC_NACC - 2) * (lu & 1);
+        int g = 0, hs[OZAKI_TC_NACC] = {0}; /* handoffs of every accumulator so far */
+        for (u = u0; u < nunit; u += ngrp) {
           int s;
           for (s = 0; s < nh; ++s) {
-            const int ac = pb + (s & 1), r1 = min((s + 1) * nfold, nr);
+            const int ac = (s & 1), r1 = min((s + 1) * nfold, nr);
             const int hc = hs[ac];
             const uint ta = tc_taddr + (uint)(ac * BN);
             if (0 < hc) { /* the tile's warps folded or read what it held */
@@ -3983,14 +3904,13 @@ kernel void gemm_crt_fused(
     }
     else { /* the tile's warps: fold every segment but the last two, which the readout combines */
       const uint rl = tc_taddr + ((uint)(32 * (sg_id % 4) + 16 * (sg_id / 4)) << 16);
-      int lu = 0, hs[OZAKI_TC_NACC] = {0};
-      for (u = u0; u < nunit; u += ngrp, ++lu) {
-        const int pb = (OZAKI_TC_NACC - 2) * (lu & 1);
+      int hs[OZAKI_TC_NACC] = {0};
+      for (u = u0; u < nunit; u += ngrp) {
         int s;
         pu = u / ntile;
         OZAKI_TILE_IDX(u - pu * ntile, M, N, ib_idx, jb_idx);
         for (s = 0; s < nh - 2; ++s) {
-          const int ac = pb + (s & 1);
+          const int ac = (s & 1);
           const uint ra = rl + (uint)(ac * BN);
           OZAKI_NV_WAIT(tc_accf + ac, hs[ac] & 1);
           OZAKI_NV_SYNCWARP();
@@ -4002,7 +3922,7 @@ kernel void gemm_crt_fused(
           ++hs[ac];
         }
         { /* the readout: the last segment's accumulator folded into the other one's, if two */
-          const int ay = pb + (1 < nh ? ((nh - 2) & 1) : 0), ax = pb + (1 < nh ? ((nh - 1) & 1) : 1);
+          const int ay = (1 < nh ? ((nh - 2) & 1) : 0), ax = (1 < nh ? ((nh - 1) & 1) : 1);
           const uint ry = rl + (uint)(ay * BN);
           OZAKI_ACC_DECL(acc);
           int rn;
@@ -4010,15 +3930,10 @@ kernel void gemm_crt_fused(
           if (1 < nh) OZAKI_NV_WAIT(tc_accf + ax, hs[ax] & 1);
           OZAKI_NV_SYNCWARP();
           OZAKI_TC_FENCE_AFTER();
-#if (0 == OZAKI_ACC_FOLD_REGS)
-          if (1 < nh) OZAKI_TC_FOLD2_BODY(rl + (uint)(ax * BN), ry, pu);
-#endif
           UNROLL_FORCE(RTN / 8) for (rn = 0; rn < RTN / 8; ++rn) {
             OZAKI_TC_LOAD8(ry + rn * 64, OZAKI_ACC_FRAGS(acc) + rn * 8);
           }
-#if (0 != OZAKI_ACC_FOLD_REGS)
           if (1 < nh) OZAKI_TC_FOLD2_REGS(rl + (uint)(ax * BN), pu, OZAKI_ACC_FRAGS(acc));
-#endif
           OZAKI_TC_FENCE_BEFORE();
           OZAKI_NV_SYNCWARP();
           if (0 == sg_lid) {

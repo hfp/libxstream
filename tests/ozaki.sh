@@ -39,12 +39,11 @@
 # failure. Where the carrier can be bf16 (warp-group MMA, the fifth generation,
 # and warp-level MMA on the same GPUs), operands at the bound of what its fp32
 # accumulators hold exactly (the sample's PEAK) run over several fold segments:
-# symmetric residues at the bound, the bound on top of a folded residue, and
-# unsigned residues at theirs, each against the integer carrier's result, also
-# with the fold in integers, with folds four times as often, and on the fifth
-# generation with two pairs of accumulators (LIBXSTREAM_OZAKI_DEFINES). The
-# fifth generation also runs with its work-groups rasterized by rows
-# (LIBXSTREAM_OZAKI_SWIZZLE=1), which is not its default order.
+# symmetric residues at the bound and the bound on top of a folded residue,
+# each against the integer carrier's result, also with folds four times as
+# often (LIBXSTREAM_OZAKI_DEFINES). The fifth generation also runs with its
+# work-groups rasterized by rows (LIBXSTREAM_OZAKI_SWIZZLE=1), which is not
+# its default order.
 #
 # What ran is asserted rather than assumed, since a kernel that fails to build
 # downgrades to another path whose result is still right. A run passes if it
@@ -168,8 +167,8 @@ cases() {
         fi
       fi
     fi
-    # residues at the bound of an fp32 accumulator (PEAK: 1 symmetric, 2 on top of a folded residue,
-    # 3 unsigned), K of more than two fold segments ("M N K"): the integer carrier first, whose
+    # residues at the bound of an fp32 accumulator (PEAK: 1 symmetric, 2 on top of a folded residue;
+    # 3 unsigned, for int8 alone), K of more than two fold segments ("M N K"): the integer carrier first, whose
     # result every bf16 path has to give, then bf16 on warp-level MMA
     if [ 256 = "${N}" ] && [ "LIBXSTREAM_NV" = "${VAR}" ] && { [ -n "${WG}" ] || [ -n "${TC}" ]; }; then
       local PK1="128 128 2112" PK2="128 128 4096" PK3="128 128 1088"
@@ -179,14 +178,12 @@ cases() {
       echo "oz2int8_peak3_double|OZAKI=2 PEAK=3 ${CERT}|${PK3}"
       echo "oz2bf16_mma_peak1_double|OZAKI=2 PEAK=1 ${BF} ${CERT}|${PK1}"
       echo "oz2bf16_mma_peak2_double|OZAKI=2 PEAK=2 ${BF} ${CERT}|${PK2}"
-      # the fold in integers instead of fp32 (OZAKI_FOLD=2), and four times as often (OZAKI_FOLD_K)
-      local FOLD2="LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_FOLD=2" FOLDK="LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_FOLD_K=256"
-      echo "oz2bf16_mmafold2_peak2_double|OZAKI=2 PEAK=2 ${BF} ${CERT} ${FOLD2}|${PK2}"
+      # the fold four times as often (OZAKI_FOLD_K)
+      local FOLDK="LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_FOLD_K=256"
       echo "oz2bf16_mmafoldk_peak1_double|OZAKI=2 PEAK=1 ${BF} ${CERT} ${FOLDK}|${PK1}"
       if [ -n "${WG}" ]; then
         echo "oz2bf16_wgmma_peak1_double|OZAKI=2 PEAK=1 ${BF} ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${PK1}"
         echo "oz2bf16_wgmma_peak2_double|OZAKI=2 PEAK=2 ${BF} ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${PK2}"
-        echo "oz2bf16_wgmmafold2_peak2_double|OZAKI=2 PEAK=2 ${BF} ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${FOLD2}|${PK2}"
         echo "oz2bf16_wgmmafoldk_peak1_double|OZAKI=2 PEAK=1 ${BF} ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${FOLDK}|${PK1}"
       fi
       # the fifth generation folds by segment into two accumulators (TC_WS=2) or one in place (TC_WS=0)
@@ -196,9 +193,6 @@ cases() {
         echo "oz2bf16_tcgen05_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP}|${PK2}"
         echo "oz2bf16_tcgen05loop_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP} LIBXSTREAM_OZAKI_TC_WS=0|${PK1}"
         echo "oz2bf16_tcgen05loop_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} LIBXSTREAM_OZAKI_TC_WS=0|${PK2}"
-        echo "oz2bf16u8_tcgen05_peak3_double|OZAKI=2 PEAK=3 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=0 ${TCP}|${PK3}"
-        echo "oz2bf16_tcgen05fold2_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} ${FOLD2}|${PK2}"
-        echo "oz2bf16_tcgen05loopfold2_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} LIBXSTREAM_OZAKI_TC_WS=0 ${FOLD2}|${PK2}"
         # by segment the accumulators take turns before the bound, which only the full segment reaches
         local SEGB="LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_FOLD_K=1024"
         echo "oz2bf16_tcgen05segbound_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP} ${SEGB}|${PK1}"
@@ -212,10 +206,6 @@ cases() {
           echo "oz2int8_tcgen05seg_peak2_double|OZAKI=2 PEAK=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${SEG}=512|${PK2}"
           echo "oz2int8_tcgen05seg_peak3_double|OZAKI=2 PEAK=3 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${SEG}=512|${PK3}"
         fi
-        # the units take two pairs of accumulators by turns (OZAKI_TC_PAIR): an odd and an even number of segments
-        local PAIR="LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_TC_PAIR=1"
-        echo "oz2bf16_tcgen05pair_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP} ${PAIR}|${PK1}"
-        echo "oz2bf16_tcgen05pair_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} ${PAIR}|${PK2}"
       fi
     fi
     if [ -n "${WG}" ]; then
@@ -267,27 +257,21 @@ cases() {
         echo "oz2_${PROBE}_n${N}_double|OZAKI=2|${N}"
       fi
       echo "oz2bf16_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
-      # bf16 takes symmetric residues unless told (the "u8" cases say so), and the two take different loops:
-      # symmetric by fold segment (TC_WS=2) by default, unsigned the plain one
-      echo "oz2bf16u8_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=0 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
+      # bf16 takes symmetric residues, by fold segment (TC_WS=2) by default
       echo "oz2bf16_tcgen05loop_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0|${N}"
       echo "oz2bf16_tcgen05wide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
       echo "oz2bf16_tcgen05swizzle_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_SWIZZLE=1|${N}"
       echo "oz2bf16_tcgen05persist_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
-      # two pairs of accumulators (OZAKI_TC_PAIR) across the units of a tile and of three work-groups
-      echo "oz2bf16_tcgen05pair_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_TC_PAIR=1|${N}"
-      echo "oz2bf16_tcgen05pairpersist_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_TC_PAIR=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       # accumulators by turns within a unit (TC_WS=2): K long enough that each is folded more than once,
-      # an odd and an even number of segments (258 of K each unsigned, 1032 symmetric); "M N K"
-      echo "oz2bf16u8_tcgen05ws2_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=0 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=2 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      # an odd and an even number of segments (256 of K each by default); "M N K"
       if [ 256 = "${N}" ]; then
-        TCK="OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=0 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3"
-        echo "oz2bf16u8_tcgen05_k1088_double|${TCK}|128 128 1088"
-        echo "oz2bf16u8_tcgen05ws2_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 1088"
-        echo "oz2bf16u8_tcgen05ws2_k832_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 832"
-        echo "oz2bf16u8_tcgen05ws2wide_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2 ${WIDE}|128 256 1088"
-        echo "oz2bf16u8_tcgen05ws2refill_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2 LIBXSTREAM_OZAKI_WGMMA_KU=1|128 128 1088"
-        echo "oz2bf16_tcgen05ws2_k2112_double|${TCK/SYMRES=0/SYMRES=1} LIBXSTREAM_OZAKI_TC_WS=2|128 128 2112"
+        TCK="OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3"
+        echo "oz2bf16_tcgen05loop_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=0|128 128 1088"
+        echo "oz2bf16_tcgen05ws2_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 1088"
+        echo "oz2bf16_tcgen05ws2_k832_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 832"
+        echo "oz2bf16_tcgen05ws2wide_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2 ${WIDE}|128 256 1088"
+        echo "oz2bf16_tcgen05ws2refill_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2 LIBXSTREAM_OZAKI_WGMMA_KU=1|128 128 1088"
+        echo "oz2bf16_tcgen05ws2_k2112_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 2112"
       fi
     fi
   done
@@ -427,13 +411,10 @@ for SPEC in ${GPUS}; do
       SPLICED=0
       # the register cap the library would splice in: explicit, or what a warp-specialized work-group
       # of ten warps leaves (registers go to warps in groups of four, 65536 / (12 * 32) rounded to 8);
-      # tcgen05 is warp-specialized when asked, else by default but for bf16 with unsigned residues
+      # tcgen05 is warp-specialized when asked, else by default
       MAXNREG=$(value LIBXSTREAM_OZAKI_MAXNREG "${SETENV}")
       WS=$(value LIBXSTREAM_OZAKI_TC_WS "${SETENV}")
-      if [ -z "${WS}" ] && [ -n "$(value LIBXSTREAM_OZAKI_TCGEN05 "${SETENV}")" ] \
-        && { [ -z "$(value OZAKI_BF16 "${SETENV}")" ] \
-          || [ "0" != "$(value LIBXSTREAM_OZAKI_SYMRES "${SETENV}")" ]; }; then WS=1;
-      fi
+      if [ -z "${WS}" ] && [ -n "$(value LIBXSTREAM_OZAKI_TCGEN05 "${SETENV}")" ]; then WS=1; fi
       if [ -z "${MAXNREG}" ] && [ -n "${WS}" ] && [ "0" != "${WS}" ]; then MAXNREG=168; fi
       while read -r PTX; do
         if "${BIN}/ozaki_splice.x" "${PTX}" "${PTX}" gemm_crt_fused "${MAXNREG:-0}" >> "${PRIME}" 2>&1; then

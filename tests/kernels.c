@@ -142,8 +142,6 @@
  */
 #define KERNELS_OZAKI_SYMRES \
   KERNELS_OZAKI_WGMMA_BASE KERNELS_OZAKI_WGMMA_D3 " -DOZAKI_SYMRES=1"
-#define KERNELS_OZAKI_BF16 \
-  KERNELS_OZAKI_WGMMA_BASE KERNELS_OZAKI_WGMMA_D3 " -DOZAKI_U8=1 -DOZAKI_BF16=1"
 #define KERNELS_OZAKI_BF16_SYMRES \
   KERNELS_OZAKI_WGMMA_BASE KERNELS_OZAKI_WGMMA_D3 " -DOZAKI_SYMRES=1 -DOZAKI_BF16=1"
 /**
@@ -155,18 +153,12 @@
   KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=3 -DOZAKI_BBLOCK=2 -DOZAKI_BS_NB=256 -DOZAKI_U8=1"
 #define KERNELS_OZAKI_TCGEN05_SYMRES \
   KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=3 -DOZAKI_BBLOCK=2 -DOZAKI_BS_NB=256 -DOZAKI_SYMRES=1"
-#define KERNELS_OZAKI_TCGEN05_BF16 \
-  KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=3 -DOZAKI_BBLOCK=2 -DOZAKI_BS_NB=256 -DOZAKI_U8=1 -DOZAKI_BF16=1"
 #define KERNELS_OZAKI_TCGEN05_BF16_SYMRES \
   KERNELS_OZAKI_WG_COMMON KERNELS_OZAKI_WGMMA_D4 " -DOZAKI_TCGEN05=1 -DOZAKI_ABLOCK=3 -DOZAKI_BBLOCK=2 -DOZAKI_BS_NB=256 -DOZAKI_SYMRES=1 -DOZAKI_BF16=1"
 #define KERNELS_OZAKI_TCGEN05_WS KERNELS_OZAKI_TCGEN05 " -DOZAKI_TC_WS=1"
 #define KERNELS_OZAKI_TCGEN05_SEG KERNELS_OZAKI_TCGEN05_WS " -DOZAKI_TC_SEG=512"
-#define KERNELS_OZAKI_TCGEN05_BF16_WS2 KERNELS_OZAKI_TCGEN05_BF16 " -DOZAKI_TC_WS=2"
 /* Symmetric residues fold in fp32; the probes: two pairs of accumulators, the integer fold, no fold at all. */
 #define KERNELS_OZAKI_TCGEN05_BF16_SYMRES_WS2 KERNELS_OZAKI_TCGEN05_BF16_SYMRES " -DOZAKI_TC_WS=2"
-#define KERNELS_OZAKI_TCGEN05_BF16_PAIR KERNELS_OZAKI_TCGEN05_BF16_SYMRES_WS2 " -DOZAKI_TC_PAIR=1"
-#define KERNELS_OZAKI_TCGEN05_BF16_FOLD2 KERNELS_OZAKI_TCGEN05_BF16_SYMRES_WS2 " -DOZAKI_FOLD=2"
-#define KERNELS_OZAKI_BF16_FOLD0 KERNELS_OZAKI_BF16_SYMRES " -DOZAKI_FOLD=0"
 /* AMD matrix cores as the host emits them: one wave per sub-group, the 32x32 tile, signed residues, B by columns. */
 #define KERNELS_OZAKI_MFMA_CORE \
   "-DBK=32 -DKU=2 -DRC=8 -DSG=64 -DINTEL=0 -DNV=0 -DBM_PRE=16 -DBN_PRE=16" \
@@ -307,21 +299,15 @@ static const kernels_file_t kernel_files[] = {
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmma", KERNELS_OZAKI_WGMMA, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "wgmma4", KERNELS_OZAKI_WGMMA4, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "symres", KERNELS_OZAKI_SYMRES, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "bf16", KERNELS_OZAKI_BF16, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "bf16sym", KERNELS_OZAKI_BF16_SYMRES, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mma", KERNELS_OZAKI_MMA, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mmalds", KERNELS_OZAKI_MMA_LDS, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05", KERNELS_OZAKI_TCGEN05, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05sym", KERNELS_OZAKI_TCGEN05_SYMRES, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16", KERNELS_OZAKI_TCGEN05_BF16, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16sym", KERNELS_OZAKI_TCGEN05_BF16_SYMRES, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05ws", KERNELS_OZAKI_TCGEN05_WS, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05seg", KERNELS_OZAKI_TCGEN05_SEG, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16ws2", KERNELS_OZAKI_TCGEN05_BF16_WS2, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16symws2", KERNELS_OZAKI_TCGEN05_BF16_SYMRES_WS2, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16pair", KERNELS_OZAKI_TCGEN05_BF16_PAIR, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "tcgen05bf16fold2", KERNELS_OZAKI_TCGEN05_BF16_FOLD2, 1, 0, 0 },
-  { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "bf16symfold0", KERNELS_OZAKI_BF16_FOLD0, 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki1.cl", "mfma", KERNELS_OZAKI1_MFMA, 2, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mfma", KERNELS_OZAKI_MFMA, 2, 0, 0 },
   { LIBXSTREAM_SRCDIR "/src/kernels/libxstream_ozaki2.cl", "mfma4", KERNELS_OZAKI_MFMA4, 3, 0, 0 },

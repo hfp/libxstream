@@ -280,15 +280,16 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_grade(const libxstream_ozaki_t* ctx, 
  * as it is.
  *
  * Symmetric residues quadruple every entry, |r| <= m/2 against r < m, and that is the whole of
- * their advantage here. The unsigned bounds round down to a power of two (2^31/255^2 = 33025
- * and 2^24/255^2 = 258); the symmetric ones are exact because the only modulus whose fold
- * reaches 128 is 256, and a residue mod 2^8 survives wraparound of an integer accumulator.
+ * their advantage here. The unsigned bound rounds down to a power of two (2^31/255^2 = 33025);
+ * the symmetric ones are exact because the only modulus whose fold reaches 128 is 256, and a
+ * residue mod 2^8 survives wraparound of an integer accumulator. An fp32 accumulator carries
+ * symmetric residues only.
  */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym)
 {
   int result;
-  if (0 != use_bf16) { /* fp32 accumulator, exact to 2^24 */
-    result = (0 != use_sym) ? 1024 : 256;
+  if (0 != use_bf16) { /* fp32 accumulator, exact to 2^24: symmetric residues only */
+    result = 1024;
   }
   else { /* int32 accumulator */
     result = (0 != use_sym) ? 131072 : 32768;
@@ -579,7 +580,7 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
  */
 static int libxstream_ozaki_tile_units(const libxstream_ozaki_t* ctx, int crt)
 {
-  return (0 != crt && 0 != ctx->tile_units && 0 != ctx->unfuse && 0 != ctx->persist && (0 != ctx->persist_all || 0 != ctx->amd_dma))
+  return (0 != crt && 0 != ctx->unfuse && 0 != ctx->persist && (0 != ctx->persist_all || 0 != ctx->amd_dma))
            ? LIBXS_MAX(ctx->nmoduli, 1)
            : 1;
 }
@@ -1147,11 +1148,15 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
    * accumulator exhausts its exact window after 258 K and symmetric residues quadruple that, so
    * bf16 takes them unconditionally; an integer accumulator would only pay for the signed
    * reduction at the default K, but past its window the fold is cheaper than grouped reduction.
-   * LIBXSTREAM_OZAKI_SYMRES overrides either way.
+   * LIBXSTREAM_OZAKI_SYMRES overrides the integer accumulator's either way.
    */
   { use_bf16 = (0 != carrier) ? (LIBXS_DATATYPE_BF16 == carrier) : (6 <= nv && 0 != gpu);
     use_sym = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_SYMRES",
       use_bf16 || (2 <= amd && 3 >= amd && 0 != gpu) || maxk > libxstream_ozaki_crt_window(use_bf16, 0 /*unsigned*/)));
+    if (0 != use_bf16 && 0 == use_sym) {
+      use_sym = 1;
+      if (0 != verbosity) fprintf(stderr, "INFO OZAKI: bf16 takes symmetric residues (LIBXSTREAM_OZAKI_SYMRES=0 ignored)\n");
+    }
   }
   /* nslices (Scheme 1) and nmoduli (Scheme 2) both, since adaptive selection weighs the two */
   {
@@ -1750,7 +1755,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * NVIDIA asks for one work-group per SM instead of nunits/16.
      */
     ctx->tile_sat = (0 == devinfo->intel && 0 != gpu) ? LIBXSTREAM_OZAKI_TILE_SAT_NV : LIBXSTREAM_OZAKI_TILE_SAT;
-    ctx->tile_units = libxs_getenv_int("LIBXSTREAM_OZAKI_TILE_UNITS", 1);
     { const int sat = libxs_getenv_int("LIBXSTREAM_OZAKI_TILE_SAT", 0);
       if (0 < sat) ctx->tile_sat = sat;
     }
@@ -2036,9 +2040,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         if (0 != ctx->unfuse) {
           coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_UNFUSE=1"));
           { /* warp-specialized tcgen05 (unfused GEMM): two accumulators by unit for int8 (1), by fold
-             * segment for bf16 (2), which pays with symmetric residues only (unsigned ones fold four
-             * times as often, and the handoffs then cost more than they overlap) */
-            const int ws = libxs_getenv_int("LIBXSTREAM_OZAKI_TC_WS", (0 == ctx->use_bf16 || 0 != ctx->use_sym) ? 1 : 0);
+             * segment for bf16 (2) */
+            const int ws = libxs_getenv_int("LIBXSTREAM_OZAKI_TC_WS", 1);
             ctx->tc_ws = (0 != ctx->tcgen05 && 0 != ws) ? ((0 != ctx->use_bf16) ? 2 : 1) : 0;
             if (0 != ctx->tc_ws) {
               coff = libxstream_ozaki_append(coff, sizeof(build_params),
