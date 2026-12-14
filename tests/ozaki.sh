@@ -199,7 +199,10 @@ cases() {
         echo "oz2bf16u8_tcgen05_peak3_double|OZAKI=2 PEAK=3 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=0 ${TCP}|${PK3}"
         echo "oz2bf16_tcgen05fold2_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} ${FOLD2}|${PK2}"
         echo "oz2bf16_tcgen05loopfold2_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} LIBXSTREAM_OZAKI_TC_WS=0 ${FOLD2}|${PK2}"
-        echo "oz2bf16_tcgen05foldk_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP} ${FOLDK}|${PK1}"
+        # by segment the accumulators take turns before the bound, which only the full segment reaches
+        local SEGB="LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_FOLD_K=1024"
+        echo "oz2bf16_tcgen05segbound_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP} ${SEGB}|${PK1}"
+        echo "oz2bf16_tcgen05segbound_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} ${SEGB}|${PK2}"
         echo "oz2bf16_tcgen05loopfoldk_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP} LIBXSTREAM_OZAKI_TC_WS=0 ${FOLDK}|${PK2}"
         # the units take two pairs of accumulators by turns (OZAKI_TC_PAIR): an odd and an even number of segments
         local PAIR="LIBXSTREAM_OZAKI_DEFINES=-DOZAKI_TC_PAIR=1"
