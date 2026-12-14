@@ -1746,7 +1746,7 @@
 #   elif !(defined(OZAKI_BF16) && (OZAKI_BF16)) && defined(OZAKI_TC_WS) && (2 == OZAKI_TC_WS)
 /* The int32 accumulators of a modulus by segment: a segment in rounds, and RX added to the registers ACC. */
 #     define OZAKI_TC_NFOLD ((OZAKI_TC_SEG) < WBK ? 1 : (OZAKI_TC_SEG) / WBK)
-#     define OZAKI_TC_FOLD_BODY(RL, PIDX) ((void)0)
+#     define OZAKI_TC_FOLD_BODY(RL, PIDX) ((void)(RL))
 #     define OZAKI_TC_FOLD2_REGS(RX, PIDX, ACC) \
         do { \
           int fb_, fj_; \
@@ -1759,7 +1759,7 @@
 #     define OZAKI_TC_FOLD2_BODY(RX, RY, PIDX) ((void)0)
 #     define OZAKI_TC_FOLD(R, NR, RL, PIDX, G, EMPTY) ((void)0)
 #   else
-#     define OZAKI_TC_FOLD_BODY(RL, PIDX) ((void)0)
+#     define OZAKI_TC_FOLD_BODY(RL, PIDX) ((void)(RL))
 #     define OZAKI_TC_FOLD2_REGS(RX, PIDX, ACC) ((void)0)
 #     define OZAKI_TC_FOLD2_BODY(RX, RY, PIDX) ((void)0)
 #     define OZAKI_TC_FOLD(R, NR, RL, PIDX, G, EMPTY) ((void)0)
