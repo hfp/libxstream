@@ -1643,10 +1643,19 @@
  * epilogue reduces what the readout returns.
  */
 #   if defined(OZAKI_BF16) && (OZAKI_BF16)
+#     if !defined(OZAKI_TC_KSEG)
+#       define OZAKI_TC_KSEG 256
+#     endif
 #     if (OZAKI_ACC_KMAX < WBK)
 #       error a round overruns the fp32 accumulator.
 #     endif
-#     define OZAKI_TC_NFOLD ((OZAKI_ACC_KFOLD) < WBK ? 1 : (OZAKI_ACC_KFOLD) / WBK)
+/* By segment, the accumulators take turns more often than the exact range asks: the MMAs run faster. */
+#     if defined(OZAKI_TC_WS) && (2 == OZAKI_TC_WS) && !defined(OZAKI_FOLD_K) && (OZAKI_TC_KSEG < OZAKI_ACC_KMAX)
+#       define OZAKI_TC_KFOLD OZAKI_TC_KSEG
+#     else
+#       define OZAKI_TC_KFOLD OZAKI_ACC_KFOLD
+#     endif
+#     define OZAKI_TC_NFOLD ((OZAKI_TC_KFOLD) < WBK ? 1 : (OZAKI_TC_KFOLD) / WBK)
 #   endif
 #   if defined(OZAKI_BF16) && (OZAKI_BF16) && (0 != OZAKI_FOLD)
 /* The fold of one accumulator in place: read eight blocks at a time, reduce, store back. */

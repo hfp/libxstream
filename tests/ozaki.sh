@@ -391,7 +391,7 @@ for SPEC in ${GPUS}; do
     LOG=${LOGS}/logs/run-${TARGET}-${NAME}.log
     PRIME=${LOGS}/logs/prime-${TARGET}-${NAME}.log
     TCGEN05=$(value LIBXSTREAM_OZAKI_TCGEN05 "${SETENV}")
-    if [[ "${NAME}" =~ _(nv5|nv6|probe)_ ]] && [ "0" != "$(value LIBXSTREAM_OZAKI_WGMMA "${SETENV}")" ]; then
+    if [[ "${NAME}" =~ _(nv5|nv6|probe|nvdefault)_ ]] && [ "0" != "$(value LIBXSTREAM_OZAKI_WGMMA "${SETENV}")" ]; then
       TCGEN05=${TCGEN05:-1}
     fi
     # the fifth generation takes the warp-group geometry, which the configuration names as such
@@ -417,12 +417,11 @@ for SPEC in ${GPUS}; do
       # the register cap the library would splice in: explicit, or what a warp-specialized work-group
       # of ten warps leaves (registers go to warps in groups of four, 65536 / (12 * 32) rounded to 8);
       # tcgen05 is warp-specialized when asked, else by default but for bf16 with unsigned residues
-      # or on a device of compute capability 10.3
       MAXNREG=$(value LIBXSTREAM_OZAKI_MAXNREG "${SETENV}")
       WS=$(value LIBXSTREAM_OZAKI_TC_WS "${SETENV}")
       if [ -z "${WS}" ] && [ -n "$(value LIBXSTREAM_OZAKI_TCGEN05 "${SETENV}")" ] \
         && { [ -z "$(value OZAKI_BF16 "${SETENV}")" ] \
-          || { [ "0" != "$(value LIBXSTREAM_OZAKI_SYMRES "${SETENV}")" ] && [ 103 != "${DEVCC}" ]; }; }; then WS=1;
+          || [ "0" != "$(value LIBXSTREAM_OZAKI_SYMRES "${SETENV}")" ]; }; then WS=1;
       fi
       if [ -z "${MAXNREG}" ] && [ -n "${WS}" ] && [ "0" != "${WS}" ]; then MAXNREG=168; fi
       while read -r PTX; do
