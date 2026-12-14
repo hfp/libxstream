@@ -323,6 +323,8 @@ typedef struct libxstream_opencl_device_t {
   cl_int unified, usm;
   /** See libxstream_opencl_device_pageable; -2 until it was asked. */
   int pageable;
+  /** FP32 rate over FP64 rate as CUDA reports it, asked with the above: 2 with full FP64, 0 if unknown. */
+  int fp64ratio;
   /** Device-UID. */
   cl_uint uid;
   /** Main vendor? */

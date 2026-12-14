@@ -2385,6 +2385,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     libxstream_ozaki_print_opt(stderr, "fp", use_double ? 64 : 32);
     libxstream_ozaki_print_opt(stderr, "intel", (int)devinfo->intel);
     libxstream_ozaki_print_opt(stderr, "nv", nv);
+    libxstream_ozaki_print_opt(stderr, "fp64ratio", devinfo->fp64ratio);
     libxstream_ozaki_print_opt(stderr, "amd", amd);
     libxstream_ozaki_print_opt(stderr, "mfma", ctx->amd_mfma);
     libxstream_ozaki_print_opt(stderr, "wmma", ctx->amd_wmma);

@@ -1470,6 +1470,11 @@ LIBXSTREAM_API int libxstream_opencl_device_pageable(void)
           }
           else pageable = ats;
         }
+        if (0 > ordinal ||
+            EXIT_SUCCESS != attr(&devinfo->fp64ratio, 87 /*cudaDevAttrSingleToDoublePrecisionPerfRatio*/, ordinal))
+        {
+          devinfo->fp64ratio = 0;
+        }
         if (0 > libxstream_opencl_config.verbosity || 2 < libxstream_opencl_config.verbosity) {
           fprintf(stderr, "INFO ACC/OpenCL: OpenCL device %i maps to CUDA ordinal %i of %i\n",
             libxstream_opencl_config.device_id, ordinal, ndevices);
@@ -2093,6 +2098,7 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
             devinfo->unified = CL_FALSE;
           }
           devinfo->pageable = -2; /* asked on first use: it may load a vendor runtime */
+          devinfo->fp64ratio = 0;
           if (EXIT_SUCCESS !=
               clGetDeviceInfo(active_id, CL_DEVICE_MAX_MEM_ALLOC_SIZE, sizeof(cl_ulong), &devinfo->size_maxalloc, NULL))
           {
