@@ -51,7 +51,7 @@ static int libxstream_ozaki_grade_elem(libxstream_ozaki_t* ctx, libxstream_strea
   double target, int nmax, int ngroups);
 static int libxstream_ozaki_grade_mm(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, int claimed, const void* d_a,
   int M, int K, int lda, int ta, const void* d_b, int N, int ldb, int tb, const void* d_expa, const void* d_expb, void* d_out,
-  int width, double target, int nmax, int ngroups);
+  int width, double target, int nmax, int ngroups, int* settled);
 static int libxstream_ozaki_launch_fused(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_g, cl_kernel kern_r,
   void* d_as, void* d_bs, void* d_expa_g, void* d_expb_g, size_t expsize, void* d_cg, void* d_res, int M, int N, int k_pad,
   int n_pad, int ldc, int m_pad, int tm, int tn, int ntm, int ntn, double alpha, int first_pair, int use_double, int reduce,
@@ -1223,7 +1223,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     }
     /* The certificate: statistics of A and of B's panel, the per-element answer, a decision per panel. */
     if (EXIT_SUCCESS == result && 0 != grade_built) {
-      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_grade, sizeof(grade_a) + sizeof(grade_b) + sizeof(cl_int), 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_grade, sizeof(grade_a) + sizeof(grade_b) + 3 * sizeof(cl_int), 0);
       if (EXIT_SUCCESS == result && 0 != grade_on) {
         npairs_pj = (int*)malloc(sizeof(int) * npanels);
         if (NULL == npairs_pj) result = EXIT_FAILURE;
@@ -1496,10 +1496,18 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
             const char *const d_ak = (const char*)d_ag + a_off, *const d_bk = (const char*)d_bg + b_off + bp_off;
             void *const d_need = (char*)d_grade + sizeof(grade_a) + sizeof(grade_b);
             const int width = (ctx->use_double ? 53 : 24) - crt_var->trunc;
-            nwin = (1 < ctx->grade_kind)
-                 ? libxstream_ozaki_grade_mm(ctx, stream, claimed, d_ak, M, K_len, lda, ta, d_bk, N_len, ldb, tb, d_expa_g,
-                     d_expb_s, d_need, width, grade_target, nwin_cert, n_kgroups)
-                 : -1;
+            nwin = -1;
+            /* bordered operands, unless zero elements leave the stacked ones a lower count */
+            if (2 < ctx->grade_kind) {
+              int settled = 0;
+              nwin = libxstream_ozaki_grade_mm(ctx, stream, claimed, d_ak, M, K_len, lda, ta, d_bk, N_len, ldb, tb, d_expa_g,
+                d_expb_s, d_need, width, grade_target, nwin_cert, n_kgroups, &settled);
+              if (0 == settled) nwin = -1;
+            }
+            if (0 > nwin && 1 < ctx->grade_kind) {
+              nwin = libxstream_ozaki_grade_mm(ctx, stream, claimed, d_ak, M, K_len, lda, ta, d_bk, N_len, ldb, tb, d_expa_g,
+                d_expb_s, d_need, width, grade_target, nwin_cert, n_kgroups, NULL);
+            }
             if (0 > nwin) {
               nwin = libxstream_ozaki_grade_elem(ctx, stream, d_ak, M, K_len, lda, ta, d_bk, N_len, ldb, tb, d_expa_g,
                 d_expb_s, d_need, width, grade_target, nwin_cert, n_kgroups);
@@ -1853,9 +1861,9 @@ static int libxstream_ozaki_grade_elem(libxstream_ozaki_t* ctx, libxstream_strea
 }
 
 
-/* Stacks op(X) (R x K) for libxstream_ozaki_grade_mm, see grade_stack in ozaki2.cl. */
+/* Stacks or borders op(X) (R x K) for libxstream_ozaki_grade_mm, see grade_stack in ozaki2.cl. */
 static int libxstream_ozaki_grade_stack(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern,
-  const void* d_x, int R, int K, int ldx, int vrow, const void* d_exp, void* d_y, int sv, int sk)
+  const void* d_x, int R, int K, int ldx, int vrow, const void* d_exp, void* d_y, int sv, int sk, void* d_zero, int border)
 {
   const size_t elsize = ctx->use_double ? sizeof(double) : sizeof(float);
   size_t global[2], local[2];
@@ -1872,6 +1880,8 @@ static int libxstream_ozaki_grade_stack(libxstream_ozaki_t* ctx, libxstream_stre
   if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &i, d_y, elsize, 0 /*int*/);
   CL_CHECK(result, clSetKernelArg(kern, i++, sizeof(int), &sv));
   CL_CHECK(result, clSetKernelArg(kern, i++, sizeof(int), &sk));
+  if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern, &i, d_zero, sizeof(cl_int), 0 /*int*/);
+  CL_CHECK(result, clSetKernelArg(kern, i++, sizeof(int), &border));
   CL_CHECK(result, libxstream_opencl_launch(stream, kern, 2, NULL, global, local, 0, NULL, NULL));
   return result;
 }
@@ -1886,10 +1896,17 @@ static int libxstream_ozaki_grade_stack(libxstream_ozaki_t* ctx, libxstream_stre
  * covers the product's reconstruction, which is exact on the integers but for a rounding per
  * K-chunk and the final one. Negative where the kernels, the buffers, or the GEMM are
  * unavailable, which leaves the answer to grade_elem.
+ *
+ * With settled (LIBXSTREAM_OZAKI_GRADE_ELEM=3), a row and a column of ones border |A| and |B|
+ * instead: the product, (M + 1) x (N + 1) and hence about the GEMM it certifies, holds P and
+ * the sums of rows and columns, which are S where no element is zero, with K as N. With zero
+ * elements they are bounds from above, and the answer may ask for more windows than the
+ * stacked operands would: settled reports whether it cannot, which the count of the zero
+ * elements decides. d_out holds three integers.
  */
 static int libxstream_ozaki_grade_mm(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, int claimed, const void* d_a,
   int M, int K, int lda, int ta, const void* d_b, int N, int ldb, int tb, const void* d_expa, const void* d_expb, void* d_out,
-  int width, double target, int nmax, int ngroups)
+  int width, double target, int nmax, int ngroups, int* settled)
 {
   cl_kernel kstack = NULL, kcheck = NULL;
   int result = -1;
@@ -1899,14 +1916,16 @@ static int libxstream_ozaki_grade_mm(libxstream_ozaki_t* ctx, libxstream_stream_
   }
   if (NULL != kstack && NULL != kcheck) {
     const size_t elsize = ctx->use_double ? sizeof(double) : sizeof(float);
-    const int m2 = 2 * M, n2 = 2 * N;
+    const int border = (NULL != settled) ? 1 : 0;
+    const int m2 = (0 != border) ? (M + 1) : (2 * M), n2 = (0 != border) ? (N + 1) : (2 * N);
     const double margin = ldexp((double)K + 1024, ctx->use_double ? -53 : -24) + ldexp(1.0, -20);
     const float ftarget = (float)(LIBXS_MIN(target, ldexp(1.0, 20)) * (1.0 - ldexp(1.0, -20)));
     const float rstep = (float)(2 * ngroups), grow = (float)(1.0 + margin), shrink = (float)(1.0 - margin);
     const float tail = (float)ldexp(1.0, -width);
     void *d_ys = NULL, *d_zs = NULL, *d_cs = NULL;
     size_t global[2], local[2];
-    cl_int need = 0, i = 0;
+    cl_int need[3] = {0, 0, 0}, i = 0;
+    int unsettled = 0;
     const size_t nys = (size_t)m2 * K * elsize, nzs = (size_t)K * n2 * elsize, ncs = (size_t)m2 * n2 * elsize;
     int status;
     /* carved from the arena the caller holds, if any, as is what its own GEMM needs (dev=3) */
@@ -1917,17 +1936,19 @@ static int libxstream_ozaki_grade_mm(libxstream_ozaki_t* ctx, libxstream_stream_
     status = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_ys, nys, 0);
     if (EXIT_SUCCESS == status) status = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_zs, nzs, 0);
     if (EXIT_SUCCESS == status) status = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cs, ncs, 0);
+    if (EXIT_SUCCESS == status) status = libxstream_mem_zero(d_out, 0, sizeof(need), stream);
     if (EXIT_SUCCESS == status) {
-      status = libxstream_ozaki_grade_stack(ctx, stream, kstack, d_a, M, K, lda, ta, d_expa, d_ys, 1, m2);
+      status = libxstream_ozaki_grade_stack(ctx, stream, kstack, d_a, M, K, lda, ta, d_expa, d_ys, 1, m2,
+        (char*)d_out + sizeof(cl_int), border);
     }
     if (EXIT_SUCCESS == status) {
-      status = libxstream_ozaki_grade_stack(ctx, stream, kstack, d_b, N, K, ldb, 0 == tb ? 1 : 0, d_expb, d_zs, K, 1);
+      status = libxstream_ozaki_grade_stack(ctx, stream, kstack, d_b, N, K, ldb, 0 == tb ? 1 : 0, d_expb, d_zs, K, 1,
+        (char*)d_out + sizeof(cl_int), border);
     }
     if (EXIT_SUCCESS == status) {
       status = libxstream_ozaki_enqueue(ctx, stream, 'N', 'N', m2, n2, K, 1.0, d_ys, m2, d_zs, K, 0.0, d_cs, m2,
         0 != claimed ? 3 : 2);
     }
-    if (EXIT_SUCCESS == status) status = libxstream_mem_zero(d_out, 0, sizeof(cl_int), stream);
     local[0] = local[1] = LIBXSTREAM_OZAKI_GRADE_TB;
     global[0] = (size_t)LIBXS_UP(M, LIBXSTREAM_OZAKI_GRADE_TB);
     global[1] = (size_t)LIBXS_UP(N, LIBXSTREAM_OZAKI_GRADE_TB);
@@ -1943,21 +1964,26 @@ static int libxstream_ozaki_grade_mm(libxstream_ozaki_t* ctx, libxstream_stream_
     CL_CHECK(status, clSetKernelArg(kcheck, i++, sizeof(float), &grow));
     CL_CHECK(status, clSetKernelArg(kcheck, i++, sizeof(float), &shrink));
     CL_CHECK(status, clSetKernelArg(kcheck, i++, sizeof(float), &tail));
+    CL_CHECK(status, clSetKernelArg(kcheck, i++, sizeof(int), &border));
     CL_CHECK(status, libxstream_opencl_launch(stream, kcheck, 2, NULL, global, local, 0, NULL, NULL));
-    if (EXIT_SUCCESS == status) status = libxstream_mem_copy_d2h(d_out, &need, sizeof(need), stream);
+    if (EXIT_SUCCESS == status) status = libxstream_mem_copy_d2h(d_out, need, sizeof(need), stream);
     /* the buffers are released once nothing reads them, also where a step failed */
     if (EXIT_SUCCESS == libxstream_stream_sync(stream) && EXIT_SUCCESS == status) {
-      result = (0 == need) ? 1 : (need <= nmax ? need : 0);
+      result = (0 == need[0]) ? 1 : (need[0] <= nmax ? need[0] : 0);
+      /* the stacked operands may ask for fewer windows */
+      if (0 != border) unsettled = (result != ((0 == need[2]) ? 1 : (need[2] <= nmax ? need[2] : 0)));
+      if (NULL != settled) *settled = (0 == unsettled);
     }
     libxstream_ozaki_scratch_free(ctx, d_ys, 0);
     libxstream_ozaki_scratch_free(ctx, d_zs, 0);
     libxstream_ozaki_scratch_free(ctx, d_cs, 0);
     if ((0 > ctx->verbosity || 2 < ctx->verbosity) && 0 > result) {
-      fprintf(stderr, "INFO OZAKI: per-element certificate by GEMM (K=%d) -> failed\n", K);
+      fprintf(stderr, "INFO OZAKI: per-element certificate by %sGEMM (K=%d) -> failed\n", 0 != border ? "bordered " : "", K);
     }
     else if (0 > ctx->verbosity || 2 < ctx->verbosity) {
-      fprintf(stderr, "INFO OZAKI: per-element certificate by GEMM (K=%d) -> %s%d window%s\n", K,
-        0 != result ? "" : "none up to ", 0 != result ? result : nmax, 1 != (0 != result ? result : nmax) ? "s" : "");
+      fprintf(stderr, "INFO OZAKI: per-element certificate by %sGEMM (K=%d) -> %s%d window%s%s\n",
+        0 != border ? "bordered " : "", K, 0 != result ? "" : "none up to ", 0 != result ? result : nmax,
+        1 != (0 != result ? result : nmax) ? "s" : "", 0 != unsettled ? ", not settled" : "");
     }
   }
   return result;

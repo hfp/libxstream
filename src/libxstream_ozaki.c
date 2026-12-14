@@ -2021,7 +2021,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
           ctx->nwindows = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_WINDOWS", 0), 0);
           ctx->grade = (NULL != env_grade && '\0' != *env_grade) ? atof(env_grade) : -1.0;
           if (0 > ctx->grade) ctx->grade = -1.0; /* K, the native GEMM's bound */
-          ctx->grade_kind = LIBXS_CLMP(libxs_getenv_int("LIBXSTREAM_OZAKI_GRADE_ELEM", 2), 0, 2);
+          ctx->grade_kind = LIBXS_CLMP(libxs_getenv_int("LIBXSTREAM_OZAKI_GRADE_ELEM", 2), 0, 3);
           if (0 != ctx->grade) {
             coff = libxstream_ozaki_append(coff, sizeof(build_params),
               LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_GRADE=%d", LIBXSTREAM_OZAKI_GRADE_NT));

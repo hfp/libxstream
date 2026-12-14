@@ -109,6 +109,8 @@ int main(int argc, char* argv[])
    */
   const char* const env_evil = getenv("EVIL");
   const int evil = (NULL != env_evil && 0 != *env_evil) ? atoi(env_evil) : 0;
+  const char* const env_holes = getenv("HOLES");
+  const int holes = (NULL != env_holes && 0 != *env_holes) ? atoi(env_holes) : 0;
   const char* const env_tame = getenv("TAME");
   const int tame = (NULL != env_tame && 0 != *env_tame) ? atoi(env_tame) : 0;
   /**
@@ -267,6 +269,19 @@ int main(int argc, char* argv[])
             else ((float*)xs)[i] = (float)ldexp((double)((float*)xs)[i], 0 == side ? e : -e);
           }
         }
+      }
+      if (0 < holes && 0 >= peak) { /* every holes-th element of A and of B is zero */
+        const size_t na = (size_t)lda * a_cols, nb = (size_t)ldb * b_cols;
+        size_t i;
+        for (i = 0; i < na; i += (size_t)holes) {
+          if (use_double) ((double*)a)[i] = 0;
+          else ((float*)a)[i] = 0;
+        }
+        for (i = 0; i < nb; i += (size_t)holes) {
+          if (use_double) ((double*)b)[i] = 0;
+          else ((float*)b)[i] = 0;
+        }
+        fprintf(stderr, "DATA: holes=%i\n", holes);
       }
       /* stamped by the driver, so a row records the data it was given and not what was asked */
       if (0 >= peak) fprintf(stderr, "DATA: matrng=%i evil=%i tame=%i scale=0\n", LIBXS_MATRNG_VERSION, evil, tame);

@@ -84,7 +84,7 @@ Scheme 2, and in fp32 on other devices Scheme 1.
 | LIBXSTREAM_OZAKI_CERTIFY  | 1       | Sch.2: run the GEMM on the fewest moduli that hold the product, 1=by K, 2=by norms, 0=as configured                     |
 | LIBXSTREAM_OZAKI_WINDOWS  | (auto)  | Sch.2: most exponent windows per row of A and column of B, one GEMM per pair into the same C; see below                 |
 | LIBXSTREAM_OZAKI_GRADE    | (K)     | Sch.2: accuracy target, the error below GRADE x u x \|A\|\|B\| (u the unit roundoff), 0=off; see below                  |
-| LIBXSTREAM_OZAKI_GRADE_ELEM | 2     | Sch.2: per-element certificate where the statistics fail: 0=none, 1=vector units, 2=one more GEMM (matrix engines) |
+| LIBXSTREAM_OZAKI_GRADE_ELEM | 2     | Sch.2: per-element certificate where the statistics fail: 0=none, 1=vector units, 2=one more GEMM (matrix engines), 3=bordered first |
 
 Under OZAKI=3, a positive `OZAKI_TRIM` applies to Scheme 1 only; a
 negative one applies to both schemes. There is no unbounded
@@ -133,7 +133,9 @@ they fail is checked per element before anything else
 (`LIBXSTREAM_OZAKI_GRADE_ELEM`): by default as one more GEMM of the stacked
 operands [\|A\|; F_A] and [\|B\|, F_B] (F the nonzero pattern) on the matrix
 engines, which costs four times the GEMM at one window, else on the vector
-units. With beta, a panel that fails after an earlier panel has updated host
+units. At 3, \|A\| and \|B\| bordered by a row and a column of ones come first,
+which costs about one GEMM and settles the panel unless zero elements could
+leave the stacked operands a lower count. With beta, a panel that fails after an earlier panel has updated host
 C, and without a device BLAS, takes the most windows and warns that it is not
 certified. With `OZAKI_VERBOSE`, the context reports at teardown how the
 certificate settled its parts (statistics, per element, BLAS, native, none)
@@ -383,6 +385,7 @@ With `transb`, B is uploaded whole. The panel slots are `OZAKI_NSLOTS`
 | GRADE         | 0       | Componentwise grade of every result (non-zero=on)                                  |
 | EVIL          | 0       | Exponent span: n>0 per column over 2n binades, n<0 per element over -n binades      |
 | TAME          | 0       | Keep n mantissa bits of A and B, clear the rest                                    |
+| HOLES         | 0       | Zero every n-th element of A and of B                                              |
 | PEAK          | 0       | Residues at an fp32 accumulator's bound: 1 symmetric, 2 over a carry, 3 unsigned    |
 | XREF          | 0       | Compensated reference on n rows (negative=all)                                     |
 | OZAKI_SCRATCH | 0       | Non-zero=supply caller-owned device scratch (ozaki_scratch_size/ozaki_scratch_set) |

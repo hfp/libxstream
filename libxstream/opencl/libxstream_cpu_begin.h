@@ -231,6 +231,7 @@ LIBXS_PRAGMA_DIAG_OFF("-Wmaybe-uninitialized")
  */
 #define atomic_max(A, B) libxstream_cpu_atomic_max(A, B)
 #define atomic_or(A, B) libxstream_cpu_atomic_or(A, B)
+#define atomic_inc(A) libxstream_cpu_atomic_inc(A)
 /**
  * Compare-exchange, from which a device without float atomics builds its atomic
  * add (libxstream_atomics.h, CMPXCHG): 32-bit under the core name, 64-bit under
@@ -448,6 +449,20 @@ static int libxstream_cpu_atomic_or(int* address, int value)
   {
     result = *address;
     *address = result | value;
+  }
+  return result;
+}
+
+
+static int libxstream_cpu_atomic_inc(int* address)
+{
+  int result;
+#if defined(_OPENMP)
+# pragma omp critical(libxstream_cpu_atomic)
+#endif
+  {
+    result = *address;
+    *address = result + 1;
   }
   return result;
 }

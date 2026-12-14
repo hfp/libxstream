@@ -36,7 +36,9 @@
 # certify no window count, the per-element certificate does (as one more GEMM,
 # and on the vector units under LIBXSTREAM_OZAKI_GRADE_ELEM=1, with the same result),
 # and a run that it does not, or whose componentwise grade is not below K, is a
-# failure. Where the carrier can be bf16 (warp-group MMA, the fifth generation,
+# failure. Bordered operands (LIBXSTREAM_OZAKI_GRADE_ELEM=3) have to settle it
+# alone, and with every third element zero (the sample's HOLES) hand it on to
+# the stacked ones. Where the carrier can be bf16 (warp-group MMA, the fifth generation,
 # and warp-level MMA on the same GPUs), operands at the bound of what its fp32
 # accumulators hold exactly (the sample's PEAK) run over several fold segments:
 # symmetric residues at the bound and the bound on top of a folded residue,
@@ -62,8 +64,8 @@
 # construction and must not come out right, which shows that the patched kernel
 # is what the second one ran; unpatched, the fifth generation never completes,
 # hence a step budget for it (PRIME_STEPS per thread, default 20000000).
-# Its certificate by one more GEMM is primed twice, since that GEMM may take a
-# kernel of its own, which is built only once the first one runs.
+# Its certificate by one more GEMM is primed until a run completes, since such a
+# GEMM may take a kernel of its own, which is built only once those before it run.
 #
 # Every checked run on a simulated GPU is counted (scripts/tool_collect.sh
 # count). Into LOGS (default: ./ozaki): the logs, counts.tsv (per kernel and
@@ -145,6 +147,9 @@ cases() {
     # the accuracy certificate on exponents spread per element: per element, two windows
     echo "oz2grade_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=1 ${CERT}|${N}"
     echo "oz2grade_gemm_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=2 ${CERT}|${N}"
+    # bordered operands first: alone on dense operands, and with zeros before the stacked ones
+    echo "oz2grade_border_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=3 ${CERT}|${N}"
+    echo "oz2grade_holes_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 HOLES=3 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=3 ${CERT}|${N}"
     # three work-groups walk all units of (modulus, tile), across moduli and tiles
     echo "oz2int8_persist_${TAG}${LEVEL}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_PERSIST=-3 ${CERT}|${N}"
     # without a level the sample test-compiles the builtins; unsigned residues leave MFMA, not WMMA
@@ -226,6 +231,7 @@ cases() {
       echo "oz2grade_wgmma_n${N}_double|OZAKI=2 ${WGG} LIBXSTREAM_OZAKI_GRADE_ELEM=1|${N}"
       echo "oz2grade_gemm_wgmma_n${N}_double|OZAKI=2 ${WGG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
       echo "oz2grade_gemm_wgmmabf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${WGG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
+      echo "oz2grade_border_wgmma_n${N}_double|OZAKI=2 ${WGG} LIBXSTREAM_OZAKI_GRADE_ELEM=3|${N}"
     fi
     # level 5 takes the fifth generation by default (no LIBXSTREAM_OZAKI_TCGEN05): named _nv5_, which the
     # check below expects to report it; a local part whose probe chose bf16 reports level 6
@@ -256,8 +262,10 @@ cases() {
       if [ 1 = "${TCI}" ]; then
         echo "oz2grade_tcgen05_n${N}_double|OZAKI=2 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=1|${N}"
         echo "oz2grade_gemm_tcgen05_n${N}_double|OZAKI=2 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
+        echo "oz2grade_border_tcgen05_n${N}_double|OZAKI=2 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=3|${N}"
       fi
       echo "oz2grade_gemm_tcgen05bf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
+      echo "oz2grade_border_tcgen05bf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=3|${N}"
     fi
     if [ -n "${TC}" ]; then
       # level 6 takes bf16 by default, and without a level the carrier probe decides 5 or 6;
@@ -441,15 +449,20 @@ for SPEC in ${GPUS}; do
           SPLICED=$((SPLICED + 1))
         fi
       done < <(grep -rlE --include='*.ptx' "// (WGMMA_SLOT n|SPLICE )" "${POCL_CACHE_DIR}" 2> /dev/null)
-      # the certificate's own GEMM may take a kernel of its own, which the fifth generation builds only
-      # once the first one runs: primed once more, and what that run built is patched as well
-      if [ 0 != "${SPLICED}" ] && [[ "${NAME}" == oz2grade_gemm_* ]] && [ -n "$(value LIBXSTREAM_OZAKI_TCGEN05 "${SETENV}")" ]; then
-        PRIME2=${PRIME%.log}-2.log
-        # shellcheck disable=SC2086
-        { (ulimit -c 0 && exec env ${SETENV} VGPU_MAX_STEPS="${PRIME_STEPS:-20000000}" "${BIN}/ozaki.x" ${N} > "${PRIME2}" 2>&1); } 2> /dev/null
-        while read -r PTX; do
-          "${BIN}/ozaki_splice.x" "${PTX}" "${PTX}" gemm_crt_fused "${MAXNREG:-0}" >> "${PRIME2}" 2>&1
-        done < <(grep -rlE --include='*.ptx' "// (WGMMA_SLOT n|SPLICE )" "${POCL_CACHE_DIR}" 2> /dev/null)
+      # a GEMM of the certificate may take a kernel of its own, which the fifth generation builds only
+      # once those before it run: primed until a run completes, and what each built is patched as well
+      if [ 0 != "${SPLICED}" ] && [[ "${NAME}" =~ ^oz2grade_(gemm|border|holes)_ ]] \
+        && [ -n "$(value LIBXSTREAM_OZAKI_TCGEN05 "${SETENV}")" ]
+      then
+        for ROUND in 2 3 4; do
+          PRIME2=${PRIME%.log}-${ROUND}.log
+          # shellcheck disable=SC2086
+          { (ulimit -c 0 && exec env ${SETENV} VGPU_MAX_STEPS="${PRIME_STEPS:-20000000}" "${BIN}/ozaki.x" ${N} > "${PRIME2}" 2>&1); } 2> /dev/null
+          if grep -q "^DIFF: " "${PRIME2}"; then break; fi
+          while read -r PTX; do
+            "${BIN}/ozaki_splice.x" "${PTX}" "${PTX}" gemm_crt_fused "${MAXNREG:-0}" >> "${PRIME2}" 2>&1
+          done < <(grep -rlE --include='*.ptx' "// (WGMMA_SLOT n|SPLICE )" "${POCL_CACHE_DIR}" 2> /dev/null)
+        done
       fi
       if [ 0 = "${SPLICED}" ]; then
         RESULT="FAIL: no warp-group kernel to patch"
@@ -520,11 +533,12 @@ for SPEC in ${GPUS}; do
       if [[ "${NAME}" == oz2grade_* ]]; then
         # the variant the case names: one more GEMM must not have fallen back to the vector units
         BY='\( by GEMM\)\{0,1\}'
-        if [[ "${NAME}" == oz2grade_gemm_* ]]; then BY='\( by GEMM\)'; fi
+        if [[ "${NAME}" =~ ^oz2grade_(gemm|holes)_ ]]; then BY='\( by GEMM\)'; fi
+        if [[ "${NAME}" == oz2grade_border_* ]]; then BY='\( by bordered GEMM\)'; fi
         ELEMWIN=$(sed -n "s/^INFO OZAKI: per-element certificate${BY} (K=[0-9]*) -> \([0-9]*\) windows*$/\2/p" "${LOG}" 2> /dev/null | sort -u | paste -sd' ' -)
         GRADED=$(sed -n 's/^GRADE: //p' "${LOG}" 2> /dev/null | head -n1)
       fi
-      KEY=$(value OZAKI "${SETENV}")_$(value EVIL "${SETENV}")_$(value PEAK "${SETENV}")_${N}
+      KEY=$(value OZAKI "${SETENV}")_$(value EVIL "${SETENV}")_$(value PEAK "${SETENV}")_$(value HOLES "${SETENV}")_${N}
       if [ "0" != "${CODE}" ]; then
         RESULT="FAIL: exit status ${CODE:-unknown}"
       elif grep -q "ERROR" "${LOG}"; then
@@ -566,6 +580,9 @@ for SPEC in ${GPUS}; do
         RESULT="FAIL: local memory lds=${LDSGOT:-none}, expected ${LDSEXP}"
       elif [[ "${NAME}" == oz2cert_* ]] && { [ -z "${CERTIFIED}" ] || [ "${CERTIFIED% *}" -ge "${CERTIFIED#* }" ]; }; then
         RESULT="FAIL: no modulus certified away (${CERTIFIED:-no certificate})"
+      elif [[ "${NAME}" == oz2grade_holes_* ]] \
+        && ! grep -q "^INFO OZAKI: per-element certificate by bordered GEMM .*, not settled$" "${LOG}"; then
+        RESULT="FAIL: the bordered operands did not hand the zero elements on"
       elif [[ "${NAME}" == oz2grade_* ]] && { [ -z "${ELEMWIN}" ] || [ 1 -ge "${ELEMWIN%% *}" ]; }; then
         RESULT="FAIL: no windows certified per element (${ELEMWIN:-none})"
       elif [[ "${NAME}" == oz2grade_* ]] \

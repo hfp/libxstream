@@ -426,6 +426,8 @@
 #define OZAKI_GRADE_SMIN 7.8886090522101180541172856528279e-31f
 #define OZAKI_GRADE_EMAX 80
 #define OZAKI_GRADE_XMAX 1.8446744073709551616e19f
+/* Zero elements grade_stack counts for bordered operands: from there on, any number of them. */
+#define OZAKI_GRADE_ZMAX 4096
 #if defined(OZAKI_GRADE) && (OZAKI_GRADE)
 # define OZAKI_GRADE_ARG , global int* restrict grade_base, int grade_index
 # define OZAKI_GRADE_TRACK(G, Q, NONZERO) \
@@ -3547,11 +3549,14 @@ kernel void grade_elem(CONSTANT const real_t* restrict a_base, int a_index, int 
  * two at y[v * sv + k * sk] and R * sv further. With [|A|; F_A] (sv=1, sk=2M) and
  * [|B|^T; F_B^T] stored as [|B|, F_B] (sv=K, sk=1), one GEMM yields P, both halves of S, and N
  * of grade_elem in its four blocks. A subnormal is zero as in the preprocessing. Dimension 0 of
- * the launch walks k where vrow (the contiguous axis), else v.
+ * the launch walks k where vrow (the contiguous axis), else v. With border, a single vector of
+ * ones takes the place of the indicator, which makes the product's last row and column the sums
+ * of B's columns and of A's rows, and the zero elements are counted at zero (up to
+ * OZAKI_GRADE_ZMAX): without one, those sums are S and K is N.
  */
 kernel void grade_stack(CONSTANT const real_t* restrict x_base, int x_index, int R, int K, int ldx,
   int vrow, global const int* restrict exp_base, int exp_index, global real_t* restrict y_base,
-  int y_index, int sv, int sk)
+  int y_index, int sv, int sk, global int* zero_base, int zero_index, int border)
 {
   const int v = (int)get_global_id(0 != vrow ? 1 : 0), k = (int)get_global_id(0 != vrow ? 0 : 1);
   if (v < R && k < K) {
@@ -3568,7 +3573,11 @@ kernel void grade_stack(CONSTANT const real_t* restrict x_base, int x_index, int
       nonzero = 1;
     }
     y[0] = mag;
-    y[(long)R * sv] = nonzero;
+    if (0 == border) y[(long)R * sv] = nonzero;
+    else {
+      if (0 == v) y[(long)R * sv] = 1;
+      if (0 == m && OZAKI_GRADE_ZMAX > zero_base[zero_index]) atomic_inc(zero_base + zero_index);
+    }
   }
 }
 
@@ -3579,32 +3588,55 @@ kernel void grade_stack(CONSTANT const real_t* restrict x_base, int x_index, int
  * of a row or column lies below one, so the product's operands lose less than tail = 2^-wbits
  * per element, which only lowers what C holds: S gains 2 * tail per product counted by N, and
  * P stays a lower bound. grow and shrink bound the product's reconstruction and the rounding
- * here. Work-group TB x TB outputs.
+ * here. With border, C is (M + 1) x (N + 1): P, the sums of A's rows in column N and of B's
+ * columns in row M, which bound S from above, and K in the corner, which bounds N. Each zero
+ * element (out[1], counted by grade_stack) takes less than one off S and at most one off N,
+ * hence out[2] is the decision from what the stacked operands hold at least: where it equals
+ * out[0], they decide the same. Work-group TB x TB outputs.
  */
 REQD_WG(OZAKI_GRADE_TB, OZAKI_GRADE_TB, 1)
 kernel void grade_check(global const real_t* restrict c_base, int c_index, int M, int N, int ldc,
   global int* restrict out_base, int out_index, int wbits, int nmax, float target, float rstep,
-  float grow, float shrink, float tail)
+  float grow, float shrink, float tail, int border)
 {
-  local int wg_need;
+  local int wg_need, wg_least;
   const int li = (int)get_local_id(0), lj = (int)get_local_id(1);
   const int i = (int)get_group_id(0) * OZAKI_GRADE_TB + li;
   const int j = (int)get_group_id(1) * OZAKI_GRADE_TB + lj;
-  int need = 0;
-  if (0 == li && 0 == lj) wg_need = 0;
+  int need = 0, least = 0;
+  if (0 == li && 0 == lj) {
+    wg_need = 0;
+    wg_least = 0;
+  }
   barrier(CLK_LOCAL_MEM_FENCE);
   if (i < M && j < N) {
     global const real_t* const c = c_base + c_index;
-    const float n = (float)c[(long)(N + j) * ldc + M + i];
-    if (0.5f <= n) {
-      const float p = (float)c[(long)j * ldc + i];
-      const float s = (float)c[(long)(N + j) * ldc + i] + (float)c[(long)j * ldc + M + i] + 2 * n * tail;
-      need = oz2g_grade_need(p, s, n, wbits, nmax, target, rstep, grow, shrink);
+    const float p = (float)c[(long)j * ldc + i];
+    if (0 != border) {
+      const int nzero = out_base[out_index + 1];
+      const float n = (float)c[(long)N * ldc + M];
+      const float sums = (float)c[(long)N * ldc + i] + (float)c[(long)j * ldc + M];
+      need = oz2g_grade_need(p, sums + 2 * n * tail, n, wbits, nmax, target, rstep, grow, shrink);
+      least = need;
+      if (0 < nzero) {
+        const float z = (float)nzero, nlo = (OZAKI_GRADE_ZMAX > nzero) ? (n - z) : 0;
+        const float slo = (z < sums) ? (sums - z) : 0;
+        least = (0.5f <= nlo) ? oz2g_grade_need(p, slo + 2 * nlo * tail, nlo, wbits, nmax, target, rstep, grow, shrink) : 0;
+      }
+    }
+    else {
+      const float n = (float)c[(long)(N + j) * ldc + M + i];
+      if (0.5f <= n) {
+        const float s = (float)c[(long)(N + j) * ldc + i] + (float)c[(long)j * ldc + M + i] + 2 * n * tail;
+        need = oz2g_grade_need(p, s, n, wbits, nmax, target, rstep, grow, shrink);
+      }
     }
   }
   atomic_max(&wg_need, need);
+  atomic_max(&wg_least, least);
   barrier(CLK_LOCAL_MEM_FENCE);
   if (0 == li && 0 == lj && 0 < wg_need) atomic_max(out_base + out_index, wg_need);
+  if (0 == li && 0 == lj && 0 < wg_least) atomic_max(out_base + out_index + 2, wg_least);
 }
 #endif
 
