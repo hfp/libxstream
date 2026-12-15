@@ -36,9 +36,8 @@
 # certify no window count, the per-element certificate does (as one more GEMM,
 # and on the vector units under LIBXSTREAM_OZAKI_GRADE_ELEM=1, with the same result),
 # and a run that it does not, or whose componentwise grade is not below K, is a
-# failure. Bordered operands (LIBXSTREAM_OZAKI_GRADE_ELEM=3) have to settle it
-# alone, and with every third element zero (the sample's HOLES) hand it on to
-# the stacked ones. Where the carrier can be bf16 (warp-group MMA, the fifth generation,
+# failure. Bordered operands, the default, have to settle it alone, and with
+# every third element zero (the sample's HOLES) hand it on to the stacked ones. Where the carrier can be bf16 (warp-group MMA, the fifth generation,
 # and warp-level MMA on the same GPUs), operands at the bound of what its fp32
 # accumulators hold exactly (the sample's PEAK) run over several fold segments:
 # symmetric residues at the bound and the bound on top of a folded residue,
@@ -147,9 +146,9 @@ cases() {
     # the accuracy certificate on exponents spread per element: per element, two windows
     echo "oz2grade_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=1 ${CERT}|${N}"
     echo "oz2grade_gemm_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=2 ${CERT}|${N}"
-    # bordered operands first: alone on dense operands, and with zeros before the stacked ones
-    echo "oz2grade_border_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=3 ${CERT}|${N}"
-    echo "oz2grade_holes_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 HOLES=3 GRADE=1 LIBXSTREAM_OZAKI_GRADE_ELEM=3 ${CERT}|${N}"
+    # bordered operands first, by default: alone on dense operands, and with zeros before the stacked ones
+    echo "oz2grade_border_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 GRADE=1 ${CERT}|${N}"
+    echo "oz2grade_holes_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 HOLES=3 GRADE=1 ${CERT}|${N}"
     # three work-groups walk all units of (modulus, tile), across moduli and tiles
     echo "oz2int8_persist_${TAG}${LEVEL}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_PERSIST=-3 ${CERT}|${N}"
     # without a level the sample test-compiles the builtins; unsigned residues leave MFMA, not WMMA
@@ -231,7 +230,7 @@ cases() {
       echo "oz2grade_wgmma_n${N}_double|OZAKI=2 ${WGG} LIBXSTREAM_OZAKI_GRADE_ELEM=1|${N}"
       echo "oz2grade_gemm_wgmma_n${N}_double|OZAKI=2 ${WGG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
       echo "oz2grade_gemm_wgmmabf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${WGG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
-      echo "oz2grade_border_wgmma_n${N}_double|OZAKI=2 ${WGG} LIBXSTREAM_OZAKI_GRADE_ELEM=3|${N}"
+      echo "oz2grade_border_wgmma_n${N}_double|OZAKI=2 ${WGG}|${N}"
     fi
     # level 5 takes the fifth generation by default (no LIBXSTREAM_OZAKI_TCGEN05): named _nv5_, which the
     # check below expects to report it; a local part whose probe chose bf16 reports level 6
@@ -262,10 +261,10 @@ cases() {
       if [ 1 = "${TCI}" ]; then
         echo "oz2grade_tcgen05_n${N}_double|OZAKI=2 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=1|${N}"
         echo "oz2grade_gemm_tcgen05_n${N}_double|OZAKI=2 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
-        echo "oz2grade_border_tcgen05_n${N}_double|OZAKI=2 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=3|${N}"
+        echo "oz2grade_border_tcgen05_n${N}_double|OZAKI=2 ${TCG}|${N}"
       fi
       echo "oz2grade_gemm_tcgen05bf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
-      echo "oz2grade_border_tcgen05bf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=3|${N}"
+      echo "oz2grade_border_tcgen05bf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${TCG}|${N}"
     fi
     if [ -n "${TC}" ]; then
       # level 6 takes bf16 by default, and without a level the carrier probe decides 5 or 6;
