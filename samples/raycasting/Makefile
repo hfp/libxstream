@@ -81,13 +81,13 @@ HEADERS := $(wildcard $(INCDIR)/*.h) $(GENHDR) \
            $(wildcard $(DEPDIR)/libxstream/opencl/*.h) \
            $(wildcard $(LIBXSROOT)/libxs/*.h) \
            $(LIBXS_SRCDEP) $(XSTREAM_SRCDEP)
-CSOURCS := $(SRCDIR)/raycasting.c $(SRCDIR)/raycasting_replay.c $(SRCDIR)/raycasting_scene.c \
+CSOURCS := $(SRCDIR)/raycasting.c $(SRCDIR)/raycasting_replay.c $(SRCDIR)/raycasting_evil.c $(SRCDIR)/raycasting_scene.c \
            $(SRCDIR)/raycasting_cpu.c $(SRCDIR)/raycasting_ref.c $(SRCDIR)/raycasting_cases.c
 COBJCTS := $(patsubst %,$(BLDDIR)/%,$(notdir $(CSOURCS:.c=-c.o)))
 OBJECTS := $(COBJCTS)
 # objects of both programs, the sample and the replay of harvested cases
-SHARED := $(filter-out $(BLDDIR)/$(OUTNAME)-c.o $(BLDDIR)/$(OUTNAME)_replay-c.o,$(COBJCTS))
-XFILES := $(OUTDIR)/$(OUTNAME).x $(OUTDIR)/$(OUTNAME)_replay.x
+SHARED := $(filter-out $(BLDDIR)/$(OUTNAME)-c.o $(BLDDIR)/$(OUTNAME)_replay-c.o $(BLDDIR)/$(OUTNAME)_evil-c.o,$(COBJCTS))
+XFILES := $(OUTDIR)/$(OUTNAME).x $(OUTDIR)/$(OUTNAME)_replay.x $(OUTDIR)/$(OUTNAME)_evil.x
 
 .PHONY: all
 all: $(XFILES)

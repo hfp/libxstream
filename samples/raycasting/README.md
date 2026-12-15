@@ -40,6 +40,9 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
   every patch is reparametrized such that its end weights agree on average
   (weights times cu^i cv^j), which spreads the candidates of the binning
   evenly over the surface.
+- `RAYCASTING_REPAIR=0`: skips a surface with an invalid knot vector. By
+  default, a knot vector without numbers (NaN) becomes clamped and uniform,
+  and a descending one is mirrored.
 - `RAYCASTING_REPARAM=rho[,sigma]`: reparametrizes every patch by weights
   times rho^i sigma^j (default: 1; sigma = rho). The surfaces stay the same,
   but the parameters of their points change, hence Newton's starting points.

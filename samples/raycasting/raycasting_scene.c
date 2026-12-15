@@ -59,7 +59,7 @@ typedef struct raycasting_parser_t {
   raycasting_array_t values, pool, uknots, vknots;
   int depth, nnames, coord_start, coord_count, material, nu, nv;
   const double* reparam;
-  int normalize;
+  int normalize, repair, nrepair, uniform[2]; /* uniform: clamped uniform knots in u and v */
 } raycasting_parser_t;
 
 
@@ -70,7 +70,7 @@ static int raycasting_lex(raycasting_lexer_t* lex)
     const char* const s = lex->text;
     size_t i = lex->pos;
     int n = 0;
-    while (i < lex->size && (0 != isspace((unsigned char)s[i]) || ',' == s[i] || '#' == s[i])) {
+    while (i < lex->size && (0 != isspace((unsigned char)s[i]) || ',' == s[i] || '#' == s[i] || '\0' == s[i])) {
       if ('#' == s[i]) {
         while (i < lex->size && '\n' != s[i]) ++i;
       }
@@ -121,9 +121,12 @@ static int raycasting_array_push(raycasting_array_t* array, double value)
 }
 
 
-/* Reads a bracketed list, or else count numbers, into parser->values. */
-static int raycasting_values(raycasting_parser_t* parser, int count);
-static int raycasting_values(raycasting_parser_t* parser, int count)
+/**
+ * Reads a bracketed list, or else count numbers, into parser->values. A word that is not a finite
+ * number fails, or with nnan given, counts into *nnan (e.g., "nan0x7ffffe00" exported into a knot vector).
+ */
+static int raycasting_values(raycasting_parser_t* parser, int count, int* nnan);
+static int raycasting_values(raycasting_parser_t* parser, int count, int* nnan)
 {
   raycasting_lexer_t* const lex = &parser->lex;
   int result = EXIT_SUCCESS, kind = raycasting_lex(lex), i = 0;
@@ -131,8 +134,12 @@ static int raycasting_values(raycasting_parser_t* parser, int count)
   parser->values.size = 0;
   if ('[' == kind) {
     for (kind = raycasting_lex(lex); 'w' == kind && EXIT_SUCCESS == result; kind = raycasting_lex(lex)) {
-      result = raycasting_array_push(&parser->values, strtod(lex->token, &end));
-      if (EXIT_SUCCESS == result && '\0' != *end) result = EXIT_FAILURE;
+      const double value = strtod(lex->token, &end);
+      result = raycasting_array_push(&parser->values, value);
+      if (EXIT_SUCCESS == result && ('\0' != *end || 0 != value - value)) { /* not a number, or not finite */
+        if (NULL != nnan) ++*nnan;
+        else result = EXIT_FAILURE;
+      }
     }
     if (']' != kind) result = EXIT_FAILURE;
   }
@@ -261,16 +268,17 @@ static void raycasting_transpose(double* dst, const double* src, int nfast, int 
 
 
 /* B-spline to Bezier along the slow index of a grid (n rows of m points each), into a new grid. */
-static int raycasting_decompose(double** dst, int* nseg, const raycasting_array_t* knots, const double* src, int n, int m);
-static int raycasting_decompose(double** dst, int* nseg, const raycasting_array_t* knots, const double* src, int n, int m)
+static int raycasting_decompose(double** dst, int* nseg, const raycasting_array_t* knots, int uniform, const double* src, int n, int m);
+static int raycasting_decompose(double** dst, int* nseg, const raycasting_array_t* knots, int uniform, const double* src, int n, int m)
 {
+  const double* const u = (0 == uniform ? knots->data : NULL); /* NULL: clamped uniform */
   const int p = knots->size - n - 1;
   const int dim = RAYCASTING_POINT * m;
-  int result = libxs_bspline_bezier(NULL, nseg, knots->data, knots->size, src, n, dim, RAYCASTING_KNOTTOL);
+  int result = libxs_bspline_bezier(NULL, nseg, u, knots->size, src, n, dim, RAYCASTING_KNOTTOL);
   *dst = NULL;
   if (EXIT_SUCCESS == result) {
     *dst = (double*)malloc(sizeof(double) * dim * (p * *nseg + 1));
-    if (NULL != *dst) result = libxs_bspline_bezier(*dst, nseg, knots->data, knots->size, src, n, dim, RAYCASTING_KNOTTOL);
+    if (NULL != *dst) result = libxs_bspline_bezier(*dst, nseg, u, knots->size, src, n, dim, RAYCASTING_KNOTTOL);
     else result = EXIT_FAILURE;
   }
   return result;
@@ -288,13 +296,13 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
       && parser->coord_count >= nu * nv)
   {
     const double* const src = parser->pool.data + RAYCASTING_POINT * (size_t)parser->coord_start;
-    valid = (EXIT_SUCCESS == raycasting_decompose(&vgrid, &sv, &parser->vknots, src, nv, nu) ? 1 : 0);
+    valid = (EXIT_SUCCESS == raycasting_decompose(&vgrid, &sv, &parser->vknots, parser->uniform[1], src, nv, nu) ? 1 : 0);
     if (0 != valid) {
       const int nv2 = pv * sv + 1;
       tgrid = (double*)malloc(sizeof(double) * RAYCASTING_POINT * nu * nv2);
       if (NULL != tgrid) {
         raycasting_transpose(tgrid, vgrid, nu, nv2); /* u becomes the slow index */
-        valid = (EXIT_SUCCESS == raycasting_decompose(&ugrid, &su, &parser->uknots, tgrid, nu, nv2) ? 1 : 0);
+        valid = (EXIT_SUCCESS == raycasting_decompose(&ugrid, &su, &parser->uknots, parser->uniform[0], tgrid, nu, nv2) ? 1 : 0);
       }
       else result = EXIT_FAILURE;
       if (0 != valid && EXIT_SUCCESS == result) {
@@ -327,7 +335,7 @@ static int raycasting_field(raycasting_parser_t* parser, raycasting_scene_t* sce
   int result = EXIT_SUCCESS, i, c;
   if ((raycasting_node_coord3 == kind || raycasting_node_coord4 == kind) && 0 == strcmp("point", name)) {
     const int dim = (raycasting_node_coord3 == kind ? 3 : 4);
-    result = raycasting_values(parser, dim);
+    result = raycasting_values(parser, dim, NULL);
     if (EXIT_SUCCESS == result) {
       const int n = parser->values.size / dim;
       parser->coord_start = parser->pool.size / RAYCASTING_POINT;
@@ -345,7 +353,7 @@ static int raycasting_field(raycasting_parser_t* parser, raycasting_scene_t* sce
     for (i = 0; i < 4; ++i) {
       if (0 == strcmp(fields[i], name)) {
         const int n = (3 > i ? 3 : 1);
-        result = raycasting_values(parser, n);
+        result = raycasting_values(parser, n, NULL);
         for (c = 0; c < n && c < parser->values.size && EXIT_SUCCESS == result; ++c) {
           m[3 * i + c] = (float)parser->values.data[c];
         }
@@ -354,7 +362,7 @@ static int raycasting_field(raycasting_parser_t* parser, raycasting_scene_t* sce
   }
   else if (raycasting_node_nurbs == kind) {
     if (0 == strcmp("numUControlPoints", name) || 0 == strcmp("numVControlPoints", name)) {
-      result = raycasting_values(parser, 1);
+      result = raycasting_values(parser, 1, NULL);
       if (EXIT_SUCCESS == result) {
         if ('U' == name[3]) parser->nu = (int)parser->values.data[0];
         else parser->nv = (int)parser->values.data[0];
@@ -362,11 +370,22 @@ static int raycasting_field(raycasting_parser_t* parser, raycasting_scene_t* sce
     }
     else if (0 == strcmp("uKnotVector", name) || 0 == strcmp("vKnotVector", name)) {
       raycasting_array_t* const knots = ('u' == name[0] ? &parser->uknots : &parser->vknots);
-      result = raycasting_values(parser, 1);
+      const int axis = ('u' == name[0] ? 0 : 1);
+      int nnan = 0;
+      result = raycasting_values(parser, 1, &nnan);
       knots->size = 0;
-      for (i = 0; i < parser->values.size && EXIT_SUCCESS == result; ++i) {
-        result = raycasting_array_push(knots, parser->values.data[i]);
-      }
+      parser->uniform[axis] = 0;
+      if (0 == nnan || (0 != parser->repair && parser->values.size == nnan)) {
+        const double* const k = parser->values.data;
+        const int n = parser->values.size;
+        int descending = (0 != parser->repair && 0 == nnan && 1 < n && k[n - 1] < k[0]);
+        for (i = 1; i < n && 0 != descending; ++i) descending = (k[i] <= k[i - 1]);
+        for (i = 0; i < n && EXIT_SUCCESS == result; ++i) { /* descending: mirrored (exact if symmetric) */
+          result = raycasting_array_push(knots, 0 != descending ? (k[0] + k[n - 1] - k[i]) : (0 == nnan ? k[i] : 0));
+        }
+        if (0 != nnan) parser->uniform[axis] = 1; /* no number at all: clamped uniform */
+        if (0 != nnan || 0 != descending) ++parser->nrepair;
+      } /* else: no knots, the surface is skipped */
     }
   }
   return result;
@@ -390,6 +409,7 @@ static int raycasting_node(raycasting_parser_t* parser, raycasting_scene_t* scen
     else if (0 == strcmp("NurbsSurface", name)) {
       frame->kind = raycasting_node_nurbs;
       parser->nu = parser->nv = parser->uknots.size = parser->vknots.size = 0;
+      parser->uniform[0] = parser->uniform[1] = 0;
     }
     else if (0 == strcmp("Material", name)) {
       const int material = raycasting_material(scene);
@@ -461,7 +481,19 @@ static int raycasting_parse(raycasting_parser_t* parser, raycasting_scene_t* sce
 }
 
 
-int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize)
+/* Non-zero if the header (first line) says "binary", which is not read. */
+static int raycasting_binary(const char text[], long size);
+static int raycasting_binary(const char text[], long size)
+{
+  long i = 0;
+  int result = 0;
+  for (; i + 6 <= size && '\n' != text[i] && 0 == result; ++i) result = (0 == strncmp(text + i, "binary", 6));
+  if (0 != result) fprintf(stderr, "ERROR: binary Open Inventor is not supported\n");
+  return result;
+}
+
+
+int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize, int repair)
 {
   FILE* const file = fopen(filename, "rb");
   raycasting_parser_t* const parser = (raycasting_parser_t*)calloc(1, sizeof(raycasting_parser_t));
@@ -472,16 +504,21 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
   if (NULL != scene) memset(scene, 0, sizeof(*scene));
   if (EXIT_SUCCESS == result && 0 == fseek(file, 0, SEEK_END)) size = ftell(file);
   if (0 < size && 0 == fseek(file, 0, SEEK_SET)) text = (char*)malloc(size);
-  if (NULL != text && (size_t)size == fread(text, 1, size, file)) {
+  if (NULL != text && (size_t)size == fread(text, 1, size, file) && 0 == raycasting_binary(text, size)) {
     parser->lex.text = text;
     parser->lex.size = (size_t)size;
     parser->reparam = reparam;
     parser->normalize = normalize;
+    parser->repair = repair;
     parser->material = raycasting_material(scene);
     if (0 <= parser->material) result = raycasting_parse(parser, scene);
     else result = EXIT_FAILURE;
   }
   else result = EXIT_FAILURE;
+  if (EXIT_SUCCESS == result && 0 != parser->nrepair) {
+    fprintf(stderr, "WARN: %i knot vectors repaired in \"%s\" (no numbers: clamped uniform, descending: mirrored)\n",
+      parser->nrepair, filename);
+  }
   if (EXIT_SUCCESS == result && 0 == scene->npatches) result = EXIT_FAILURE;
   if (EXIT_SUCCESS != result) {
     fprintf(stderr, "ERROR: cannot read NURBS surfaces from \"%s\"\n", filename);
