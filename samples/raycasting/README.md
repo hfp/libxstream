@@ -5,8 +5,9 @@ one work-item per pixel intersects its ray with the surface patches by Newton
 iteration. The surfaces become Bezier patches by knot insertion; every patch
 splits into sub-patches (candidates), each a starting point for Newton, and the
 candidates are binned into screen tiles by their projected control points. The
-nearest intersection is shaded (Phong). The host compiles the same kernel as a
-reference (`RAYCASTING_CHECK`).
+nearest intersection is shaded (Phong). Rational surfaces are exact: the control
+points are homogeneous. The host compiles the same kernel as a reference, and
+subdivision of every patch gives the exact intersections (`RAYCASTING_CHECK`).
 
 ## Build
 
@@ -15,7 +16,7 @@ cd samples/raycasting
 make
 ```
 
-Produces `raycasting.x`. `MAXDEG=n` sets the highest degree of a patch
+Produces `raycasting.x` and `raycasting_replay.x`. `MAXDEG=n` sets the highest degree of a patch
 (default: 7). Requires an OpenCL runtime and LIBXS in a sibling directory.
 
 ## Run
@@ -25,20 +26,44 @@ Produces `raycasting.x`. `MAXDEG=n` sets the highest degree of a patch
 ```
 
 Defaults: `data/utah_teapot.iv`, 320x240 pixels, one frame, and 3x3 sub-patches
-per patch. Several frames orbit the scene. The last frame is written to
-`raycasting.png`.
+per patch. Several frames orbit the scene, and the first of them is not timed
+(warm-up); milliseconds and frames per second include the binning on the host.
+The last frame is written to `raycasting.png`. `data/sphere.iv` and
+`data/torus.iv` are exact rational surfaces.
 
 - `RAYCASTING_PNG`: file name of the image, where `%i` (any `printf` format)
   writes every frame (empty: no image).
 - `RAYCASTING_PREVIEW`: columns of a preview printed in 24-bit color (0: none;
   default: `COLUMNS` or 80 if the output is a terminal).
 - `RAYCASTING_UP`: axis that points up, 0 (x), 1 (y, default), or 2 (z).
+- `RAYCASTING_REPARAM=rho[,sigma]`: reparametrizes every patch by weights
+  times rho^i sigma^j (default: 1; sigma = rho). The surfaces stay the same,
+  but the parameters of their points change, hence Newton's starting points.
 - `RAYCASTING_CHECK=1`: renders every frame on the host as well, and fails if
-  more than 1% of the pixels differ.
+  more than 1% of the pixels differ. `RAYCASTING_CHECK=2` also compares with
+  the exact intersections: it reports the surface pixels Newton missed, the
+  false ones, and the ones not at the nearest intersection (other), and marks
+  them in the image (red, blue, yellow).
+- `RAYCASTING_HARVEST=file`: writes the failing pixels of `RAYCASTING_CHECK=2`
+  (implied) as cases: the ray, the reference and the device result, the patch
+  of the expected result, and the candidates the kernel tried on it.
 
-Supported are `Separator`, `Coordinate3`, `Coordinate4` (rational surfaces are
-approximated), `Material`, `DEF`/`USE`, and `NurbsSurface` with clamped knot
-vectors; trimming curves are ignored.
+## Replay
+
+```bash
+./raycasting_replay.x [cases]
+```
+
+Replays harvested cases (default: `raycasting.cases`) on the host, without a
+device or an image: every solver intersects the ray of a case with its patch.
+Reports the cases solved per kind (missed, false, other) and the work per case
+of the kernel's Newton from the candidates it tried, of subdivision, and of
+Newton from the exact parameters of the intersection. Cases of several scenes
+or settings can be concatenated into one file.
+
+Supported are `Separator`, `Coordinate3`, `Coordinate4` (positive weights),
+`Material`, `DEF`/`USE`, and `NurbsSurface` with clamped knot vectors; trimming
+curves are ignored.
 
 ## Reference
 

@@ -19,6 +19,8 @@
 #if !defined(RAYCASTING_MAXDEG)
 # define RAYCASTING_MAXDEG 7
 #endif
+/* floats per control point: homogeneous (wx, wy, wz, w), w = 1 unless rational */
+#define RAYCASTING_POINT 4
 /* ints per patch: offset of the control points, degree in u, degree in v, material */
 #define RAYCASTING_PATCH 4
 /* floats per material: ambient, diffuse, and specular color, shininess */
@@ -27,9 +29,11 @@
 #define RAYCASTING_FRAME 16
 /* floats per candidate: u0, u1, v0, v1 */
 #define RAYCASTING_DOMAIN 4
+/* floats per pixel: t of the nearest intersection (negative: none), the work spent, and the patch (negative: none) */
+#define RAYCASTING_INFO 3
 
 
-/* Bezier patches: control points stored row by row (u varies fastest), xyz each. */
+/* Bezier patches: control points stored row by row (u varies fastest), RAYCASTING_POINT each. */
 typedef struct raycasting_scene_t {
   float* points;
   int* patches;
@@ -49,9 +53,29 @@ typedef struct raycasting_bins_t {
   int ncandidates, nitems, maxitems, nhull, ntiles_x, ntiles_y, tile;
 } raycasting_bins_t;
 
+/* Failing pixel (RAYCASTING_CHECK=2) as a case to replay: the ray, and the patch of the expected result. */
+typedef struct raycasting_case_t {
+  float eye[3], dir[3], tol, tmin, tref, tdev; /* tref: reference t, tdev: device t (negative: none) */
+  int kind, frame, x, y, patch, devpatch, ncand, cand; /* candidates: ncand domains from cand on */
+} raycasting_case_t;
 
-/* Reads the NURBS surfaces of an Open Inventor (ASCII) file as Bezier patches. */
-int raycasting_scene_load(raycasting_scene_t* scene, const char filename[]);
+/* Cases being harvested into a file, or read from one (the patches they refer to, and the cases). */
+typedef struct raycasting_cases_t {
+  FILE* file;
+  char* written; /* patches of the scene written so far */
+  raycasting_scene_t scene; /* patches read */
+  raycasting_case_t* cases;
+  float* domain;
+  int* map; /* patch index in the file to patch index read */
+  int ncases, maxcases, ndomain, maxdomain, nmap;
+} raycasting_cases_t;
+
+
+/**
+ * Reads the NURBS surfaces of an Open Inventor (ASCII) file as Bezier patches.
+ * Every patch is reparametrized by weights times reparam[0]^i reparam[1]^j (same surface).
+ */
+int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2]);
 void raycasting_scene_release(raycasting_scene_t* scene);
 
 /* Camera orbiting the scene: the angle (radians) turns about the up axis (0, 1, 2). */
@@ -65,7 +89,30 @@ int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int wid
 void raycasting_bins_release(raycasting_bins_t* bins);
 
 /* Renders a frame on the host with the device kernel (reference). */
-int raycasting_cpu_render(unsigned char image[], const raycasting_scene_t* scene, const raycasting_bins_t* bins,
-  const float frame[], int width, int height);
+int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
+  const raycasting_bins_t* bins, const float frame[], int width, int height);
+/* The kernel's ray of a pixel (host). */
+void raycasting_cpu_ray(float eye[3], float dir[3], const float frame[], int x, int y, int width, int height);
+/* The kernel's Newton on one patch from ncand candidates: the nearest t (negative: none), and the steps. */
+float raycasting_cpu_newton(const float eye[3], const float dir[3], float tol, float tmin, const float points[],
+  int pu, int pv, const float domain[], int ncand, int* nsteps);
+
+/* Nearest intersections by subdivision of every patch (RAYCASTING_INFO per pixel; work: nodes visited). */
+int raycasting_ref_render(float info[], const raycasting_scene_t* scene, const float frame[], int width, int height);
+/* Nearest intersection of a ray and one patch by subdivision (negative: none), its parameters, and the nodes visited. */
+double raycasting_ref_intersect(const float eye[3], const float dir[3], double tol, double tmin, const float points[],
+  int pu, int pv, double uv[2], int* nodes);
+
+/* Kind of a result t against the reference: 0 (missed), 1 (false), 2 (other), or negative (agrees). */
+int raycasting_cases_kind(double t, double tref);
+/* Starts a file of cases (overwritten). */
+int raycasting_cases_open(raycasting_cases_t* cases, const char filename[], const char scene[], const double reparam[2]);
+/* Appends the failing pixels of a frame: device and reference info (RAYCASTING_INFO per pixel). */
+int raycasting_cases_harvest(raycasting_cases_t* cases, const raycasting_scene_t* scene, const raycasting_bins_t* bins,
+  const float frame[], int f, int width, int height, const float info[], const float ref[]);
+/* Reads the cases of a file. */
+int raycasting_cases_read(raycasting_cases_t* cases, const char filename[]);
+/* Closes the file, and releases what was read. */
+void raycasting_cases_release(raycasting_cases_t* cases);
 
 #endif /*RAYCASTING_H*/

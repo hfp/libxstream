@@ -11,7 +11,7 @@
 
 #include <opencl/libxstream_bezier.h>
 
-/* Newton iterations per candidate */
+/* most Newton iterations per candidate */
 #if !defined(RAYCASTING_NITER)
 # define RAYCASTING_NITER 8
 #endif
@@ -45,12 +45,95 @@ inline void raycasting_normalize(float* a)
 }
 
 
+/* Ray of pixel (x, y): the eye, and a direction (not normalized) as the frame spans the image. */
+inline void raycasting_ray(
+  global const float* restrict frame, int x, int y, int width, int height, float* eye, float* dir)
+{
+  const float sx = 2.0f * ((float)x + 0.5f) / (float)width - 1.0f;
+  const float sy = 1.0f - 2.0f * ((float)y + 0.5f) / (float)height;
+  int c;
+  for (c = 0; c < 3; ++c) {
+    eye[c] = frame[c];
+    dir[c] = frame[9 + c] + sx * frame[3 + c] + sy * frame[6 + c];
+  }
+}
+
+
+/* Two planes whose intersection is the ray: normals n1 and n2, offsets d[0] and d[1]. */
+inline void raycasting_planes(const float* eye, const float* dir, float* n1, float* n2, float* d)
+{
+  if (fabs(dir[0]) > fabs(dir[1]) && fabs(dir[0]) > fabs(dir[2])) { /* avoid the largest component */
+    n1[0] = dir[1];
+    n1[1] = -dir[0];
+    n1[2] = 0.0f;
+  }
+  else {
+    n1[0] = 0.0f;
+    n1[1] = dir[2];
+    n1[2] = -dir[1];
+  }
+  raycasting_normalize(n1);
+  raycasting_cross(n1, dir, n2);
+  raycasting_normalize(n2);
+  d[0] = -raycasting_dot(n1, eye);
+  d[1] = -raycasting_dot(n2, eye);
+}
+
+
 /**
- * One work-item per pixel: the ray is the intersection of two planes (n1, n2),
- * and Newton solves for the patch parameters where both plane distances vanish,
- * starting from the center of every candidate binned to the pixel's tile.
+ * Newton from the center of a candidate (u0, u1, v0, v1) of a patch, where both plane
+ * distances vanish. Control points are homogeneous (X, W): the distance n.X/W + d of a
+ * rational patch vanishes where the polynomial n.X + d W does. Returns t of the point
+ * (u, v) along the ray, or a negative value if Newton did not converge within the patch
+ * or the point lies before tmin. Counts the steps.
  */
-kernel void raycasting(global uchar* restrict image, global const float* restrict points,
+inline float raycasting_newton(global const float* restrict cp, int pu, int pv, global const float* restrict dom,
+  const float* eye, const float* dir, const float* n1, const float* n2, const float* d, float tol, float tmin,
+  float* u, float* v, int* nsteps)
+{
+  float s[4], su[4], sv[4], result = -1.0f;
+  int it, c, done = 0; /* 1: converged, -1: singular */
+  *u = 0.5f * (dom[0] + dom[1]);
+  *v = 0.5f * (dom[2] + dom[3]);
+  for (it = 0; it < RAYCASTING_NITER; ++it) { /* fixed trip count: an early exit was miscompiled */
+    float f1, f2;
+    if (0 != done) continue;
+    ++*nsteps;
+    bezier_patch(cp, pu, pv, 4, *u, *v, s, su, sv);
+    f1 = raycasting_dot(n1, s) + d[0] * s[3];
+    f2 = raycasting_dot(n2, s) + d[1] * s[3];
+    if (fabs(f1) + fabs(f2) <= tol * s[3]) done = 1;
+    else {
+      const float j11 = raycasting_dot(n1, su) + d[0] * su[3], j12 = raycasting_dot(n1, sv) + d[0] * sv[3];
+      const float j21 = raycasting_dot(n2, su) + d[1] * su[3], j22 = raycasting_dot(n2, sv) + d[1] * sv[3];
+      const float det = j11 * j22 - j12 * j21;
+      if (0.0f != det) {
+        *u -= (f1 * j22 - f2 * j12) / det;
+        *v -= (j11 * f2 - j21 * f1) / det;
+        *u = (*u < -1.0f ? -1.0f : (*u > 2.0f ? 2.0f : *u)); /* keep diverging steps bounded */
+        *v = (*v < -1.0f ? -1.0f : (*v > 2.0f ? 2.0f : *v));
+      }
+      else done = -1;
+    }
+  }
+  if (1 == done && -RAYCASTING_SLACK <= *u && *u <= 1.0f + RAYCASTING_SLACK && -RAYCASTING_SLACK <= *v
+      && *v <= 1.0f + RAYCASTING_SLACK)
+  {
+    float q[3], t;
+    for (c = 0; c < 3; ++c) q[c] = s[c] / s[3] - eye[c];
+    t = raycasting_dot(q, dir) / raycasting_dot(dir, dir);
+    if (tmin < t) result = t;
+  }
+  return result;
+}
+
+
+/**
+ * One work-item per pixel: the nearest intersection of its ray found by Newton from every
+ * candidate binned to the pixel's tile. Writes the color and three floats of information:
+ * t (negative: none), Newton steps, and the intersected patch (negative: none).
+ */
+kernel void raycasting(global uchar* restrict image, global float* restrict info, global const float* restrict points,
   global const int* restrict patches, global const float* restrict materials,
   global const float* restrict domain, global const int* restrict patch,
   global const int* restrict offset, global const int* restrict items,
@@ -58,84 +141,36 @@ kernel void raycasting(global uchar* restrict image, global const float* restric
 {
   const int x = (int)get_global_id(0), y = (int)get_global_id(1);
   if (x < width && y < height) {
-    const float sx = 2.0f * ((float)x + 0.5f) / (float)width - 1.0f;
-    const float sy = 1.0f - 2.0f * ((float)y + 0.5f) / (float)height;
-    const float tol = frame[12], tmin = frame[13];
+    const float sy = 1.0f - 2.0f * ((float)y + 0.5f) / (float)height, tol = frame[12], tmin = frame[13];
     const int t = (y / tile) * ntiles_x + x / tile;
-    float eye[3], dir[3], n1[3], n2[3], s[3], su[3], sv[3], nrm[3], color[3];
-    float d1, d2, tbest = -1.0f, ubest = 0.0f, vbest = 0.0f, dd;
-    int c, k, it, best = -1;
-    for (c = 0; c < 3; ++c) {
-      eye[c] = frame[c];
-      dir[c] = frame[9 + c] + sx * frame[3 + c] + sy * frame[6 + c];
-    }
-    dd = raycasting_dot(dir, dir);
-    /* n1 perpendicular to the ray, avoiding its largest component */
-    if (fabs(dir[0]) > fabs(dir[1]) && fabs(dir[0]) > fabs(dir[2])) {
-      n1[0] = dir[1];
-      n1[1] = -dir[0];
-      n1[2] = 0.0f;
-    }
-    else {
-      n1[0] = 0.0f;
-      n1[1] = dir[2];
-      n1[2] = -dir[1];
-    }
-    raycasting_normalize(n1);
-    raycasting_cross(n1, dir, n2);
-    raycasting_normalize(n2);
-    d1 = -raycasting_dot(n1, eye);
-    d2 = -raycasting_dot(n2, eye);
+    float eye[3], dir[3], n1[3], n2[3], d[2], s[4], su[4], sv[4], nrm[3], color[3];
+    float tbest = -1.0f, ubest = 0.0f, vbest = 0.0f;
+    int c, k, best = -1, nsteps = 0;
+    raycasting_ray(frame, x, y, width, height, eye, dir);
+    raycasting_planes(eye, dir, n1, n2, d);
     for (k = offset[t]; k < offset[t + 1]; ++k) {
       const int cand = items[k];
       global const int* restrict const p = patches + 4 * patch[cand];
-      global const float* restrict const cp = points + 3 * p[0];
-      global const float* restrict const dom = domain + 4 * cand;
-      float u = 0.5f * (dom[0] + dom[1]), v = 0.5f * (dom[2] + dom[3]);
-      float f1 = 1.0f, f2 = 1.0f;
-      for (it = 0; it < RAYCASTING_NITER; ++it) {
-        float j11, j12, j21, j22, det;
-        bezier_patch(cp, p[1], p[2], 3, u, v, s, su, sv);
-        f1 = raycasting_dot(n1, s) + d1;
-        f2 = raycasting_dot(n2, s) + d2;
-        j11 = raycasting_dot(n1, su);
-        j12 = raycasting_dot(n1, sv);
-        j21 = raycasting_dot(n2, su);
-        j22 = raycasting_dot(n2, sv);
-        det = j11 * j22 - j12 * j21;
-        if (0.0f != det) {
-          u -= (f1 * j22 - f2 * j12) / det;
-          v -= (j11 * f2 - j21 * f1) / det;
-          u = (u < -1.0f ? -1.0f : (u > 2.0f ? 2.0f : u)); /* keep diverging steps bounded */
-          v = (v < -1.0f ? -1.0f : (v > 2.0f ? 2.0f : v));
-        }
-        else it = RAYCASTING_NITER;
-      }
-      if (-RAYCASTING_SLACK <= u && u <= 1.0f + RAYCASTING_SLACK && -RAYCASTING_SLACK <= v
-          && v <= 1.0f + RAYCASTING_SLACK)
-      {
-        bezier_patch(cp, p[1], p[2], 3, u, v, s, su, sv);
-        f1 = raycasting_dot(n1, s) + d1;
-        f2 = raycasting_dot(n2, s) + d2;
-        if (fabs(f1) + fabs(f2) <= tol) {
-          float q[3], tt;
-          for (c = 0; c < 3; ++c) q[c] = s[c] - eye[c];
-          tt = raycasting_dot(q, dir) / dd;
-          if (tmin < tt && (0 > best || tt < tbest)) {
-            tbest = tt;
-            ubest = u;
-            vbest = v;
-            best = cand;
-          }
-        }
+      float u, v;
+      const float tt = raycasting_newton(
+        points + 4 * p[0], p[1], p[2], domain + 4 * cand, eye, dir, n1, n2, d, tol, tmin, &u, &v, &nsteps);
+      if (0 <= tt && (0 > best || tt < tbest)) {
+        tbest = tt;
+        ubest = u;
+        vbest = v;
+        best = cand;
       }
     }
     if (0 <= best) { /* Phong shading, two-sided, with a light above the eye */
       global const int* restrict const p = patches + 4 * patch[best];
       global const float* restrict const m = materials + 10 * p[3];
-      float light[3], hdir[3], view[3], diff, spec;
-      bezier_patch(points + 3 * p[0], p[1], p[2], 3, ubest, vbest, s, su, sv);
-      raycasting_cross(su, sv, nrm);
+      float light[3], hdir[3], view[3], pu[3], pv[3], diff, spec;
+      bezier_patch(points + 4 * p[0], p[1], p[2], 4, ubest, vbest, s, su, sv);
+      for (c = 0; c < 3; ++c) { /* tangents of X/W, times W */
+        pu[c] = su[c] - s[c] / s[3] * su[3];
+        pv[c] = sv[c] - s[c] / s[3] * sv[3];
+      }
+      raycasting_cross(pu, pv, nrm);
       raycasting_normalize(nrm);
       for (c = 0; c < 3; ++c) view[c] = -dir[c];
       raycasting_normalize(view);
@@ -163,5 +198,8 @@ kernel void raycasting(global uchar* restrict image, global const float* restric
       image[4 * (y * width + x) + c] = (uchar)(255.0f * a + 0.5f);
     }
     image[4 * (y * width + x) + 3] = (uchar)255;
+    info[3 * (y * width + x) + 0] = (0 <= best ? tbest : -1.0f);
+    info[3 * (y * width + x) + 1] = (float)nsteps;
+    info[3 * (y * width + x) + 2] = (float)(0 <= best ? patch[best] : -1);
   }
 }

@@ -81,10 +81,13 @@ HEADERS := $(wildcard $(INCDIR)/*.h) $(GENHDR) \
            $(wildcard $(DEPDIR)/libxstream/opencl/*.h) \
            $(wildcard $(LIBXSROOT)/libxs/*.h) \
            $(LIBXS_SRCDEP) $(XSTREAM_SRCDEP)
-CSOURCS := $(SRCDIR)/raycasting.c $(SRCDIR)/raycasting_scene.c $(SRCDIR)/raycasting_cpu.c
+CSOURCS := $(SRCDIR)/raycasting.c $(SRCDIR)/raycasting_replay.c $(SRCDIR)/raycasting_scene.c \
+           $(SRCDIR)/raycasting_cpu.c $(SRCDIR)/raycasting_ref.c $(SRCDIR)/raycasting_cases.c
 COBJCTS := $(patsubst %,$(BLDDIR)/%,$(notdir $(CSOURCS:.c=-c.o)))
 OBJECTS := $(COBJCTS)
-XFILES := $(OUTDIR)/$(OUTNAME).x
+# objects of both programs, the sample and the replay of harvested cases
+SHARED := $(filter-out $(BLDDIR)/$(OUTNAME)-c.o $(BLDDIR)/$(OUTNAME)_replay-c.o,$(COBJCTS))
+XFILES := $(OUTDIR)/$(OUTNAME).x $(OUTDIR)/$(OUTNAME)_replay.x
 
 .PHONY: all
 all: $(XFILES)
@@ -96,8 +99,8 @@ compile: $(OBJECTS)
 $(GENHDR): $(KRNELS) $(wildcard $(DEPDIR)/libxstream/opencl/*.h) $(GENSCR) Makefile $(LIBXSROOT)/Makefile.inc
 	$(GENSCR) $(GENARG) $(KRNELS) $@
 
-$(OUTDIR)/$(OUTNAME).x: $(OUTDIR)/.make $(OBJECTS) $(XLIB) $(LIBXS)
-	$(LD) -o $@ $(OBJECTS) $(XLIB) $(LIBXS) $(SLDFLAGS) $(LDFLAGS) $(CLDFLAGS) $(LIBS)
+$(OUTDIR)/%.x: $(OUTDIR)/.make $(BLDDIR)/%-c.o $(SHARED) $(XLIB) $(LIBXS)
+	$(LD) -o $@ $(BLDDIR)/$*-c.o $(SHARED) $(XLIB) $(LIBXS) $(SLDFLAGS) $(LDFLAGS) $(CLDFLAGS) $(LIBS)
 
 $(BLDDIR)/%-c.o: $(SRCDIR)/%.c .state $(BLDDIR)/.make $(HEADERS) Makefile $(LIBXSROOT)/Makefile.inc
 	$(CC) $(DFLAGS) $(IFLAGS) $(CFLAGS) $(CTARGET) -c $< -o $@
@@ -109,6 +112,10 @@ $(BLDDIR)/raycasting_cpu-c.o: $(KRNELS)
 .PHONY: test
 test: $(XFILES)
 	RAYCASTING_CHECK=1 RAYCASTING_PREVIEW=0 $(OUTDIR)/$(OUTNAME).x $(TESTARG)
+	RAYCASTING_CHECK=1 RAYCASTING_PREVIEW=0 RAYCASTING_PNG= $(OUTDIR)/$(OUTNAME).x data/sphere.iv 128 96 2 3
+	RAYCASTING_REPARAM=8 RAYCASTING_HARVEST=$(BLDDIR)/test.cases RAYCASTING_PREVIEW=0 RAYCASTING_PNG= \
+	  $(OUTDIR)/$(OUTNAME).x data/sphere.iv 128 96 2 3
+	$(OUTDIR)/$(OUTNAME)_replay.x $(BLDDIR)/test.cases
 
 .PHONY: clean
 clean:
