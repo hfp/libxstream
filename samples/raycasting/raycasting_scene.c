@@ -59,6 +59,7 @@ typedef struct raycasting_parser_t {
   raycasting_array_t values, pool, uknots, vknots;
   int depth, nnames, coord_start, coord_count, material, nu, nv;
   const double* reparam;
+  int normalize;
 } raycasting_parser_t;
 
 
@@ -186,16 +187,26 @@ static int raycasting_material(raycasting_scene_t* scene)
 
 /* Appends patch (a, b) of a grid of Bezier patches; weights must be positive. */
 static int raycasting_append(raycasting_scene_t* scene, const double* grid, int nu, int pu, int pv, int a, int b,
-  int material, const double reparam[2]);
+  int material, const double reparam[2], int normalize);
 static int raycasting_append(raycasting_scene_t* scene, const double* grid, int nu, int pu, int pv, int a, int b,
-  int material, const double reparam[2])
+  int material, const double reparam[2], int normalize)
 {
   const int npoints = (pu + 1) * (pv + 1);
+  double cu = reparam[0], cv = reparam[1];
   int result = EXIT_SUCCESS, valid = 1, i, j, c;
   for (j = 0; j <= pv; ++j) {
     for (i = 0; i <= pu; ++i) {
       if (0 >= grid[RAYCASTING_POINT * ((size_t)(b * pv + j) * nu + (a * pu + i)) + 3]) valid = 0;
     }
+  }
+  if (0 != valid && 0 != normalize) { /* Moebius: weights times cu^i cv^j, end weights agree (geometric mean) */
+    double lu = 0, lv = 0;
+#define RAYCASTING_W(I, J) grid[RAYCASTING_POINT * ((size_t)(b * pv + (J)) * nu + (a * pu + (I))) + 3]
+    for (j = 0; j <= pv; ++j) lu += log(RAYCASTING_W(0, j) / RAYCASTING_W(pu, j));
+    for (i = 0; i <= pu; ++i) lv += log(RAYCASTING_W(i, 0) / RAYCASTING_W(i, pv));
+#undef RAYCASTING_W
+    if (0 < pu) cu = exp(lu / ((pv + 1) * (double)pu));
+    if (0 < pv) cv = exp(lv / ((pu + 1) * (double)pv));
   }
   if (0 != valid) {
     result = raycasting_grow((void**)&scene->points, &scene->maxpoints, RAYCASTING_POINT * scene->npoints,
@@ -212,7 +223,7 @@ static int raycasting_append(raycasting_scene_t* scene, const double* grid, int 
     for (j = 0; j <= pv; ++j) {
       for (i = 0; i <= pu; ++i) {
         const double* const src = grid + RAYCASTING_POINT * ((size_t)(b * pv + j) * nu + (a * pu + i));
-        const double scale = pow(reparam[0], i) * pow(reparam[1], j);
+        const double scale = pow(cu, i) * pow(cv, j);
         for (c = 0; c < RAYCASTING_POINT; ++c) dst[RAYCASTING_POINT * (j * (pu + 1) + i) + c] = (float)(scale * src[c]);
         for (c = 0; c < 3; ++c) {
           const float value = (float)(src[c] / src[3]);
@@ -294,7 +305,7 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
         else result = EXIT_FAILURE;
         for (j = 0; j < sv && EXIT_SUCCESS == result; ++j) {
           for (i = 0; i < su && EXIT_SUCCESS == result; ++i) {
-            result = raycasting_append(scene, tgrid, nu2, pu, pv, i, j, parser->material, reparam);
+            result = raycasting_append(scene, tgrid, nu2, pu, pv, i, j, parser->material, reparam, parser->normalize);
           }
         }
       }
@@ -450,7 +461,7 @@ static int raycasting_parse(raycasting_parser_t* parser, raycasting_scene_t* sce
 }
 
 
-int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2])
+int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize)
 {
   FILE* const file = fopen(filename, "rb");
   raycasting_parser_t* const parser = (raycasting_parser_t*)calloc(1, sizeof(raycasting_parser_t));
@@ -465,6 +476,7 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
     parser->lex.text = text;
     parser->lex.size = (size_t)size;
     parser->reparam = reparam;
+    parser->normalize = normalize;
     parser->material = raycasting_material(scene);
     if (0 <= parser->material) result = raycasting_parse(parser, scene);
     else result = EXIT_FAILURE;

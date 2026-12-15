@@ -221,6 +221,7 @@ int main(int argc, char* argv[])
   const char *const env_png = getenv("RAYCASTING_PNG"), *const env_check = getenv("RAYCASTING_CHECK");
   const char *const env_columns = getenv("COLUMNS"), *const env_reparam = getenv("RAYCASTING_REPARAM");
   const char *const env_harvest = getenv("RAYCASTING_HARVEST"), *const env_all = getenv("RAYCASTING_HARVEST_ALL");
+  const char* const env_normalize = getenv("RAYCASTING_NORMALIZE");
   const int harvest = ((NULL != env_harvest && '\0' != *env_harvest) ? 1 : 0), up = (NULL != env_up ? atoi(env_up) : 1);
   const int check = LIBXS_MAX(NULL != env_check ? atoi(env_check) : 0, 2 * harvest); /* harvesting compares */
   const int preview = (NULL != env_preview ? atoi(env_preview)
@@ -255,7 +256,9 @@ int main(int argc, char* argv[])
       result = EXIT_FAILURE;
     }
   }
-  if (EXIT_SUCCESS == result) result = raycasting_scene_load(&scene, filename, reparam);
+  if (EXIT_SUCCESS == result) {
+    result = raycasting_scene_load(&scene, filename, reparam, NULL != env_normalize ? atoi(env_normalize) : 1);
+  }
   else memset(&scene, 0, sizeof(scene));
   if (EXIT_SUCCESS == result) result = raycasting_bins_init(&bins, &scene, nsub, width, height, RAYCASTING_TILE);
   else memset(&bins, 0, sizeof(bins));

@@ -74,9 +74,10 @@ typedef struct raycasting_cases_t {
 
 /**
  * Reads the NURBS surfaces of an Open Inventor (ASCII) file as Bezier patches.
- * Every patch is reparametrized by weights times reparam[0]^i reparam[1]^j (same surface).
+ * Every patch is reparametrized by weights times reparam[0]^i reparam[1]^j (same surface),
+ * or normalized instead: weights times cu^i cv^j such that the end weights agree on average.
  */
-int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2]);
+int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize);
 void raycasting_scene_release(raycasting_scene_t* scene);
 
 /* Camera orbiting the scene: the angle (radians) turns about the up axis (0, 1, 2). */

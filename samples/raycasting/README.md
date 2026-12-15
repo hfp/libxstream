@@ -36,9 +36,14 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
 - `RAYCASTING_PREVIEW`: columns of a preview printed in 24-bit color (0: none;
   default: `COLUMNS` or 80 if the output is a terminal).
 - `RAYCASTING_UP`: axis that points up, 0 (x), 1 (y, default), or 2 (z).
+- `RAYCASTING_NORMALIZE=0`: keeps the parameters of the patches. By default,
+  every patch is reparametrized such that its end weights agree on average
+  (weights times cu^i cv^j), which spreads the candidates of the binning
+  evenly over the surface.
 - `RAYCASTING_REPARAM=rho[,sigma]`: reparametrizes every patch by weights
   times rho^i sigma^j (default: 1; sigma = rho). The surfaces stay the same,
   but the parameters of their points change, hence Newton's starting points.
+  The normalization undoes this, i.e., it needs `RAYCASTING_NORMALIZE=0`.
 - `RAYCASTING_CHECK=1`: renders every frame on the host as well, and fails if
   more than 1% of the pixels differ. `RAYCASTING_CHECK=2` also compares with
   the exact intersections: it reports the surface pixels Newton missed, the
