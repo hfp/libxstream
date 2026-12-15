@@ -1,0 +1,662 @@
+/******************************************************************************
+* Copyright (c) 2009-2026 Hans Pabst                                          *
+* Copyright (c) 2009-2026 Intel Corporation                                   *
+* This file is part of the LIBXSTREAM library.                                *
+*                                                                             *
+* For information on the license, see the LICENSE file.                       *
+* Further information: https://github.com/hfp/libxstream/                     *
+* SPDX-License-Identifier: BSD-3-Clause                                       *
+******************************************************************************/
+#include "raycasting.h"
+#include <libxs/libxs_math.h>
+#include <string.h>
+#include <ctype.h>
+
+#define RAYCASTING_TOKEN 256
+#define RAYCASTING_DEPTH 64
+#define RAYCASTING_NAMES 64
+/* knots closer than this (relative to the parameter range) are merged */
+#define RAYCASTING_KNOTTOL 1E-9
+/* largest number of control points of a candidate (sub-patch) */
+#define RAYCASTING_HULL ((RAYCASTING_MAXDEG + 1) * (RAYCASTING_MAXDEG + 1))
+
+
+typedef enum raycasting_node_t {
+  raycasting_node_other,
+  raycasting_node_separator,
+  raycasting_node_coord3,
+  raycasting_node_coord4,
+  raycasting_node_material,
+  raycasting_node_nurbs
+} raycasting_node_t;
+
+typedef struct raycasting_lexer_t {
+  const char* text;
+  size_t size, pos;
+  char token[RAYCASTING_TOKEN];
+  int kind, pending; /* kind: 0 (end), '{', '}', '[', ']', 'w' (word), or 's' (string) */
+} raycasting_lexer_t;
+
+typedef struct raycasting_frame_t {
+  raycasting_node_t kind;
+  int def, coord_start, coord_count, material;
+} raycasting_frame_t;
+
+typedef struct raycasting_name_t {
+  char name[RAYCASTING_TOKEN];
+  int material;
+} raycasting_name_t;
+
+typedef struct raycasting_array_t {
+  double* data;
+  int size, capacity;
+} raycasting_array_t;
+
+typedef struct raycasting_parser_t {
+  raycasting_lexer_t lex;
+  raycasting_frame_t stack[RAYCASTING_DEPTH];
+  raycasting_name_t names[RAYCASTING_NAMES];
+  raycasting_array_t values, pool, uknots, vknots;
+  int depth, nnames, coord_start, coord_count, material, nu, nv, rational;
+} raycasting_parser_t;
+
+
+static int raycasting_lex(raycasting_lexer_t* lex);
+static int raycasting_lex(raycasting_lexer_t* lex)
+{
+  if (0 == lex->pending) {
+    const char* const s = lex->text;
+    size_t i = lex->pos;
+    int n = 0;
+    while (i < lex->size && (0 != isspace((unsigned char)s[i]) || ',' == s[i] || '#' == s[i])) {
+      if ('#' == s[i]) {
+        while (i < lex->size && '\n' != s[i]) ++i;
+      }
+      else ++i;
+    }
+    if (i >= lex->size) lex->kind = 0;
+    else if ('{' == s[i] || '}' == s[i] || '[' == s[i] || ']' == s[i]) {
+      lex->kind = s[i];
+      ++i;
+    }
+    else if ('"' == s[i]) {
+      lex->kind = 's';
+      for (++i; i < lex->size && '"' != s[i]; ++i) {
+        if ('\\' == s[i] && i + 1 < lex->size) ++i;
+        if (n < RAYCASTING_TOKEN - 1) lex->token[n++] = s[i];
+      }
+      if (i < lex->size) ++i;
+    }
+    else {
+      lex->kind = 'w';
+      for (; i < lex->size && 0 == isspace((unsigned char)s[i]) && NULL == strchr(",{}[]\"#", s[i]); ++i) {
+        if (n < RAYCASTING_TOKEN - 1) lex->token[n++] = s[i];
+      }
+    }
+    lex->token[n] = '\0';
+    lex->pos = i;
+  }
+  else lex->pending = 0;
+  return lex->kind;
+}
+
+
+static int raycasting_array_push(raycasting_array_t* array, double value);
+static int raycasting_array_push(raycasting_array_t* array, double value)
+{
+  int result = EXIT_SUCCESS;
+  if (array->size == array->capacity) {
+    const int capacity = LIBXS_MAX(2 * array->capacity, 64);
+    double* const data = (double*)realloc(array->data, sizeof(double) * capacity);
+    if (NULL != data) {
+      array->data = data;
+      array->capacity = capacity;
+    }
+    else result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result) array->data[array->size++] = value;
+  return result;
+}
+
+
+/* Reads a bracketed list, or else count numbers, into parser->values. */
+static int raycasting_values(raycasting_parser_t* parser, int count);
+static int raycasting_values(raycasting_parser_t* parser, int count)
+{
+  raycasting_lexer_t* const lex = &parser->lex;
+  int result = EXIT_SUCCESS, kind = raycasting_lex(lex), i = 0;
+  char* end = NULL;
+  parser->values.size = 0;
+  if ('[' == kind) {
+    for (kind = raycasting_lex(lex); 'w' == kind && EXIT_SUCCESS == result; kind = raycasting_lex(lex)) {
+      result = raycasting_array_push(&parser->values, strtod(lex->token, &end));
+      if (EXIT_SUCCESS == result && '\0' != *end) result = EXIT_FAILURE;
+    }
+    if (']' != kind) result = EXIT_FAILURE;
+  }
+  else {
+    for (; i < count && 'w' == kind && EXIT_SUCCESS == result; ++i) {
+      result = raycasting_array_push(&parser->values, strtod(lex->token, &end));
+      if (EXIT_SUCCESS == result && '\0' != *end) result = EXIT_FAILURE;
+      if (i + 1 < count) kind = raycasting_lex(lex);
+    }
+    if (i < count) result = EXIT_FAILURE;
+  }
+  return result;
+}
+
+
+static int raycasting_grow(void** data, int* capacity, int size, int count, size_t typesize);
+static int raycasting_grow(void** data, int* capacity, int size, int count, size_t typesize)
+{
+  int result = EXIT_SUCCESS;
+  if (*capacity < size + count) {
+    const int n = LIBXS_MAX(2 * *capacity, size + count);
+    void* const p = realloc(*data, typesize * n);
+    if (NULL != p) {
+      *data = p;
+      *capacity = n;
+    }
+    else result = EXIT_FAILURE;
+  }
+  return result;
+}
+
+
+/* Default material of Open Inventor. */
+static int raycasting_material(raycasting_scene_t* scene);
+static int raycasting_material(raycasting_scene_t* scene)
+{
+  int result = raycasting_grow(
+    (void**)&scene->materials, &scene->maxmaterials, scene->nmaterials * RAYCASTING_MATERIAL, RAYCASTING_MATERIAL,
+    sizeof(float));
+  if (EXIT_SUCCESS == result) {
+    float* const m = scene->materials + scene->nmaterials * RAYCASTING_MATERIAL;
+    m[0] = m[1] = m[2] = 0.2f;
+    m[3] = m[4] = m[5] = 0.8f;
+    m[6] = m[7] = m[8] = 0.0f;
+    m[9] = 0.2f;
+    result = scene->nmaterials++;
+  }
+  else result = -1;
+  return result;
+}
+
+
+static int raycasting_append(raycasting_scene_t* scene, const double* grid, int nu, int pu, int pv, int a, int b, int material);
+static int raycasting_append(raycasting_scene_t* scene, const double* grid, int nu, int pu, int pv, int a, int b, int material)
+{
+  const int npoints = (pu + 1) * (pv + 1);
+  int result = raycasting_grow((void**)&scene->points, &scene->maxpoints, 3 * scene->npoints, 3 * npoints, sizeof(float));
+  if (EXIT_SUCCESS == result) {
+    result = raycasting_grow(
+      (void**)&scene->patches, &scene->maxpatches, RAYCASTING_PATCH * scene->npatches, RAYCASTING_PATCH, sizeof(int));
+  }
+  if (EXIT_SUCCESS == result) {
+    int* const patch = scene->patches + RAYCASTING_PATCH * scene->npatches;
+    float* const dst = scene->points + 3 * scene->npoints;
+    int i, j, c;
+    for (j = 0; j <= pv; ++j) {
+      for (i = 0; i <= pu; ++i) {
+        const double* const src = grid + 3 * ((size_t)(b * pv + j) * nu + (a * pu + i));
+        for (c = 0; c < 3; ++c) {
+          const float value = (float)src[c];
+          dst[3 * (j * (pu + 1) + i) + c] = value;
+          if (0 == scene->npatches && 0 == i && 0 == j) scene->lo[c] = scene->hi[c] = value;
+          else {
+            scene->lo[c] = LIBXS_MIN(scene->lo[c], value);
+            scene->hi[c] = LIBXS_MAX(scene->hi[c], value);
+          }
+        }
+      }
+    }
+    patch[0] = scene->npoints;
+    patch[1] = pu;
+    patch[2] = pv;
+    patch[3] = material;
+    scene->npoints += npoints;
+    ++scene->npatches;
+  }
+  return result;
+}
+
+
+/* Swaps the fast and the slow index of a grid of points (xyz). */
+static void raycasting_transpose(double* dst, const double* src, int nfast, int nslow);
+static void raycasting_transpose(double* dst, const double* src, int nfast, int nslow)
+{
+  int i, j;
+  for (j = 0; j < nslow; ++j) {
+    for (i = 0; i < nfast; ++i) {
+      memcpy(dst + 3 * ((size_t)i * nslow + j), src + 3 * ((size_t)j * nfast + i), sizeof(double) * 3);
+    }
+  }
+}
+
+
+/* B-spline to Bezier along the slow index of a grid (n rows of m points each), into a new grid. */
+static int raycasting_decompose(double** dst, int* nseg, const raycasting_array_t* knots, const double* src, int n, int m);
+static int raycasting_decompose(double** dst, int* nseg, const raycasting_array_t* knots, const double* src, int n, int m)
+{
+  const int p = knots->size - n - 1;
+  int result = libxs_bspline_bezier(NULL, nseg, knots->data, knots->size, src, n, 3 * m, RAYCASTING_KNOTTOL);
+  *dst = NULL;
+  if (EXIT_SUCCESS == result) {
+    *dst = (double*)malloc(sizeof(double) * 3 * m * (p * *nseg + 1));
+    if (NULL != *dst) result = libxs_bspline_bezier(*dst, nseg, knots->data, knots->size, src, n, 3 * m, RAYCASTING_KNOTTOL);
+    else result = EXIT_FAILURE;
+  }
+  return result;
+}
+
+
+/* Turns the current NURBS surface into Bezier patches (decomposed in v, then in u). */
+static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* scene);
+static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* scene)
+{
+  const int nu = parser->nu, nv = parser->nv, pu = parser->uknots.size - nu - 1, pv = parser->vknots.size - nv - 1;
+  double *vgrid = NULL, *tgrid = NULL, *ugrid = NULL;
+  int result = EXIT_SUCCESS, valid = 0, su = 0, sv = 0, i, j;
+  if (1 <= pu && RAYCASTING_MAXDEG >= pu && 1 <= pv && RAYCASTING_MAXDEG >= pv && 0 < nu && 0 < nv
+      && parser->coord_count >= nu * nv)
+  {
+    const double* const src = parser->pool.data + 3 * (size_t)parser->coord_start;
+    valid = (EXIT_SUCCESS == raycasting_decompose(&vgrid, &sv, &parser->vknots, src, nv, nu) ? 1 : 0);
+    if (0 != valid) {
+      const int nv2 = pv * sv + 1;
+      tgrid = (double*)malloc(sizeof(double) * 3 * nu * nv2);
+      if (NULL != tgrid) {
+        raycasting_transpose(tgrid, vgrid, nu, nv2); /* u becomes the slow index */
+        valid = (EXIT_SUCCESS == raycasting_decompose(&ugrid, &su, &parser->uknots, tgrid, nu, nv2) ? 1 : 0);
+      }
+      else result = EXIT_FAILURE;
+      if (0 != valid && EXIT_SUCCESS == result) {
+        const int nu2 = pu * su + 1;
+        free(tgrid);
+        tgrid = (double*)malloc(sizeof(double) * 3 * nu2 * nv2);
+        if (NULL != tgrid) raycasting_transpose(tgrid, ugrid, nv2, nu2); /* back to u fastest */
+        else result = EXIT_FAILURE;
+        for (j = 0; j < sv && EXIT_SUCCESS == result; ++j) {
+          for (i = 0; i < su && EXIT_SUCCESS == result; ++i) {
+            result = raycasting_append(scene, tgrid, nu2, pu, pv, i, j, parser->material);
+          }
+        }
+      }
+    }
+  }
+  if (EXIT_SUCCESS == result && 0 == valid) {
+    fprintf(stderr, "WARN: NurbsSurface skipped (unclamped, degree, or control points)\n");
+  }
+  free(vgrid);
+  free(tgrid);
+  free(ugrid);
+  return result;
+}
+
+
+static int raycasting_field(raycasting_parser_t* parser, raycasting_scene_t* scene, raycasting_node_t kind, const char name[]);
+static int raycasting_field(raycasting_parser_t* parser, raycasting_scene_t* scene, raycasting_node_t kind, const char name[])
+{
+  int result = EXIT_SUCCESS, i, c;
+  if ((raycasting_node_coord3 == kind || raycasting_node_coord4 == kind) && 0 == strcmp("point", name)) {
+    const int dim = (raycasting_node_coord3 == kind ? 3 : 4);
+    result = raycasting_values(parser, dim);
+    if (EXIT_SUCCESS == result) {
+      const int n = parser->values.size / dim;
+      parser->coord_start = parser->pool.size / 3;
+      parser->coord_count = n;
+      for (i = 0; i < n && EXIT_SUCCESS == result; ++i) {
+        const double* const v = parser->values.data + (size_t)dim * i;
+        const double w = (4 == dim ? v[3] : 1.0); /* rational surfaces are approximated */
+        if (1.0 != w) parser->rational = 1;
+        for (c = 0; c < 3 && EXIT_SUCCESS == result; ++c) result = raycasting_array_push(&parser->pool, v[c] / w);
+      }
+    }
+  }
+  else if (raycasting_node_material == kind) {
+    float* const m = scene->materials + parser->material * RAYCASTING_MATERIAL;
+    const char* const fields[] = {"ambientColor", "diffuseColor", "specularColor", "shininess"};
+    for (i = 0; i < 4; ++i) {
+      if (0 == strcmp(fields[i], name)) {
+        const int n = (3 > i ? 3 : 1);
+        result = raycasting_values(parser, n);
+        for (c = 0; c < n && c < parser->values.size && EXIT_SUCCESS == result; ++c) {
+          m[3 * i + c] = (float)parser->values.data[c];
+        }
+      }
+    }
+  }
+  else if (raycasting_node_nurbs == kind) {
+    if (0 == strcmp("numUControlPoints", name) || 0 == strcmp("numVControlPoints", name)) {
+      result = raycasting_values(parser, 1);
+      if (EXIT_SUCCESS == result) {
+        if ('U' == name[3]) parser->nu = (int)parser->values.data[0];
+        else parser->nv = (int)parser->values.data[0];
+      }
+    }
+    else if (0 == strcmp("uKnotVector", name) || 0 == strcmp("vKnotVector", name)) {
+      raycasting_array_t* const knots = ('u' == name[0] ? &parser->uknots : &parser->vknots);
+      result = raycasting_values(parser, 1);
+      knots->size = 0;
+      for (i = 0; i < parser->values.size && EXIT_SUCCESS == result; ++i) {
+        result = raycasting_array_push(knots, parser->values.data[i]);
+      }
+    }
+  }
+  return result;
+}
+
+
+static int raycasting_node(raycasting_parser_t* parser, raycasting_scene_t* scene, const char name[], int def);
+static int raycasting_node(raycasting_parser_t* parser, raycasting_scene_t* scene, const char name[], int def)
+{
+  int result = (RAYCASTING_DEPTH > parser->depth ? EXIT_SUCCESS : EXIT_FAILURE);
+  if (EXIT_SUCCESS == result) {
+    raycasting_frame_t* const frame = parser->stack + parser->depth++;
+    frame->kind = raycasting_node_other;
+    frame->def = def;
+    frame->coord_start = parser->coord_start;
+    frame->coord_count = parser->coord_count;
+    frame->material = parser->material;
+    if (0 == strcmp("Separator", name)) frame->kind = raycasting_node_separator;
+    else if (0 == strcmp("Coordinate3", name)) frame->kind = raycasting_node_coord3;
+    else if (0 == strcmp("Coordinate4", name)) frame->kind = raycasting_node_coord4;
+    else if (0 == strcmp("NurbsSurface", name)) {
+      frame->kind = raycasting_node_nurbs;
+      parser->nu = parser->nv = parser->uknots.size = parser->vknots.size = 0;
+    }
+    else if (0 == strcmp("Material", name)) {
+      const int material = raycasting_material(scene);
+      frame->kind = raycasting_node_material;
+      if (0 <= material) parser->material = material;
+      else result = EXIT_FAILURE;
+    }
+  }
+  return result;
+}
+
+
+static int raycasting_close(raycasting_parser_t* parser, raycasting_scene_t* scene);
+static int raycasting_close(raycasting_parser_t* parser, raycasting_scene_t* scene)
+{
+  int result = (0 < parser->depth ? EXIT_SUCCESS : EXIT_FAILURE);
+  if (EXIT_SUCCESS == result) {
+    const raycasting_frame_t* const frame = parser->stack + --parser->depth;
+    if (raycasting_node_nurbs == frame->kind) result = raycasting_nurbs(parser, scene);
+    if (0 <= frame->def) parser->names[frame->def].material = parser->material;
+    if (raycasting_node_separator == frame->kind) {
+      parser->coord_start = frame->coord_start;
+      parser->coord_count = frame->coord_count;
+      parser->material = frame->material;
+    }
+  }
+  return result;
+}
+
+
+static int raycasting_parse(raycasting_parser_t* parser, raycasting_scene_t* scene);
+static int raycasting_parse(raycasting_parser_t* parser, raycasting_scene_t* scene)
+{
+  raycasting_lexer_t* const lex = &parser->lex;
+  int result = EXIT_SUCCESS, def = -1, kind, i;
+  char word[RAYCASTING_TOKEN];
+  for (kind = raycasting_lex(lex); 0 != kind && EXIT_SUCCESS == result; kind = raycasting_lex(lex)) {
+    if ('w' == kind) {
+      strcpy(word, lex->token);
+      kind = raycasting_lex(lex);
+      if (0 == strcmp("DEF", word) && 'w' == kind && RAYCASTING_NAMES > parser->nnames) {
+        def = parser->nnames++;
+        strcpy(parser->names[def].name, lex->token);
+        parser->names[def].material = -1;
+      }
+      else if (0 == strcmp("USE", word) && 'w' == kind) {
+        for (i = 0; i < parser->nnames; ++i) {
+          if (0 == strcmp(parser->names[i].name, lex->token) && 0 <= parser->names[i].material) {
+            parser->material = parser->names[i].material;
+          }
+        }
+      }
+      else if ('{' == kind) {
+        result = raycasting_node(parser, scene, word, def);
+        def = -1;
+      }
+      else {
+        lex->pending = 1;
+        if (0 < parser->depth) result = raycasting_field(parser, scene, parser->stack[parser->depth - 1].kind, word);
+      }
+    }
+    else if ('}' == kind) result = raycasting_close(parser, scene);
+    else if ('[' == kind) { /* value of a field that is not read */
+      while (0 != kind && ']' != kind) kind = raycasting_lex(lex);
+    }
+  }
+  if (EXIT_SUCCESS == result && 0 != parser->depth) result = EXIT_FAILURE;
+  return result;
+}
+
+
+int raycasting_scene_load(raycasting_scene_t* scene, const char filename[])
+{
+  FILE* const file = fopen(filename, "rb");
+  raycasting_parser_t* const parser = (raycasting_parser_t*)calloc(1, sizeof(raycasting_parser_t));
+  char* text = NULL;
+  long size = -1;
+  int result = ((NULL != file && NULL != parser && NULL != scene) ? EXIT_SUCCESS : EXIT_FAILURE);
+  if (NULL != scene) memset(scene, 0, sizeof(*scene));
+  if (EXIT_SUCCESS == result && 0 == fseek(file, 0, SEEK_END)) size = ftell(file);
+  if (0 < size && 0 == fseek(file, 0, SEEK_SET)) text = (char*)malloc(size);
+  if (NULL != text && (size_t)size == fread(text, 1, size, file)) {
+    parser->lex.text = text;
+    parser->lex.size = (size_t)size;
+    parser->material = raycasting_material(scene);
+    if (0 <= parser->material) result = raycasting_parse(parser, scene);
+    else result = EXIT_FAILURE;
+  }
+  else result = EXIT_FAILURE;
+  if (EXIT_SUCCESS == result && 0 == scene->npatches) result = EXIT_FAILURE;
+  if (EXIT_SUCCESS == result && 0 != parser->rational) fprintf(stderr, "WARN: rational surfaces are approximated\n");
+  if (EXIT_SUCCESS != result) {
+    fprintf(stderr, "ERROR: cannot read NURBS surfaces from \"%s\"\n", filename);
+    raycasting_scene_release(scene);
+  }
+  if (NULL != parser) {
+    free(parser->values.data);
+    free(parser->pool.data);
+    free(parser->uknots.data);
+    free(parser->vknots.data);
+    free(parser);
+  }
+  if (NULL != file) fclose(file);
+  free(text);
+  return result;
+}
+
+
+void raycasting_scene_release(raycasting_scene_t* scene)
+{
+  if (NULL != scene) {
+    free(scene->points);
+    free(scene->patches);
+    free(scene->materials);
+    memset(scene, 0, sizeof(*scene));
+  }
+}
+
+
+void raycasting_camera(float frame[], const raycasting_scene_t* scene, double angle, int up, int width, int height)
+{
+  const double fov = 40.0 * 3.14159265358979323846 / 180.0, elevation = 20.0 * 3.14159265358979323846 / 180.0;
+  const double t = tan(0.5 * fov), aspect = (double)width / height;
+  const int a = (up % 3 + 3) % 3, b = (a + 1) % 3, c = (a + 2) % 3;
+  double center[3], eye[3], fwd[3], right[3], vup[3], ext = 0, len;
+  int i;
+  for (i = 0; i < 3; ++i) {
+    const double d = scene->hi[i] - scene->lo[i];
+    center[i] = 0.5 * (scene->hi[i] + scene->lo[i]);
+    ext += d * d;
+  }
+  ext = 0.5 * sqrt(ext); /* radius of the bounding sphere */
+  len = 1.05 * ext / sin(0.5 * fov);
+  eye[a] = center[a] + len * sin(elevation);
+  eye[b] = center[b] + len * cos(elevation) * sin(angle);
+  eye[c] = center[c] + len * cos(elevation) * cos(angle);
+  for (i = 0; i < 3; ++i) fwd[i] = (center[i] - eye[i]) / len;
+  vup[0] = vup[1] = vup[2] = 0;
+  vup[a] = 1;
+  right[0] = fwd[1] * vup[2] - fwd[2] * vup[1];
+  right[1] = fwd[2] * vup[0] - fwd[0] * vup[2];
+  right[2] = fwd[0] * vup[1] - fwd[1] * vup[0];
+  len = sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
+  for (i = 0; i < 3; ++i) right[i] /= len;
+  vup[0] = right[1] * fwd[2] - right[2] * fwd[1];
+  vup[1] = right[2] * fwd[0] - right[0] * fwd[2];
+  vup[2] = right[0] * fwd[1] - right[1] * fwd[0];
+  for (i = 0; i < 3; ++i) {
+    frame[0 + i] = (float)eye[i];
+    frame[3 + i] = (float)(right[i] * t * aspect);
+    frame[6 + i] = (float)(vup[i] * t);
+    frame[9 + i] = (float)fwd[i];
+  }
+  frame[12] = (float)(1E-5 * ext); /* Newton tolerance (distance to the ray) */
+  frame[13] = (float)(1E-4 * ext); /* t_min */
+  frame[14] = frame[15] = 0;
+}
+
+
+int raycasting_bins_init(
+  raycasting_bins_t* bins, const raycasting_scene_t* scene, int nsub, int width, int height, int tile)
+{
+  const int ncandidates = scene->npatches * nsub * nsub;
+  int result = ((NULL != bins && 0 < nsub && 0 < tile) ? EXIT_SUCCESS : EXIT_FAILURE), p, i, j, k;
+  double x[3 * RAYCASTING_HULL];
+  if (NULL != bins) memset(bins, 0, sizeof(*bins));
+  if (EXIT_SUCCESS == result) {
+    bins->tile = tile;
+    bins->ntiles_x = (width + tile - 1) / tile;
+    bins->ntiles_y = (height + tile - 1) / tile;
+    bins->ncandidates = ncandidates;
+    bins->nhull = RAYCASTING_HULL * 3;
+    bins->domain = (float*)malloc(sizeof(float) * RAYCASTING_DOMAIN * ncandidates);
+    bins->patch = (int*)malloc(sizeof(int) * ncandidates);
+    bins->hull = (float*)malloc(sizeof(float) * bins->nhull * ncandidates);
+    bins->offset = (int*)malloc(sizeof(int) * (bins->ntiles_x * bins->ntiles_y + 1));
+    if (NULL == bins->domain || NULL == bins->patch || NULL == bins->hull || NULL == bins->offset) result = EXIT_FAILURE;
+  }
+  for (p = 0, k = 0; p < scene->npatches && EXIT_SUCCESS == result; ++p) {
+    const int* const patch = scene->patches + RAYCASTING_PATCH * p;
+    const int pu = patch[1], pv = patch[2], n = (pu + 1) * (pv + 1);
+    for (j = 0; j < nsub; ++j) {
+      for (i = 0; i < nsub; ++i, ++k) {
+        const double u0 = (double)i / nsub, u1 = (double)(i + 1) / nsub;
+        const double v0 = (double)j / nsub, v1 = (double)(j + 1) / nsub;
+        float* const hull = bins->hull + (size_t)bins->nhull * k;
+        int r, q;
+        bins->domain[RAYCASTING_DOMAIN * k + 0] = (float)u0;
+        bins->domain[RAYCASTING_DOMAIN * k + 1] = (float)u1;
+        bins->domain[RAYCASTING_DOMAIN * k + 2] = (float)v0;
+        bins->domain[RAYCASTING_DOMAIN * k + 3] = (float)v1;
+        bins->patch[k] = p;
+        for (q = 0; q < 3 * n; ++q) x[q] = scene->points[3 * patch[0] + q];
+        for (r = 0; r <= pv; ++r) libxs_bezier_segment(x + 3 * r * (pu + 1), x + 3 * r * (pu + 1), pu, 3, u0, u1);
+        libxs_bezier_segment(x, x, pv, 3 * (pu + 1), v0, v1); /* whole rows as the points of a curve */
+        for (q = 0; q < 3 * n; ++q) hull[q] = (float)x[q];
+        for (; q < 3 * RAYCASTING_HULL; ++q) hull[q] = (float)x[q % 3]; /* pad lower degrees */
+      }
+    }
+  }
+  if (EXIT_SUCCESS != result) raycasting_bins_release(bins);
+  return result;
+}
+
+
+/* Pixel bounds of a candidate, or 0 if it is off-screen; behind the eye means the whole screen. */
+static int raycasting_bounds(const float hull[], int n, const float frame[], int width, int height, int bounds[4]);
+static int raycasting_bounds(const float hull[], int n, const float frame[], int width, int height, int bounds[4])
+{
+  const float* const eye = frame;
+  const float* const right = frame + 3;
+  const float* const up = frame + 6;
+  const float* const fwd = frame + 9;
+  const double rr = right[0] * right[0] + right[1] * right[1] + right[2] * right[2];
+  const double uu = up[0] * up[0] + up[1] * up[1] + up[2] * up[2];
+  double x0 = 1E30, x1 = -1E30, y0 = 1E30, y1 = -1E30;
+  int result = 1, i;
+  for (i = 0; i < n && 0 != result; ++i) {
+    const double qx = hull[3 * i] - eye[0], qy = hull[3 * i + 1] - eye[1], qz = hull[3 * i + 2] - eye[2];
+    const double z = qx * fwd[0] + qy * fwd[1] + qz * fwd[2];
+    if (z > frame[13]) {
+      const double fx = (qx * right[0] + qy * right[1] + qz * right[2]) / (z * rr);
+      const double fy = (qx * up[0] + qy * up[1] + qz * up[2]) / (z * uu);
+      x0 = LIBXS_MIN(x0, fx);
+      x1 = LIBXS_MAX(x1, fx);
+      y0 = LIBXS_MIN(y0, fy);
+      y1 = LIBXS_MAX(y1, fy);
+    }
+    else result = -1;
+  }
+  if (0 < result) {
+    bounds[0] = (int)floor((x0 + 1) * 0.5 * width - 0.5);
+    bounds[1] = (int)ceil((x1 + 1) * 0.5 * width - 0.5);
+    bounds[2] = (int)floor((1 - y1) * 0.5 * height - 0.5);
+    bounds[3] = (int)ceil((1 - y0) * 0.5 * height - 0.5);
+    if (0 > bounds[1] || width <= bounds[0] || 0 > bounds[3] || height <= bounds[2]) result = 0;
+  }
+  else {
+    bounds[0] = bounds[2] = 0;
+    bounds[1] = width - 1;
+    bounds[3] = height - 1;
+    result = 1;
+  }
+  if (0 != result) {
+    bounds[0] = LIBXS_MAX(bounds[0], 0);
+    bounds[1] = LIBXS_MIN(bounds[1], width - 1);
+    bounds[2] = LIBXS_MAX(bounds[2], 0);
+    bounds[3] = LIBXS_MIN(bounds[3], height - 1);
+  }
+  return result;
+}
+
+
+int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int width, int height)
+{
+  const int ntiles = bins->ntiles_x * bins->ntiles_y;
+  int result = EXIT_SUCCESS, pass, k, t, x, y, bounds[4];
+  int* const offset = bins->offset;
+  for (pass = 0; pass < 2 && EXIT_SUCCESS == result; ++pass) {
+    if (0 == pass) memset(offset, 0, sizeof(int) * (ntiles + 1));
+    for (k = 0; k < bins->ncandidates; ++k) {
+      if (0 != raycasting_bounds(bins->hull + (size_t)bins->nhull * k, bins->nhull / 3, frame, width, height, bounds)) {
+        for (y = bounds[2] / bins->tile; y <= bounds[3] / bins->tile; ++y) {
+          for (x = bounds[0] / bins->tile; x <= bounds[1] / bins->tile; ++x) {
+            t = y * bins->ntiles_x + x;
+            if (0 == pass) ++offset[t + 1];
+            else bins->items[offset[t]++] = k;
+          }
+        }
+      }
+    }
+    if (0 == pass) {
+      for (t = 0; t < ntiles; ++t) offset[t + 1] += offset[t];
+      bins->nitems = offset[ntiles];
+      result = raycasting_grow((void**)&bins->items, &bins->maxitems, 0, LIBXS_MAX(bins->nitems, 1), sizeof(int));
+    }
+    else { /* filling advanced each offset to the next tile's: shift back */
+      for (t = ntiles; 0 < t; --t) offset[t] = offset[t - 1];
+      offset[0] = 0;
+    }
+  }
+  return result;
+}
+
+
+void raycasting_bins_release(raycasting_bins_t* bins)
+{
+  if (NULL != bins) {
+    free(bins->domain);
+    free(bins->patch);
+    free(bins->hull);
+    free(bins->offset);
+    free(bins->items);
+    memset(bins, 0, sizeof(*bins));
+  }
+}

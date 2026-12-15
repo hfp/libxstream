@@ -1,0 +1,6 @@
+raycasting_kernels.h
+/*.png
+# not public: the 2006 code, and scene formats the sample does not read
+/legacy/
+/data/*.pfa
+/data/*.wrl
