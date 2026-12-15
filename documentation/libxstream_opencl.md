@@ -223,7 +223,7 @@ A `device` row combines every kernel and every transfer, states how many of each
 
 ## SYRK Device
 
-`libxstream/libxstream_syrk.h` is a device of [LIBXS' SYRK and SYR2K](https://github.com/hfp/libxs/blob/main/documentation/libxs_syrk.md) (`libxs_syrk_device_t`): the panels of a plan run on the active device, local or distributed, while LIBXS keeps the algorithm (and MPI). The device offers the weighted form C := alpha\*op(A)\*diag(d)\*op(A)^T + beta\*C, and keeps A on the device across calls if asked to.
+`libxstream/libxstream_syrk.h` is a device of [LIBXS' SYRK and SYR2K](https://github.com/hfp/libxs/blob/main/documentation/libxs_syrk.md) (`libxs_syrk_device_t`): the panels of a plan run on the active device, local or distributed, while LIBXS keeps the algorithm (and MPI). The device offers the weighted form C := alpha\*op(A)\*diag(d)\*op(A)^T + beta\*C, and keeps A and B on the device across calls if asked to (`libxstream_syrk_resident`, where the caller promises that neither changes; copied for every update otherwise).
 
 ```C
 libxstream_syrk_t* ctx;
@@ -233,7 +233,10 @@ libxstream_syrk_device(ctx, &device);
 shape.device = &device;              /* libxs_syrk_shape_t, also with shape.dist */
 libxs_syrk_dispatch(&plan, &shape);
 libxstream_syrk_weights(ctx, d);     /* optional, per call */
+libxstream_syrk_resident(ctx, 1);    /* optional, A and B stay on the device */
 libxs_syrk(&plan, alpha, a, NULL, beta, c);
+libxs_syrk_release(&plan);
+libxstream_syrk_destroy(ctx);        /* after every plan that uses it */
 ```
 
 Where the [device BLAS](#device-blas) serves the device, a panel is a SYRK of its diagonal block and a GEMM of the rest, with weights applied as A\*diag(sqrt(d)) (`dgmm`). SYR2K, a negative weight, or `LIBXSTREAM_SYRK_BLAS=0` take the own kernel (`src/kernels/libxstream_syrk.cl`), which is built once per process for every plan's shape (transposition, weights, and leading dimensions are hard-coded) and computes a panel through local memory in blocks of 64x64 (16x16 work-items with 4x4 elements each, contiguous and read as vectors in single precision; Intel: SIMD16 with 128 registers), staged by 16-byte loads; in single precision on Intel with 2D block reads (`cl_intel_subgroup_2d_block_io`), sub-groups read 8 steps of k of their rows at once (`trans='N'` by plain and `trans='T'` by transposing reads, with a pitch of 16 bytes, else as before; in double precision only with `trans='T'` if built with `-DLIBXSTREAM_SYRK_KV=2`); and splits k into slices for about four work-groups per compute unit (summed in a fixed order, at least 1024 deep); the host merges the panel's triangle into C. A panel the device cannot compute (e.g., no fp64) is declined, and LIBXS computes it on the host. `libxstream_syrk_backend` tells what computed the panels, and the [SYRK sample](samples/libxstream_syrk.md) is its benchmark.

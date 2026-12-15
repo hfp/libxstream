@@ -216,23 +216,27 @@ int libxstream_mem_copy_h2d(const void* host_mem, void* dev_mem,
                             size_t nbytes, libxstream_stream_t* stream);
 int libxstream_mem_copy_d2h(const void* dev_mem, void* host_mem,
                             size_t nbytes, libxstream_stream_t* stream);
-int libxstream_mem_copy_d2d(const void* src, void* dst,
+int libxstream_mem_copy_d2d(const void* devmem_src, void* devmem_dst,
                             size_t nbytes, libxstream_stream_t* stream);
 int libxstream_mem_zero(void* dev_mem, size_t offset, size_t nbytes,
                         libxstream_stream_t* stream);
-int libxstream_mem_offset(void** dev_mem, void* other, size_t offset);
+int libxstream_mem_offset(void** dev_mem, void* other, size_t lb);
 int libxstream_mem_info(size_t* mem_free, size_t* mem_total);
 int libxstream_mem_host_device_accessible(void);
+int libxstream_mem_pooled(void);
 int libxstream_mem_host_pin(void* host_mem, size_t nbytes);
 int libxstream_mem_host_unpin(void* host_mem);
 ```
 
 `libxstream_stream_set_profiling` enables event timestamps on a stream.
-`libxstream_mem_offset` yields device memory `offset` bytes past `other`.
+`libxstream_mem_offset` yields device memory `lb` bytes past `other`.
 `libxstream_mem_info` reports free and total memory of the active device.
 `libxstream_mem_host_device_accessible` tells whether a kernel may read
 memory from `libxstream_mem_host_allocate` directly (requires an active
-device). `libxstream_mem_host_pin` declares a host range the application
+device). `libxstream_mem_pooled` tells which allocations the library pools
+(bit 0: `libxstream_mem_host_allocate`, bit 1: `libxstream_mem_allocate`, the
+latter requires an active device), so that a pool of the caller would not hold
+the same memory twice. `libxstream_mem_host_pin` declares a host range the application
 allocated for faster transfers, see
 [Host Registration](documentation/libxstream_opencl.md#host-registration).
 
