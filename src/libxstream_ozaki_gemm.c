@@ -626,9 +626,7 @@ LIBXSTREAM_API size_t libxstream_ozaki_scratch_size(const libxstream_ozaki_t* ct
   result += LIBXS_UP2((size_t)ctx->nmoduli * (M + tm) * (K + tm), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
   result += LIBXS_UP2((size_t)ctx->nmoduli * (K + tm) * (N + tn), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
   result += LIBXS_UP2(((size_t)(M + tm) + (N + tn)) * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
-  if (0 != ctx->unfuse) {
-    result += LIBXS_UP2((size_t)ctx->nmoduli * (M + tm) * (N + tn), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
-  }
+  result += LIBXS_UP2((size_t)ctx->nmoduli * (M + tm) * (N + tn), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
   return result;
 }
 
@@ -1021,8 +1019,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
   /**
    * CRT GEMM path (Scheme 2): preprocesses the entire K into dense per-modulus residue
    * matrices, then runs one kernel per tile that loops over all moduli internally (full-K
-   * matrix-engine GEMM, Garner and Horner; the reconstruction in a second kernel under
-   * LIBXSTREAM_OZAKI_UNFUSE).
+   * matrix-engine GEMM), and a second kernel for the reconstruction (Garner and Horner).
    */
   else if (NULL != ctx->crt_registry && 0 < K) {
     const libxstream_ozaki_crt_variant_t* const crt_var = libxstream_ozaki_crt_variant(ctx, ctx->nmoduli);
@@ -1053,10 +1050,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     /* K padded to the depth the specialization stages, since its K-loop has no tail. */
     const int ku_bk = ((0 != ctx->wgmma) ? libxstream_ozaki_wgmma_depth(ctx, tm, tn, NULL, NULL) : ctx->ku) * bk_pre;
     /* K-chunk (LIBXSTREAM_OZAKI_KCHUNK): whole K-steps, never below a padded K's 64 */
-    const int k_chunk_req = (0 < ctx->kchunk && 0 != ctx->unfuse)
+    const int k_chunk_req = (0 < ctx->kchunk)
                             ? LIBXS_UP(LIBXS_MAX(ctx->kchunk, 64), ku_bk) : 0;
     /* Past the accumulator's window, chunks it holds: the last takes the remainder, below two chunks. */
-    const int k_chunk_max = (0 < ctx->kwindow && 0 != ctx->unfuse)
+    const int k_chunk_max = (0 < ctx->kwindow)
                             ? LIBXS_MAX((ctx->kwindow / 2) / ku_bk * ku_bk, ku_bk) : 0;
     const int k_chunk = (0 != k_chunk_max && (0 == k_chunk_req || k_chunk_max < k_chunk_req)) ? k_chunk_max : k_chunk_req;
     int k_grp_pad = LIBXS_UP(k_grp_max, ku_bk);
@@ -1178,9 +1175,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       if (0 == cache_hit_b && 0 == cacheable_b) {
         need += LIBXS_UP2(bs_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expb_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       }
-      if (0 != ctx->unfuse) {
-        need += LIBXS_UP2((size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn * res_esz, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
-      }
+      need += LIBXS_UP2((size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn * res_esz, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (0 != ctx->tzdetect) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (1 < ctx->certify) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (0 != grade_built) need += LIBXS_UP2(sizeof(grade_a) + sizeof(grade_b) + sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
@@ -1243,14 +1238,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0);
     }
     /**
-     * Residue planes for the unfused reconstruction: one byte per modulus and per
+     * Residue planes for the reconstruction: one byte per modulus and per
      * output of the tile grid (two with moduli of 9 bits), which the GEMM writes and
      * gemm_crt_reduce reads.
      * Padded to whole tiles so every work-item stores unconditionally, and sized
      * per panel because the reduce kernel derives the plane stride from the extent
      * it is launched with. Never cached: it is scratch between two kernels.
      */
-    if (EXIT_SUCCESS == result && 0 != ctx->unfuse) {
+    if (EXIT_SUCCESS == result) {
       result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_res,
         (size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn * res_esz, 0);
     }
@@ -2117,7 +2112,7 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
            * (LIBXSTREAM_OZAKI_LDS=1), on a tile whose bands split evenly between its warps.
            */
           const int ntm = tm / (LIBXSTREAM_OZAKI_XMX_M(ctx) * rtm), ntn = tn / (LIBXSTREAM_OZAKI_XMX_N(ctx) * rtn);
-          if (0 != ctx->unfuse && 1 == ctx->pb && 1 < ntm * ntn && 0 == (rtm % ntn) && 0 == (rtn % ntm)
+          if (1 < ntm * ntn && 0 == (rtm % ntn) && 0 == (rtn % ntm)
             && ((0 != ctx->amd_mfma && 8 <= rtm * rtn) || (0 != ctx->nv_lds && 0 != ctx->nv_mma && 0 == ctx->use_bf16)))
           {
             lds = (0 != ctx->amd_dma) ? 2 : 1;
@@ -2136,11 +2131,9 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
             libxstream_opencl_kernel_query(program, "gemm_crt_fused", &newset.kern_fused);
             newset.lds = lds;
             newset.nmoduli = nmoduli;
-            if (0 != ctx->unfuse) {
-              /* Both or neither: a GEMM that only wrote residues would leave C stale. */
-              if (EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "gemm_crt_reduce", &newset.kern_reduce)) {
-                newset.kern_fused = NULL;
-              }
+            /* Both or neither: a GEMM that only wrote residues would leave C stale. */
+            if (EXIT_SUCCESS != libxstream_opencl_kernel_query(program, "gemm_crt_reduce", &newset.kern_reduce)) {
+              newset.kern_fused = NULL;
             }
           }
         }
@@ -2162,16 +2155,15 @@ static const libxstream_ozaki_crt_kernel_set_t* libxstream_ozaki_get_crt_kernel(
 
 
 /**
- * Work-groups of the persistent GEMM (0: one per tile). The unfused GEMM takes units of
- * (modulus, tile), so fewer work-groups than tiles take several units each and more than tiles
- * split a tile's moduli; at most one work-group per unit. The fused GEMM keeps a tile's moduli
- * in one work-group, hence one per tile.
+ * Work-groups of the persistent GEMM (0: one per tile). The GEMM takes units of (modulus,
+ * tile), so fewer work-groups than tiles take several units each and more than tiles split a
+ * tile's moduli; at most one work-group per unit.
  */
 static int libxstream_ozaki_crt_ngroups(const libxstream_ozaki_t* ctx, const libxstream_ozaki_crt_kernel_set_t* kset, int M, int N,
   int tm, int tn)
 {
   int result = 0;
-  if (NULL != kset->kern_reduce && 0 != ctx->persist && (0 != kset->lds || 0 != ctx->persist_all)) {
+  if (0 != ctx->persist && (0 != kset->lds || 0 != ctx->persist_all)) {
     const long nunit = (long)kset->nmoduli * LIBXS_UPDIV(M, tm) * LIBXS_UPDIV(N, tn);
     const long ngroups = (0 < ctx->persist) ? ((long)ctx->persist * LIBXS_MAX(ctx->nunits, 1)) : -(long)ctx->persist;
     result = (int)LIBXS_MIN(ngroups, nunit);
@@ -2222,7 +2214,7 @@ static int libxstream_ozaki_launch_fused(libxstream_ozaki_t* ctx, libxstream_str
       CL_CHECK(result, clSetKernelArg(kern_g, i++, sizeof(float), &falpha));
     }
     CL_CHECK(result, clSetKernelArg(kern_g, i++, sizeof(int), &first_pair));
-    /* Residue planes: present only in the unfused build, hence set only there. */
+    /* Residue planes: Scheme 2 only (Scheme 1 reconstructs in its GEMM and has no reduce kernel). */
     if (NULL != kern_r) {
       if (EXIT_SUCCESS == result) result = libxstream_ozaki_set_ptr_base(kern_g, &i, d_res, 1 /*char*/, 1 /*long*/);
       CL_CHECK(result, clSetKernelArg(kern_g, i++, sizeof(int), &racc));
@@ -2423,7 +2415,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt3m_kpad(libxstream_ozaki_t* ctx, i
 {
   int result = 0;
   const double min3m = (double)ctx->complex3m_min;
-  if (0 != ctx->complex3m && 1 != ctx->kind && 0 != ctx->unfuse && 0 == ctx->use_bf16 && 0 == ctx->tzdetect
+  if (0 != ctx->complex3m && 1 != ctx->kind && 0 == ctx->use_bf16 && 0 == ctx->tzdetect
     && NULL != ctx->crt_registry && 0 < K
     && (0 < ctx->complex3m || min3m * min3m * min3m <= (double)M * N * K))
   {

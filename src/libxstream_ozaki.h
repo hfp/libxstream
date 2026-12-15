@@ -231,9 +231,8 @@ typedef struct libxstream_ozaki_crt_variant_t {
 
 /**
  * Ozaki-2 kernel set: one entry per registry specialization. kern_reduce is the
- * separate reconstruction pass (LIBXSTREAM_OZAKI_UNFUSE) and NULL when the epilogue is fused;
- * it shares the specialization because it must agree with the GEMM on the tile,
- * the register tiling and hence the blocked residue layout.
+ * reconstruction pass; it shares the specialization because it must agree with the
+ * GEMM on the tile, the register tiling and hence the blocked residue layout.
  */
 typedef struct libxstream_ozaki_crt_kernel_set_t {
   cl_kernel kern_fused;
@@ -318,11 +317,10 @@ struct libxstream_ozaki_t {
   int amd_wmma; /* AMD WMMA (16x16x16 tiles, SG=32): 1=RDNA3, 2=RDNA4 int8 */
   int amd_dma; /* CDNA4: the operands shared in local memory are loaded straight into it (AMD_LDS_DMA) */
   /**
-   * The unfused GEMM takes units of (modulus, tile): work-groups per compute unit that take them
-   * in turn, or the total if negative; 0 launches one work-group per tile. By default one per
-   * compute unit for every unfused GEMM on NVIDIA, and on AMD where the operands are shared in
-   * local memory by direct loads (amd_dma); LIBXSTREAM_OZAKI_PERSIST applies it to every
-   * unfused GEMM (persist_all).
+   * The Scheme-2 GEMM takes units of (modulus, tile): work-groups per compute unit that take
+   * them in turn, or the total if negative; 0 launches one work-group per tile. By default one
+   * per compute unit on NVIDIA, and on AMD where the operands are shared in local memory by
+   * direct loads (amd_dma); LIBXSTREAM_OZAKI_PERSIST applies it everywhere (persist_all).
    */
   int persist, persist_all;
   int pingpong; /* direct loads into local memory: half the waves a phase behind (AMD_LDS_PINGPONG) */
@@ -350,13 +348,6 @@ struct libxstream_ozaki_t {
   int wgmma_defer;
   /* B staging depth of the deferred-wait loop, 2 or 3 (LIBXSTREAM_OZAKI_WGMMA_STAGES). */
   int wgmma_stages;
-  /**
-   * Unfused reconstruction: the GEMM stores residue bytes and a second kernel
-   * reconstructs C. Trades one round trip through global memory for the
-   * per-work-item group-value frame the fused epilogue has to keep live across
-   * the modulus loop, which is what makes that epilogue memory-bound.
-   */
-  int unfuse;
   /**
    * Complex GEMM as three real products on the residues (OZAKI_COMPLEX_3M) rather than
    * one embedded product (4M): 1 always, 0 never, -1 (unset) from complex3m_min on, the
@@ -415,9 +406,6 @@ struct libxstream_ozaki_t {
    */
   size_t ngraded[6];
   int nwin_peak;
-  int pb; /* CRT modulus batching factor (compiled into kernel) */
-  int hier; /* Hierarchical CRT: two-level Garner (compiled into kernel) */
-  int crt_hier; /* resolved hierarchical reconstruction, as compiled */
   int use_sym; /* symmetric residues |r| <= m/2 (needs the u8 table) */
   int use_bf16; /* Sch.2 carrier is bf16 rather than int8 (WIP: splice only) */
   int mbits; /* Sch.2 width of the moduli: 8, or 9 with the bf16 carrier (LIBXSTREAM_OZAKI_MBITS) */
@@ -458,7 +446,7 @@ struct libxstream_ozaki_t {
    * panel GEMMs are mutually independent. See libxstream_ozaki_npanel.
    */
   int npanel;
-  int kchunk; /* K per launch of the unfused Scheme-2 GEMM (0 = all), LIBXSTREAM_OZAKI_KCHUNK */
+  int kchunk; /* K per launch of the Scheme-2 GEMM (0 = all), LIBXSTREAM_OZAKI_KCHUNK */
   int kwindow; /* terms an accumulator holds, where OZAKI_MAXK exceeds them: bounds the K-chunks (0 = none) */
   int biggrf; /* Ozaki-local 256-GRF decision */
   /* Main stream (set per libxstream_ozaki_enqueue call for pool realloc sync) */
@@ -724,8 +712,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_complex(libxstream_ozaki_t* c
  * Complex product C2 = [Re; Im] (2M x N, ld 2M) of op(A) (M x K) and op(B) (K x N), both
  * interleaved complex device operands and op one of 'N', 'T', 'C', by the 3M method on
  * residues; KH comes from libxstream_ozaki_crt3m_kpad. Enqueues nothing and returns EXIT_FAILURE
- * where it does not apply (no unfused reconstruction, bf16 carrier, more than one K-group,
- * kernels missing), so the caller can run the embedded product instead.
+ * where it does not apply (bf16 carrier, a K past the accumulator window, kernels
+ * missing), so the caller can run the embedded product instead.
  */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, char transa, char transb, int M, int N, int K,
   int KH, const void* a, int lda, const void* b, int ldb, void* c2);

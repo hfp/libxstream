@@ -18,8 +18,8 @@
  * of each.
  *
  * The generic path only (INTEL=0, NV=0), which is the one a device-less machine can
- * reach: the preprocessing, the scalar residue GEMM, the reconstruction fused into
- * its epilogue or as a pass of its own (OZAKI_UNFUSE), and the host's own tables.
+ * reach: the preprocessing, the scalar residue GEMM, the reconstruction as a pass
+ * of its own, and the host's own tables.
  * The work-group models follow from the kernels rather than from a choice.
  * Preprocessing shares a row's exponent across lanes through local memory,
  * so it runs as 1x1 work-groups (the flavor compiles BM_PRE, BN_PRE and BK_PRE as 1,
@@ -63,7 +63,6 @@
 /* The per-element certificate shares its tile through local memory as well. */
 #define OZAKI_GRADE_TB 1
 #define OZAKI_GRADE_KERNELS 1
-#define PB 1
 #define CONSTANT global
 #define LU 0
 #define BM 64
@@ -71,8 +70,8 @@
 #define RTM 2
 #define RTN 2
 #define OZAKI_BOUNDS 1
-/* The unfused flavors run K-chunks, built as under LIBXSTREAM_OZAKI_KCHUNK. */
-#if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE) && !defined(OZAKI_KCHUNKED)
+/* The flavors run K-chunks, built as under LIBXSTREAM_OZAKI_KCHUNK. */
+#if !defined(OZAKI_KCHUNKED)
 # define OZAKI_KCHUNKED 1
 #endif
 
@@ -138,7 +137,7 @@ typedef struct {
   real_t alpha, beta;
   /* work-groups along the reduction's third dimension, as the host spreads them */
   int nsplit;
-  /* K-chunk of the residues and of the GEMM launches, unfused only (0: one chunk) */
+  /* K-chunk of the residues and of the GEMM launches (0: one chunk) */
   int kchunk;
   /* 0: small integers (lossless alignment), 1: spread exponents */
   int kind;
@@ -269,7 +268,7 @@ static int shim_oz2_cert(const real_t x[], int n, int K, int ld, int trans, int 
 static int shim_oz2_need(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int i, int j, int K,
   double target, int nmax, long double* pabs);
 static int shim_oz2_stacked(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int M, int N, int K,
-  const int expa[], const int expb[], double target, int nmax);
+  const int expa[], const int expb[], double target, int nmax, int border, int* settled);
 static int shim_oz2_elem(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int M, int N, int K,
   const int expa[], const int expb[]);
 static int shim_oz2_sound(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int M, int N, int K,
@@ -379,22 +378,26 @@ static int shim_oz2_need(const real_t a[], int lda, int ta, const real_t b[], in
 
 /**
  * The per-element certificate as one more GEMM (grade_stack, grade_check), with the product of
- * the stacked operands formed here in long double where the host has the emulation form it:
- * the windows it certifies, nmax + 1 for none, -1 if out of memory.
+ * the stacked or bordered operands formed here in long double where the host has the emulation
+ * form it: the windows it certifies, nmax + 1 for none, -1 if out of memory. Bordered operands
+ * are settled where the zero elements cannot leave the stacked ones a lower count.
  */
 static int shim_oz2_stacked(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int M, int N, int K,
-  const int expa[], const int expb[], double target, int nmax)
+  const int expa[], const int expb[], double target, int nmax, int border, int* settled)
 {
-  const int width = MANT_BITS + 1 - MANT_TRUNC, m2 = 2 * M, n2 = 2 * N, vrow_b = (0 == tb ? 1 : 0);
+  const int width = MANT_BITS + 1 - MANT_TRUNC, vrow_b = (0 == tb ? 1 : 0);
+  const int m2 = (0 != border) ? (M + 1) : (2 * M), n2 = (0 != border) ? (N + 1) : (2 * N);
   const double margin = ldexp((double)K + 1024, -(MANT_BITS + 1)) + ldexp(1.0, -20);
   const float ftarget = (float)(target * (1.0 - ldexp(1.0, -20)));
   real_t *const ys = (real_t*)malloc(sizeof(real_t) * m2 * K), *const zs = (real_t*)malloc(sizeof(real_t) * K * n2);
   real_t *const cs = (real_t*)malloc(sizeof(real_t) * m2 * n2);
+  int out[3] = { 0, 0, 0 }; /* the windows, the zero elements, the windows at least */
   int result = -1, i, j, k;
   if (NULL != ys && NULL != zs && NULL != cs) {
-    result = 0;
-    SHIM_OZ2_LAUNCH(0 != ta ? K : M, 0 != ta ? M : K, 1, 1, 1, grade_stack(a, 0, M, K, lda, ta, expa, 0, ys, 0, 1, m2));
-    SHIM_OZ2_LAUNCH(0 != vrow_b ? K : N, 0 != vrow_b ? N : K, 1, 1, 1, grade_stack(b, 0, N, K, ldb, vrow_b, expb, 0, zs, 0, K, 1));
+    SHIM_OZ2_LAUNCH(0 != ta ? K : M, 0 != ta ? M : K, 1, 1, 1,
+      grade_stack(a, 0, M, K, lda, ta, expa, 0, ys, 0, 1, m2, out, 1, border));
+    SHIM_OZ2_LAUNCH(0 != vrow_b ? K : N, 0 != vrow_b ? N : K, 1, 1, 1,
+      grade_stack(b, 0, N, K, ldb, vrow_b, expb, 0, zs, 0, K, 1, out, 1, border));
     for (j = 0; j < n2; ++j) {
       for (i = 0; i < m2; ++i) {
         long double c = 0;
@@ -402,8 +405,10 @@ static int shim_oz2_stacked(const real_t a[], int lda, int ta, const real_t b[],
         cs[i + (size_t)j * m2] = (real_t)c;
       }
     }
-    SHIM_OZ2_LAUNCH(M, N, 1, 1, 1, grade_check(cs, 0, M, N, m2, &result, 0, width, nmax, ftarget, 2.f,
-      (float)(1.0 + margin), (float)(1.0 - margin), (float)ldexp(1.0, -width)));
+    SHIM_OZ2_LAUNCH(M, N, 1, 1, 1, grade_check(cs, 0, M, N, m2, out, 0, width, nmax, ftarget, 2.f,
+      (float)(1.0 + margin), (float)(1.0 - margin), (float)ldexp(1.0, -width), border));
+    result = out[0];
+    if (NULL != settled) *settled = (out[0] == out[2]) ? 1 : 0;
   }
   free(ys);
   free(zs);
@@ -416,6 +421,7 @@ static int shim_oz2_stacked(const real_t a[], int lda, int ta, const real_t b[],
  * The per-element certificate against the windows formed here (shim_oz2_need), at the native
  * target K and at targets tight enough to need more windows or none: never fewer than the
  * largest need (sound), and no more than at a target smaller by 2^-10 (its margins are small).
+ * Bordered operands may ask for more, but where they are settled.
  */
 static int shim_oz2_elem(const real_t a[], int lda, int ta, const real_t b[], int ldb, int tb, int M, int N, int K,
   const int expa[], const int expb[])
@@ -427,7 +433,7 @@ static int shim_oz2_elem(const real_t a[], int lda, int ta, const real_t b[], in
   for (t = 0; t < (int)(sizeof(targets) / sizeof(*targets)) && EXIT_SUCCESS == result; ++t) {
     const double target = (0 != targets[t]) ? targets[t] : (double)K;
     const float ftarget = (float)(target * (1.0 - ldexp(1.0, -20)));
-    int got = 0, lo = 0, hi = 0, stacked;
+    int got = 0, lo = 0, hi = 0, stacked, bordered, settled = 0;
     SHIM_OZ2_LAUNCH(M, N, 1, 1, 1, grade_elem(a, 0, M, K, lda, ta, b, 0, N, ldb, tb, expa, 0, expb, 0, &got, 0, width,
       nmax, ftarget, 2.f, (float)(1.0 + margin), (float)(1.0 - margin)));
     for (j = 0; j < N; ++j) {
@@ -444,10 +450,16 @@ static int shim_oz2_elem(const real_t a[], int lda, int ta, const real_t b[], in
         target, got, lo, hi);
       result = EXIT_FAILURE;
     }
-    stacked = shim_oz2_stacked(a, lda, ta, b, ldb, tb, M, N, K, expa, expb, target, nmax);
+    stacked = shim_oz2_stacked(a, lda, ta, b, ldb, tb, M, N, K, expa, expb, target, nmax, 0, NULL);
     if (EXIT_SUCCESS == result && 0 <= stacked && (stacked < lo || hi < stacked)) {
       fprintf(stderr, "shim: ozaki2 %dx%dx%d target %g: %d windows certified by GEMM instead of %d to %d\n", M, N, K,
         target, stacked, lo, hi);
+      result = EXIT_FAILURE;
+    }
+    bordered = shim_oz2_stacked(a, lda, ta, b, ldb, tb, M, N, K, expa, expb, target, nmax, 1, &settled);
+    if (EXIT_SUCCESS == result && 0 <= bordered && (bordered < lo || (0 != settled && hi < bordered))) {
+      fprintf(stderr, "shim: ozaki2 %dx%dx%d target %g: %d windows certified by bordered GEMM (%s) instead of %d to %d\n",
+        M, N, K, target, bordered, 0 != settled ? "settled" : "not settled", lo, hi);
       result = EXIT_FAILURE;
     }
   }
@@ -510,11 +522,7 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
   const int first = (0 == cs->beta);
   const size_t na = (size_t)lda * (ta ? M : K), nb = (size_t)ldb * (tb ? K : N), nc = (size_t)ldc * N;
   const size_t nas = (size_t)NMODULI * m_pad * k_pad, nbs = (size_t)NMODULI * k_pad * n_pad;
-#if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
   const size_t nres = (size_t)NMODULI * nblk_gm * BM * nblk_gn * BN;
-#else /* reconstructed in the GEMM's epilogue: no residue planes in between */
-  const size_t nres = 1;
-#endif
   real_t *const a = (real_t*)malloc(sizeof(real_t) * na), *const b = (real_t*)malloc(sizeof(real_t) * nb);
   real_t *const c = (real_t*)malloc(sizeof(real_t) * nc), *const c0 = (real_t*)malloc(sizeof(real_t) * nc);
   char *const as = (char*)malloc(nas), *const bs = (char*)malloc(nbs);
@@ -567,7 +575,6 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
 #endif
   }
   if (EXIT_SUCCESS == result) {
-#if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
     for (ck = 0; ck < nchunks; ++ck) { /* each chunk adds to the residues of the ones before */
       const int k0 = ck * kc, kcc = (ck + 1 < nchunks) ? kc : (k_pad - k0);
       SHIM_OZ2_LAUNCH(nblk_gm, nblk_gn, 1, SG, SHIM_OZ2_NTM * SHIM_OZ2_NTN,
@@ -577,12 +584,6 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
     }
     SHIM_OZ2_LAUNCH(nblk_gm, nblk_gn, cs->nsplit, SG, SHIM_OZ2_NTM * SHIM_OZ2_NTN,
       gemm_crt_reduce(res, 0, expa, 0, expb, 0, c, 0, M, N, ldc, cs->alpha, first));
-#else
-    (void)ck;
-    (void)nchunks;
-    SHIM_OZ2_LAUNCH(nblk_gm, nblk_gn, 1, SG, SHIM_OZ2_NTM * SHIM_OZ2_NTN,
-      gemm_crt_fused(as, 0, bs, 0, expa, 0, expb, 0, c, 0, M, N, k_pad, n_pad, ldc, m_pad, cs->alpha, first));
-#endif
 
     for (j = 0; j < N && EXIT_SUCCESS == result; ++j) {
       for (i = 0; i < ldc && EXIT_SUCCESS == result; ++i) {
@@ -645,8 +646,8 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
  * write the zero columns; and a K past one padding step. All four transposes,
  * each alpha/beta form the host distinguishes (overwrite, accumulate, scale
  * first), and the reduction spread over one, all, and an uneven count of its
- * sub-tiles. Unfused, also K in one chunk, in the shortest chunks, and in chunks
- * whose last takes a remainder.
+ * sub-tiles. Also K in one chunk, in the shortest chunks, and in chunks whose last
+ * takes a remainder.
  */
 static int shim_ozaki2(const char flavor[])
 {
@@ -654,12 +655,8 @@ static int shim_ozaki2(const char flavor[])
   static const char trans[][2] = { { 'N', 'N' }, { 'N', 'T' }, { 'T', 'N' }, { 'T', 'T' } };
   static const real_t ab[][2] = { { 1, 0 }, { 0.5, 1 }, { 2, -0.5 } };
   const int nsub = RTM * RTN, nsplits[] = { 1, RTM * RTN, (1 < RTM * RTN) ? (RTM * RTN - 1) : 1 };
-#if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
   /* one chunk, the shortest the host allows, and twice that (a remainder past K=300) */
   const int kchunks[] = { 0, SHIM_OZ2_KCMIN, 2 * SHIM_OZ2_KCMIN };
-#else
-  const int kchunks[] = { 0, 0, 0 };
-#endif
   const int nshapes = (int)(sizeof(shapes) / sizeof(*shapes)), ntrans = (int)(sizeof(trans) / sizeof(*trans));
   int result = EXIT_SUCCESS, s, t, kind, n = 0;
   for (s = 0; s < nshapes && EXIT_SUCCESS == result; ++s) {
@@ -682,13 +679,7 @@ static int shim_ozaki2(const char flavor[])
     }
   }
   if (EXIT_SUCCESS == result) {
-    printf("shim: ozaki2 %s, %d moduli, %d sub-tiles, %s: %d cases within bound\n", flavor, NMODULI, nsub,
-#if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
-      "unfused",
-#else
-      "fused",
-#endif
-      n);
+    printf("shim: ozaki2 %s, %d moduli, %d sub-tiles: %d cases within bound\n", flavor, NMODULI, nsub, n);
   }
   return result;
 }

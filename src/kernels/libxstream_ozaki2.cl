@@ -28,17 +28,16 @@
  * planes (preprocess_*_crt_dense), then one tiled GEMM accumulates every modulus
  * with full-K int8 MMA passes. Reconstruction is hierarchical: leaf groups of
  * HIER_GS moduli combine by explicit CRT (or Garner), the group values by
- * level-2 Garner, then Horner, scaling and the C update. It runs either fused
- * into the GEMM's epilogue or, the default on GPUs (OZAKI_UNFUSE), as a second
- * kernel over the residue bytes the GEMM stores.
+ * level-2 Garner, then Horner, scaling and the C update. It runs as a second
+ * kernel (gemm_crt_reduce) over the residue bytes the GEMM stores.
  *
  * TWO residue representations over ONE moduli table (up to 256, fp64 16 moduli and
  * fp32 9). OZAKI_U8, the default, keeps them unsigned and folds a negative element
  * to the modular additive inverse. OZAKI_SYMRES folds them symmetrically instead, to
  * |r| <= m/2, which quarters the product magnitude and quadruples the exact
  * accumulation window; being signed it leaves OZAKI_U8 off, and the two are the only
- * valid states. KGROUPS > 0 inserts a Barrett reduction every KGROUPS * BK steps for
- * a K the accumulator cannot cover.
+ * valid states. A K the accumulator cannot cover runs in chunks that it does cover
+ * (OZAKI_KCHUNKED), whose residues add up.
  *
  * OZAKI_MBITS=9 replaces the table by one of moduli up to 512 (fp64 14 moduli and fp32
  * 8), which only bf16 can carry: its significand holds a symmetric residue through 256,
@@ -66,22 +65,8 @@
 #if !defined(MANT_TRUNC)
 # define MANT_TRUNC 0
 #endif
-#if !defined(KGROUPS)
-# define KGROUPS 0
-#endif
 #if !defined(KU)
 # define KU 1
-#endif
-#if !defined(OZ2_HORNER_GROUP)
-/* Moduli per Horner group whose product fits a ulong: the 8 largest of 8 bits, 7 of 9 bits. */
-# if (8 < OZAKI_MBITS)
-#   define OZ2_HORNER_GROUP 7
-# else
-#   define OZ2_HORNER_GROUP 8
-# endif
-#endif
-#if !defined(PB)
-# define PB 1
 #endif
 
 /**
@@ -90,9 +75,6 @@
  * by Garner, so the peak live state is max(HIER_GS, HIER_NGROUPS) rather than
  * NMODULI.
  */
-#if !defined(OZAKI_HIER)
-# define OZAKI_HIER 0
-#endif
 #if !defined(POW2_PIDX) /* the host emits it; this is the shipped table's position */
 # if (8 < OZAKI_MBITS)
 #   define POW2_PIDX 2
@@ -100,30 +82,28 @@
 #   define POW2_PIDX 3
 # endif
 #endif
-#if OZAKI_HIER
 /**
  * Leaf group size, at most 4, or 3 with moduli of 9 bits: the level-2 datapath is
  * 32-bit, so group products and group values must fit uint32. The host lowers it to
  * the largest divisor of NMODULI that still fits, since a group holding a single
  * modulus is pathological (NMODULI=9 takes 3,3,3 rather than 4,4,1).
  * The level-2 tables arrive from the host as brace lists sized to the group
- * count, which the build checks (see oz2g_hier_tables_check).
+ * count, which the build checks (see oz2g_mod_l2).
  */
-# if !defined(HIER_GS)
-#   if (8 < OZAKI_MBITS)
-#     define HIER_GS 3
-#   else
-#     define HIER_GS 4
-#   endif
+#if !defined(HIER_GS)
+# if (8 < OZAKI_MBITS)
+#   define HIER_GS 3
+# else
+#   define HIER_GS 4
 # endif
-# if (8 < OZAKI_MBITS) && (3 < HIER_GS)
-#   error HIER_GS is at most 3 with OZAKI_MBITS=9: a group product must fit 31 bits.
-# endif
-# define HIER_NGROUPS ((NMODULI + HIER_GS - 1) / HIER_GS)
-# define HIER_L2_HORNER_GROUP 2
-# if !defined(OZAKI_HIER_L2)
-#   define OZAKI_HIER_L2 0
-# endif
+#endif
+#if (8 < OZAKI_MBITS) && (3 < HIER_GS)
+# error HIER_GS is at most 3 with OZAKI_MBITS=9: a group product must fit 31 bits.
+#endif
+#define HIER_NGROUPS ((NMODULI + HIER_GS - 1) / HIER_GS)
+#define HIER_L2_HORNER_GROUP 2
+#if !defined(OZAKI_HIER_L2)
+# define OZAKI_HIER_L2 0
 #endif
 
 /**
@@ -294,7 +274,7 @@
  * 32-bit ones. fp32 mantissas already fit 32 bits, so there it would only add the
  * group step. OZAKI_EXTRACT_FLAT=1 keeps the direct form for comparison.
  */
-#if OZAKI_HIER && defined(USE_DOUBLE) && (1 == USE_DOUBLE) && defined(HIER_GPROD) \
+#if defined(USE_DOUBLE) && (1 == USE_DOUBLE) && defined(HIER_GPROD) \
   && (!defined(OZAKI_EXTRACT_FLAT) || (0 == OZAKI_EXTRACT_FLAT))
 # define OZAKI_EXTRACT_HIER 1
 #else
@@ -471,29 +451,6 @@
 #endif
 
 /**
- * Mod-reduce one accumulator fragment into the uint residues of modulus PIDX,
- * stored at slot LIDX (the modulus's index within the array, which is the global
- * index for the flat path and the index within the group for the hierarchical
- * one). u8 accumulators are non-negative, so the reduction is branchless; i8
- * accumulators need the sign-aware form.
- */
-#define OZAKI_CRT_MOD_REDUCE(ACC, PIDX, LIDX, RESIDUES) \
-  do { \
-    OZAKI_ACC_UNION(du_); \
-    int mr_; \
-    du_.v_ = (ACC); \
-    UNROLL_FORCE(XMX_FRAG) for (mr_ = 0; mr_ < XMX_FRAG; ++mr_) \
-    { \
-      uint r_; \
-      OZAKI_MOD_REDUCE_ELEM(du_.a_[mr_], (PIDX), r_); \
-      { \
-        const uint prev_ = (RESIDUES)[(int)(LIDX) * XMX_FRAG + mr_]; \
-        const uint sum_ = prev_ + r_; \
-        (RESIDUES)[(int)(LIDX) * XMX_FRAG + mr_] = (sum_ >= oz2g_moduli[(PIDX)]) ? (sum_ - oz2g_moduli[(PIDX)]) : sum_; \
-      } \
-    } \
-  } while (0)
-/**
  * The accumulator as an integer, and back. A floating-point matrix engine accumulates
  * in fp32, where every partial sum this kernel forms is an exact integer as long as it
  * stays below 2^24 - which is what the periodic drain is for (OZAKI_ACC_KMAX) - so
@@ -552,22 +509,13 @@
  * NVIDIA's own compiler is fastest with a conditional expression (OZAKI_MOD_COND, set by
  * the host); select() and a bit mask both cost it. Elsewhere it is select(): LLVM's NVPTX
  * backend (PoCL) turns a conditional expression into a branch per element, which diverges
- * by sign, and the unfused GEMM then issues the next modulus's mma.sync right after it,
+ * by sign, and the GEMM then issues the next modulus's mma.sync right after it,
  * which a simulated GPU executed with part of the warp only.
  */
 #if defined(OZAKI_MOD_COND) && (OZAKI_MOD_COND)
 # define OZAKI_MOD_NEGATE(R, M, NEG) ((NEG) ? ((M) - (R)) : (R))
 #else
 # define OZAKI_MOD_NEGATE(R, M, NEG) select((R), (M) - (R), (uint)(NEG))
-#endif
-#if defined(OZAKI_U8) && (OZAKI_U8)
-# define OZAKI_MOD_REDUCE_ELEM(VAL, PIDX, R) (R) = oz2g_mod((uint)OZAKI_ACC_INT(VAL), (PIDX))
-#else
-# define OZAKI_MOD_REDUCE_ELEM(VAL, PIDX, R) \
-    { const int av_ = OZAKI_ACC_INT(VAL); \
-      const uint ar_ = oz2g_mod(abs(av_), (PIDX)); \
-      (R) = OZAKI_MOD_NEGATE(ar_, oz2g_moduli[(PIDX)], 0 != ar_ && 0 > av_); \
-    }
 #endif
 /**
  * Fold an accumulator element in place (bf16 folds): a value of its residue class that the
@@ -585,7 +533,7 @@
  * modulus stays below 2^24 by far more than its own size. M times the quotient is exact with
  * or without a fused multiply: it is a multiple of the power of two, or below 2^24 because
  * the accumulator is. The readout takes any value of the class (the signed branch of
- * OZAKI_MOD_REDUCE_ELEM).
+ * OZAKI_MOD_REDUCE_MI).
  *
  * Two accumulators of a modulus are combined in registers (OZAKI_ACC_FOLD_INTO): one is
  * folded and the other takes it on top, which stays exact for the reason the fold does. They
@@ -607,7 +555,11 @@
       (Y) = OZAKI_ACC_OF((int)fma(-fold_m_, ceil(fx_ * fold_i_), fx_) + OZAKI_ACC_INT(Y)); \
     } while (0)
 #endif
-/* As OZAKI_MOD_REDUCE_ELEM, by the modulus M and its Barrett constant INV (oz2g_mod_mi). */
+/**
+ * Mod-reduce an accumulator element by the modulus M and its Barrett constant INV
+ * (oz2g_mod_mi). An unsigned accumulator is non-negative, so the reduction is
+ * branchless; a signed one reduces the magnitude and corrects (OZAKI_MOD_NEGATE).
+ */
 #if defined(OZAKI_U8) && (OZAKI_U8)
 # define OZAKI_MOD_REDUCE_MI(VAL, M, INV, R) (R) = oz2g_mod_mi((uint)OZAKI_ACC_INT(VAL), (M), (INV))
 #else
@@ -617,33 +569,6 @@
       (R) = OZAKI_MOD_NEGATE(ar_, (M), 0 != ar_ && 0 > av_); \
     }
 #endif
-
-/**
- * Mod-reduce the PB batched accumulators into RESIDUES, which holds NRES moduli
- * per sub-tile starting at modulus LO (0/NMODULI for the flat path, the group's
- * first modulus/HIER_GS for the hierarchical one). ZERO_ACC clears them afterwards.
- */
-#define OZAKI_CRT_REDUCE_BATCH(ACC, PIDX_BASE, LO, NRES, RESIDUES, ZERO_ACC) \
-  do { \
-    SINT bi_r_; \
-    UNROLL_FORCE(PB) for (bi_r_ = 0; bi_r_ < PB; ++bi_r_) \
-    { \
-      if ((PIDX_BASE) + bi_r_ < NMODULI) { \
-        int rm_r_, rn_r_; \
-        UNROLL_FORCE(RTM) for (rm_r_ = 0; rm_r_ < RTM; ++rm_r_) \
-        { \
-          UNROLL_FORCE(RTN) for (rn_r_ = 0; rn_r_ < RTN; ++rn_r_) \
-          { \
-            OZAKI_CRT_MOD_REDUCE((ACC)[bi_r_ * RTM * RTN + rm_r_ * RTN + rn_r_], (PIDX_BASE) + bi_r_, \
-              (PIDX_BASE) + bi_r_ - (LO), (RESIDUES) + (rm_r_ * RTN + rn_r_) * (NRES) * XMX_FRAG); \
-            if (ZERO_ACC) { \
-              (ACC)[bi_r_ * RTM * RTN + rm_r_ * RTN + rn_r_] = OZAKI_ACC_ZERO; \
-            } \
-          } \
-        } \
-      } \
-    } \
-  } while (0)
 
 /**
  * Cache the exponent scales a work-item needs for NMS fragment elements of a sub-tile
@@ -665,53 +590,30 @@
   } while (0)
 
 /**
- * The final reconstruction, one function per variant with one signature: from
- * OZAKI_CRT_NSRC values (per-modulus residues on the flat path, group values on the
- * hierarchical one) to the scaled update of a C element. Flat: Garner over all
- * moduli. Hierarchical: level-2 Garner, or the tree merge (OZAKI_HIER_L2=1). All
- * are exact.
+ * The final reconstruction, one function per variant with one signature: from the
+ * HIER_NGROUPS group values to the scaled update of a C element, by level-2 Garner
+ * or the tree merge (OZAKI_HIER_L2=1). Both are exact.
  */
-#if !OZAKI_HIER
-# define OZAKI_CRT_NSRC NMODULI
-# define OZAKI_CRT_EPILOGUE oz2g_garner_accumulate
+#if defined(OZAKI_HIER_L2) && (1 == OZAKI_HIER_L2)
+# define OZAKI_CRT_EPILOGUE oz2g_hier_tree_accumulate
 #else
-# define OZAKI_CRT_NSRC HIER_NGROUPS
-# if defined(OZAKI_HIER_L2) && (1 == OZAKI_HIER_L2)
-#   define OZAKI_CRT_EPILOGUE oz2g_hier_tree_accumulate
-# else
-#   define OZAKI_CRT_EPILOGUE oz2g_hier_garner_accumulate
-# endif
+# define OZAKI_CRT_EPILOGUE oz2g_hier_garner_accumulate
+#endif
 /**
  * Level-1 reconstruction of a group value: explicit CRT (the default, one dot
  * product and one reduction), or the sequential group Garner (OZAKI_L1_GARNER=1).
  * Both are exact.
  */
-# if defined(HIER_L1W) && (!defined(OZAKI_L1_GARNER) || (0 == OZAKI_L1_GARNER))
-#   define OZAKI_L1_RECONSTRUCT(R, GIDX) oz2g_hier_l1_crt((R), (GIDX))
-# else
-#   define OZAKI_L1_RECONSTRUCT(R, GIDX) oz2g_hier_l1_garner((R), (GIDX))
-# endif
-/* Level 1 for one sub-tile: group-local residues [HIER_GS * XMX_FRAG] to GVAL_ALL[GIDX]. */
-# define OZAKI_CRT_L1_STORE(GROUP_RES, GVAL_ALL, GIDX) \
-  do { \
-    int ms_l1_; \
-    UNROLL_FORCE(XMX_FRAG) for (ms_l1_ = 0; ms_l1_ < XMX_FRAG; ++ms_l1_) \
-    { \
-      uint r_[HIER_GS]; \
-      SINT pg_l1_; \
-      UNROLL_FORCE(HIER_GS) for (pg_l1_ = 0; pg_l1_ < HIER_GS; ++pg_l1_) \
-      { \
-        r_[pg_l1_] = (GROUP_RES)[(int)pg_l1_ * XMX_FRAG + ms_l1_]; \
-      } \
-      (GVAL_ALL)[(GIDX) * XMX_FRAG + ms_l1_] = OZAKI_L1_RECONSTRUCT(r_, (GIDX)); \
-    } \
-  } while (0)
+#if defined(HIER_L1W) && (!defined(OZAKI_L1_GARNER) || (0 == OZAKI_L1_GARNER))
+# define OZAKI_L1_RECONSTRUCT(R, GIDX) oz2g_hier_l1_crt((R), (GIDX))
+#else
+# define OZAKI_L1_RECONSTRUCT(R, GIDX) oz2g_hier_l1_garner((R), (GIDX))
 #endif
 
-/* Reconstruct, scale and store one sub-tile of C from SRC [OZAKI_CRT_NSRC * XMX_FRAG]. */
-#define OZAKI_CRT_STORE(SRC, EXPA, EXPB, C_PTR, M, N, MI, NJ, LANE, LDC, ALPHA, FIRST) \
-  OZAKI_CRT_STORE_FRAGS(SRC, 0, XMX_FRAG, EXPA, EXPB, C_PTR, M, N, MI, NJ, LANE, LDC, ALPHA, FIRST)
-/* NMS (a constant) fragments of a sub-tile from MS0 on, from SRC [OZAKI_CRT_NSRC * NMS]. */
+/**
+ * Reconstruct, scale and store NMS (a constant) fragment values of a sub-tile of C from MS0
+ * on, from the group values SRC [HIER_NGROUPS * NMS].
+ */
 #define OZAKI_CRT_STORE_FRAGS(SRC, MS0, NMS, EXPA, EXPB, C_PTR, M, N, MI, NJ, LANE, LDC, ALPHA, FIRST) \
   do { \
     short ea_c_[NMS], eb_c_[OZAKI_FRAG_NCOL]; \
@@ -724,9 +626,9 @@
       if (OZAKI_IN_BOUNDS(rm_, (M), col_, (N))) { \
         const int sh_ = (int)ea_c_[ms_] + (int)eb_c_[OZAKI_FRAG_COLIDX((MS0) + ms_)] - (2 * BIAS_PLUS_MANT); \
         real_t cv_ = OZAKI_IS_FIRST(FIRST) ? ZERO : (C_PTR)[(long)col_ * (LDC) + rm_]; \
-        uint r_[OZAKI_CRT_NSRC]; \
+        uint r_[HIER_NGROUPS]; \
         SINT pg_; \
-        UNROLL_FORCE(OZAKI_CRT_NSRC) for (pg_ = 0; pg_ < OZAKI_CRT_NSRC; ++pg_) \
+        UNROLL_FORCE(HIER_NGROUPS) for (pg_ = 0; pg_ < HIER_NGROUPS; ++pg_) \
         { \
           r_[pg_] = (SRC)[(int)pg_ * (NMS) + ms_]; \
         } \
@@ -780,12 +682,12 @@
 #endif
 
 /**
- * Unfused reconstruction (OZAKI_UNFUSE): the GEMM writes one residue byte per modulus and
+ * Reconstruction as a pass of its own: the GEMM writes one residue byte per modulus and
  * output, a second kernel reconstructs. The point is not the extra kernel but what it removes -
- * with the modulus loop outermost the fused kernel has to keep every output's group values live
- * across it, which is 2 KB per work-item of dynamically indexed arrays, more per work-group
- * than L1 holds. A separate pass can put the output loop outermost instead and keeps only
- * HIER_NGROUPS group values live, i.e. registers.
+ * with the modulus loop outermost, a GEMM that reconstructs in its epilogue has to keep every
+ * output's group values live across it, which is 2 KB per work-item of dynamically indexed
+ * arrays, more per work-group than L1 holds. A separate pass can put the output loop outermost
+ * instead and keeps only HIER_NGROUPS group values live, i.e. registers.
  *
  * Residues are bytes because a reduced residue is below its modulus (<=256), so the round trip
  * is nmoduli*M*N bytes each way; moduli of 9 bits take two bytes each (OZAKI_RES_BITS).
@@ -861,19 +763,13 @@ typedef uint oz2g_res_word_t;
     } \
   } while (0)
 
-/* ACC holds PB*RTM*RTN accumulators, PIDX_BASE being the batch's first modulus */
-#define OZAKI_CRT_KSTEP(AS_BASE, BS_BASE, A_PLANE, B_PLANE, K_PAD, N_PAD, M, MI, NJ, KOFF, PIDX_BASE, ACC) \
+/* One K step of the modulus PIDX into ACC, which holds RTM*RTN accumulators. */
+#define OZAKI_CRT_KSTEP(AS_BASE, BS_BASE, A_PLANE, B_PLANE, K_PAD, N_PAD, M, MI, NJ, KOFF, PIDX, ACC) \
   do { \
-    SINT bi_k_; \
-    UNROLL_FORCE(PB) for (bi_k_ = 0; bi_k_ < PB; ++bi_k_) \
-    { \
-      if ((PIDX_BASE) + bi_k_ < NMODULI) { \
-        CONSTANT const char* as_k_ = (AS_BASE) + (long)((PIDX_BASE) + bi_k_) * (A_PLANE); \
-        CONSTANT const char* bs_k_ = (BS_BASE) + (long)((PIDX_BASE) + bi_k_) * (B_PLANE); \
-        OZAKI_PREFETCH_TILED(as_k_, bs_k_, K_PAD, N_PAD, M, (KOFF) + BK, MI, NJ); \
-        OZAKI_DPAS_TILED(as_k_, bs_k_, K_PAD, N_PAD, MI, NJ, KOFF, M, (ACC) + bi_k_ * RTM * RTN); \
-      } \
-    } \
+    CONSTANT const char* as_k_ = (AS_BASE) + (long)(PIDX) * (A_PLANE); \
+    CONSTANT const char* bs_k_ = (BS_BASE) + (long)(PIDX) * (B_PLANE); \
+    OZAKI_PREFETCH_TILED(as_k_, bs_k_, K_PAD, N_PAD, M, (KOFF) + BK, MI, NJ); \
+    OZAKI_DPAS_TILED(as_k_, bs_k_, K_PAD, N_PAD, MI, NJ, KOFF, M, ACC); \
   } while (0)
 
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
@@ -915,9 +811,6 @@ typedef uint oz2g_res_word_t;
  */
 # if (64 != BM) && (128 != BM) && (256 != BM)
 #   error OZAKI_WGMMA implies BM=64, 128 or 256 (one, two or four warp groups).
-# endif
-# if (1 != PB) || (KGROUPS > 0) || (0 == OZAKI_HIER)
-#   error OZAKI_WGMMA implies PB=1, no K-grouping and hierarchical CRT.
 # endif
 # if (32 != SG)
 #   error OZAKI_WGMMA implies SG=32 (one warp per sub-group).
@@ -1446,7 +1339,7 @@ typedef uint oz2g_res_word_t;
 #     error OZAKI_TCGEN05 reads A by bulk copy in the blocked layout (OZAKI_ABLOCK=3).
 #   endif
 /**
- * OZAKI_TC_WS (unfused): warp-specialized. Two warps more than the tile
+ * OZAKI_TC_WS: warp-specialized. Two warps more than the tile
  * takes, one to produce and one to issue, and two accumulators in tensor memory, so the
  * MMAs of one unit run while the tile's warps drain the previous one (see gemm_crt_fused).
  * The bf16 carrier takes OZAKI_TC_WS=2: the accumulators take turns within a unit instead,
@@ -1474,7 +1367,7 @@ typedef uint oz2g_res_word_t;
 #     undef OZAKI_TC_WS
 #     define OZAKI_TC_WS 1 /* no folds to overlap */
 #   endif
-#   if defined(OZAKI_TC_WS) && (OZAKI_TC_WS) && defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
+#   if defined(OZAKI_TC_WS) && (OZAKI_TC_WS)
 #     define OZAKI_TC_NACC 2
 #   else
 #     undef OZAKI_TC_WS
@@ -1777,9 +1670,9 @@ typedef uint oz2g_res_word_t;
 #endif /* OZAKI_WGMMA */
 
 /**
- * The full K-loop for one modulus batch, whichever matrix engine is in use. Named
- * once so the fused and unfused modulus loops below cannot drift apart; it reads the
- * kernel's own operands (as, bs, the padded extents, the tile bases) by name.
+ * The full K-loop for one modulus, whichever matrix engine is in use. Named once so
+ * the modulus loops below cannot drift apart; it reads the kernel's own operands (as,
+ * bs, the padded extents, the tile bases) by name.
  */
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA) && defined(OZAKI_TCGEN05) && (OZAKI_TCGEN05)
 # define OZAKI_CRT_KLOOP_RUN(ACC, PIDX) \
@@ -1809,8 +1702,8 @@ typedef uint oz2g_res_word_t;
  * vendor's (OZAKI_LDS_* in libxstream_ozaki_common.cl); direct loads, the order of a round's
  * instructions and ping-pong are AMD's own (AMD_LDS_*).
  */
-# if !defined(OZAKI_LDS_FA_T) || !defined(OZAKI_UNFUSE) || !(OZAKI_UNFUSE) || (1 != PB)
-#   error OZAKI_LDS needs a fragment interface (OZAKI_LDS_FA_T: AMD_MFMA, int8 NV_MMA), OZAKI_UNFUSE, and PB=1.
+# if !defined(OZAKI_LDS_FA_T)
+#   error OZAKI_LDS needs a fragment interface (OZAKI_LDS_FA_T: AMD_MFMA, int8 NV_MMA).
 # endif
 # if (0 != (RTM % NTN)) || (0 != (RTN % NTM))
 #   error OZAKI_LDS shares a band evenly: RTM a multiple of NTN, RTN a multiple of NTM.
@@ -2189,23 +2082,18 @@ typedef uint oz2g_res_word_t;
 #   if (0 == (OZAKI_ACC_NKSTEP)) || ((OZAKI_ACC_KMAX) < (KU * BK))
 #     error one K-loop step overruns the accumulator; lower KU.
 #   endif
-#   define OZAKI_MMA_ACC_FOLD(ACC, PIDX_BASE) \
+#   define OZAKI_MMA_ACC_FOLD(ACC, PIDX) \
       do { \
-        SINT bf_; \
-        UNROLL_FORCE(PB) for (bf_ = 0; bf_ < PB; ++bf_) { \
-          if ((PIDX_BASE) + bf_ < NMODULI) { \
-            int rf_; \
-            OZAKI_ACC_FOLD_DECL((PIDX_BASE) + bf_); \
-            UNROLL_FORCE(RTM * RTN) for (rf_ = 0; rf_ < RTM * RTN; ++rf_) { \
-              OZAKI_ACC_UNION(df_); \
-              int mf_; \
-              df_.v_ = (ACC)[bf_ * RTM * RTN + rf_]; \
-              UNROLL_FORCE(XMX_FRAG) for (mf_ = 0; mf_ < XMX_FRAG; ++mf_) { \
-                OZAKI_ACC_FOLD_ELEM(df_.a_[mf_]); \
-              } \
-              (ACC)[bf_ * RTM * RTN + rf_] = df_.v_; \
-            } \
+        int rf_; \
+        OZAKI_ACC_FOLD_DECL(PIDX); \
+        UNROLL_FORCE(RTM * RTN) for (rf_ = 0; rf_ < RTM * RTN; ++rf_) { \
+          OZAKI_ACC_UNION(df_); \
+          int mf_; \
+          df_.v_ = (ACC)[rf_]; \
+          UNROLL_FORCE(XMX_FRAG) for (mf_ = 0; mf_ < XMX_FRAG; ++mf_) { \
+            OZAKI_ACC_FOLD_ELEM(df_.a_[mf_]); \
           } \
+          (ACC)[rf_] = df_.v_; \
         } \
       } while (0)
 #   define OZAKI_MMA_ACC_KEEP(ACC, PIDX, CNT) \
@@ -2240,64 +2128,31 @@ typedef uint oz2g_res_word_t;
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
 # define OZAKI_ACC_DECL(NAME) \
   union { \
-    OZAKI_ACC_T v_[PB * RTM * RTN]; \
-    int s_[PB * RTM * RTN * XMX_FRAG]; \
+    OZAKI_ACC_T v_[RTM * RTN]; \
+    int s_[RTM * RTN * XMX_FRAG]; \
   } NAME
 # define OZAKI_ACC_FRAGS(NAME) ((NAME).v_)
 # define OZAKI_ACC_ZERO_ALL(NAME) \
   do { \
     int az_; \
-    UNROLL_FORCE(PB * RTM * RTN * XMX_FRAG) \
-    for (az_ = 0; az_ < PB * RTM * RTN * XMX_FRAG; ++az_) { \
+    UNROLL_FORCE(RTM * RTN * XMX_FRAG) \
+    for (az_ = 0; az_ < RTM * RTN * XMX_FRAG; ++az_) { \
       (NAME).s_[az_] = 0; \
     } \
   } while (0)
 #else
-# define OZAKI_ACC_DECL(NAME) OZAKI_ACC_T NAME[PB * RTM * RTN]
+# define OZAKI_ACC_DECL(NAME) OZAKI_ACC_T NAME[RTM * RTN]
 # define OZAKI_ACC_FRAGS(NAME) (NAME)
 # define OZAKI_ACC_ZERO_ALL(NAME) \
   do { \
     int az_; \
-    UNROLL_FORCE(PB * RTM * RTN) \
-    for (az_ = 0; az_ < PB * RTM * RTN; ++az_) { \
+    UNROLL_FORCE(RTM * RTN) \
+    for (az_ = 0; az_ < RTM * RTN; ++az_) { \
       (NAME)[az_] = OZAKI_ACC_ZERO; \
     } \
   } while (0)
 #endif
 
-/**
- * One modulus batch of the fused kernel: the K-loop, then the mod-reduce into
- * RESIDUES (see OZAKI_CRT_REDUCE_BATCH for LO/NRES). With KGROUPS the reduction
- * also fires every KGROUPS steps, which is what keeps a long K inside int32.
- */
-#if KGROUPS > 0
-# define OZAKI_CRT_KLOOP_REDUCE(ACC, PIDX, LO, NRES, RESIDUES) \
-    do { \
-      int k_, steps_ = 0; \
-      for (k_ = 0; k_ < K_pad; k_ += KU * BK) { \
-        int ku_; \
-        UNROLL_FORCE(KU) for (ku_ = 0; ku_ < KU; ++ku_) \
-        { \
-          OZAKI_CRT_KSTEP(as, bs, a_plane, b_plane, K_pad, N_pad, M, mi_base, nj_base, k_ + ku_ * BK, PIDX, \
-            OZAKI_ACC_FRAGS(ACC)); \
-        } \
-        steps_ += KU; \
-        if (steps_ >= KGROUPS) { \
-          OZAKI_CRT_REDUCE_BATCH(OZAKI_ACC_FRAGS(ACC), PIDX, LO, NRES, RESIDUES, 1); \
-          steps_ = 0; \
-        } \
-      } \
-      if (0 != steps_) { \
-        OZAKI_CRT_REDUCE_BATCH(OZAKI_ACC_FRAGS(ACC), PIDX, LO, NRES, RESIDUES, 0); \
-      } \
-    } while (0)
-#else
-# define OZAKI_CRT_KLOOP_REDUCE(ACC, PIDX, LO, NRES, RESIDUES) \
-    do { \
-      OZAKI_CRT_KLOOP_RUN(ACC, PIDX); \
-      OZAKI_CRT_REDUCE_BATCH(OZAKI_ACC_FRAGS(ACC), PIDX, LO, NRES, RESIDUES, 0); \
-    } while (0)
-#endif
 
 /**
  * Garner chain: mixed-radix digits V from N residues R at index offset OFF. The
@@ -2405,7 +2260,7 @@ typedef struct oz2g_grade_t {
  * 0) for the bitmask fast path.
  *
  * ONE table, whatever the representation: 20 pairwise coprime integers <= 256, with 256=2^8,
- * 243=3^5 and 169=13^2 the prime powers among them. Safe K without KGROUPS is ~33K (255^2 * 32
+ * 243=3^5 and 169=13^2 the prime powers among them. Safe K in one launch is ~33K (255^2 * 32
  * per DPAS step). Symmetric residues sign these same moduli rather than moving to smaller ones:
  * signing the larger moduli carries the same bit budget in three fewer of them.
  *
@@ -2489,6 +2344,31 @@ constant uint oz2g_garner_inv[][OZ2G_NMODULI_MAX] = {
   /* m19=179 */ {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
 #endif /* OZAKI_MBITS */
 
+/**
+ * Level-2 tables from the host: group products, their Barrett constants
+ * floor(2^64 / gprod), and gprod_j^-1 mod gprod_i at [j][i] above the diagonal.
+ * Their sizes are checked at build time (oz2g_mod_l2).
+ */
+#if !defined(HIER_GPROD) && (8 < OZAKI_MBITS)
+/* Standalone build (no host): the tables of the 15-modulus, three-per-group layout above. */
+# define HIER_GPROD {133170688u, 128785605u, 120789437u, 110338129u, 99677881u}
+# define HIER_L2B {138519552243ul, 143236071094ul, 152718189039ul, 167183767215ul, 185063565644ul}
+# define HIER_L2INV {0u, 17803267u, 21227262u, 99901423u, 53151866u, 0u, 0u, 26701503u, 101081204u, 90948152u, \
+      0u, 0u, 0u, 90932060u, 52960073u, 0u, 0u, 0u, 0u, 25277788u, 0u, 0u, 0u, 0u, 0u}
+#elif !defined(HIER_GPROD)
+/* Standalone build (no host): the tables of the 20-modulus, four-per-group layout above. */
+# define HIER_GPROD {1752116992u, 1841455727u, 1799186337u, 1823610127u, 1804203113u}
+# define HIER_L2B {10528260474ul, 10017478999ul, 10252825788ul, 10115508682ul, 10224316730ul}
+# define HIER_L2INV {0u, 828768696u, 1255745875u, 96929798u, 430518282u, 0u, 0u, 1062200843u, 1479311133u, 742073819u, \
+      0u, 0u, 0u, 1583419479u, 1296690879u, 0u, 0u, 0u, 0u, 1036097590u, 0u, 0u, 0u, 0u, 0u}
+#endif
+#if !defined(HIER_L2B) || !defined(HIER_L2INV)
+# error hierarchical CRT needs all three level-2 tables (HIER_GPROD, HIER_L2B, HIER_L2INV).
+#endif
+constant uint oz2g_hier_gprod[] = HIER_GPROD;
+constant ulong oz2g_hier_l2b[] = HIER_L2B;
+constant uint oz2g_hier_l2inv[] = HIER_L2INV;
+
 
 /**
  * Barrett modular reduction by the modulus m and its constant inv, for a run of values
@@ -2549,7 +2429,7 @@ inline uint oz2g_mod64(ulong x, SINT pidx)
  * on a 24-bit accumulator where the unsigned form only reaches K = 258 (see
  * OZAKI_ACC_KMAX). It costs nothing in storage: every value still lands in OZAKI_MBITS bits,
  * read back as two's complement. Below the epilogue nothing changes, because the signed
- * branch of OZAKI_MOD_REDUCE_ELEM maps the accumulator back to [0, m) before the
+ * branch of OZAKI_MOD_REDUCE_MI maps the accumulator back to [0, m) before the
  * residues are stored. They come from an offset rather than a fold: with
  * o = m - m/2 - 1, the residue of g + o, less o, covers [-o, m - o), which is the
  * symmetric range. The result is a two's complement value whose low OZAKI_MBITS bits are
@@ -2599,50 +2479,6 @@ inline void oz2g_accumulate(real_t result, int is_negative, real_t alpha, int ba
 }
 
 
-/* Flat reconstruction: Garner over all NMODULI residues, Horner in groups that fit a ulong. */
-inline void oz2g_garner_accumulate(const uint* restrict r, real_t alpha, int base_sh, real_t* cval)
-{
-  uint v[NMODULI];
-  real_t result;
-  int is_negative;
-  OZAKI_GARNER_CHAIN(r, v, NMODULI, 0, OZ2G_FLAT_MOD, OZ2G_FLAT_DIGIT, OZ2G_FLAT_PROD, OZ2G_FLAT_INV);
-  OZAKI_GARNER_SIGN(v, NMODULI, OZ2G_FLAT_MOD, is_negative);
-  OZAKI_HORNER(v, NMODULI, OZ2_HORNER_GROUP, OZ2G_FLAT_MOD, result);
-  oz2g_accumulate(result, is_negative, alpha, base_sh, cval);
-}
-
-
-#if OZAKI_HIER
-
-/**
- * Level-2 tables from the host: group products, their Barrett constants
- * floor(2^64 / gprod), and gprod_j^-1 mod gprod_i at [j][i] above the diagonal.
- * A list shorter than the group count would be read past silently (17 moduli at
- * HIER_GS=3 once did), so the sizes are checked at build time.
- */
-# if !defined(HIER_GPROD) && (8 < OZAKI_MBITS)
-/* Standalone build (no host): the tables of the 15-modulus, three-per-group layout above. */
-#   define HIER_GPROD {133170688u, 128785605u, 120789437u, 110338129u, 99677881u}
-#   define HIER_L2B {138519552243ul, 143236071094ul, 152718189039ul, 167183767215ul, 185063565644ul}
-#   define HIER_L2INV {0u, 17803267u, 21227262u, 99901423u, 53151866u, 0u, 0u, 26701503u, 101081204u, 90948152u, \
-      0u, 0u, 0u, 90932060u, 52960073u, 0u, 0u, 0u, 0u, 25277788u, 0u, 0u, 0u, 0u, 0u}
-# elif !defined(HIER_GPROD)
-/* Standalone build (no host): the tables of the 20-modulus, four-per-group layout above. */
-#   define HIER_GPROD {1752116992u, 1841455727u, 1799186337u, 1823610127u, 1804203113u}
-#   define HIER_L2B {10528260474ul, 10017478999ul, 10252825788ul, 10115508682ul, 10224316730ul}
-#   define HIER_L2INV {0u, 828768696u, 1255745875u, 96929798u, 430518282u, 0u, 0u, 1062200843u, 1479311133u, 742073819u, \
-      0u, 0u, 0u, 1583419479u, 1296690879u, 0u, 0u, 0u, 0u, 1036097590u, 0u, 0u, 0u, 0u, 0u}
-# endif
-# if !defined(HIER_L2B) || !defined(HIER_L2INV)
-#   error hierarchical CRT needs all three level-2 tables (HIER_GPROD, HIER_L2B, HIER_L2INV).
-# endif
-constant uint oz2g_hier_gprod[] = HIER_GPROD;
-constant ulong oz2g_hier_l2b[] = HIER_L2B;
-constant uint oz2g_hier_l2inv[] = HIER_L2INV;
-typedef char oz2g_hier_tables_check[(sizeof(oz2g_hier_gprod) == HIER_NGROUPS * sizeof(uint)
-  && sizeof(oz2g_hier_l2b) == HIER_NGROUPS * sizeof(ulong)
-  && sizeof(oz2g_hier_l2inv) == HIER_NGROUPS * HIER_NGROUPS * sizeof(uint)) ? 1 : -1];
-
 /**
  * Level-2 Barrett reduction: x mod gprod[gidx]. The 64-bit mul_hi fails on Intel's compiler
  * in two ways: it returns wrong values once an operand is a compile-time constant, which the
@@ -2663,6 +2499,10 @@ inline uint oz2g_mod_l2(ulong x, int gidx)
   const ulong q = mul_hi(x, oz2g_hier_l2b[gidx]);
 #endif
   const uint r = (uint)(x - q * (ulong)m);
+  /* A table shorter than the group count would be read past silently (17 moduli at HIER_GS=3 once did). */
+  (void)sizeof(char[(sizeof(oz2g_hier_gprod) == HIER_NGROUPS * sizeof(uint)
+    && sizeof(oz2g_hier_l2b) == HIER_NGROUPS * sizeof(ulong)
+    && sizeof(oz2g_hier_l2inv) == HIER_NGROUPS * HIER_NGROUPS * sizeof(uint)) ? 1 : -1]);
   return min(r, r - m); /* r below 2m, which fits uint (host-checked) */
 }
 
@@ -2774,8 +2614,6 @@ inline void oz2g_hier_tree_accumulate(const uint* restrict gval, real_t alpha, i
   }
 }
 #endif /* OZAKI_HIER_L2 == 1 */
-
-#endif /* OZAKI_HIER */
 
 
 /* An empty certificate share. */
@@ -3738,8 +3576,9 @@ kernel void zgemm3m_combine(global uchar* restrict res_base, long res_index, lon
 #if (OZAKI_GEMM_KERNELS)
 /**
  * gemm_crt_fused: one launch over all moduli, full-K accumulation per modulus, then
- * either the residue store (OZAKI_UNFUSE, reconstructed by gemm_crt_reduce) or the
- * fused reconstruction. Work-group (SG, NTM * NTN, 1), one per output tile.
+ * the residue store, which gemm_crt_reduce reconstructs (the name dates from a
+ * reconstruction in this kernel's epilogue). Work-group (SG, NTM * NTN, 1), one per
+ * output tile.
  */
 #if defined(OZAKI_TC_WS) && (OZAKI_TC_WS)
 # define OZAKI_GEMM_NSG (NTM * NTN + 2) /* the tile's warps, then the producer's and the issuer's */
@@ -3753,12 +3592,9 @@ kernel void gemm_crt_fused(
   CONSTANT const int* restrict expa_base, /* [M] per-row max exponent */ int expa_index,
   CONSTANT const int* restrict expb_base, /* [N] per-col max exponent */ int expb_index,
   global real_t* restrict c_base, int c_index, int M, int N, int K_pad, int N_pad, int ldc, int M_pad, real_t alpha,
-  int first
-#if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
+  int first,
   /* Residue planes, last so the preceding arguments keep their indices; racc adds to them. */
-  , global uchar* restrict res_base, long res_index, int racc
-#endif
-)
+  global uchar* restrict res_base, long res_index, int racc)
 {
   CONSTANT const char* restrict as = as_base + as_index;
   CONSTANT const char* restrict bs = bs_base + bs_index;
@@ -3774,12 +3610,10 @@ kernel void gemm_crt_fused(
   OZAKI_SWIZZLE_IDX(M, N, ib_idx, jb_idx);
   mi_base = ib_idx * BM + tile_m * XMX_M * RTM;
   nj_base = jb_idx * BN + tile_n * XMX_N * RTN;
-#if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
   /* The residue store needs none of these; gemm_crt_reduce reads them instead. */
   (void)expa;
   (void)expb;
   (void)c;
-#endif
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA)
   (void)nj_base; /* the staging tile base is nb_base, per work-group rather than sub-group */
 #endif
@@ -3829,10 +3663,9 @@ kernel void gemm_crt_fused(
 #endif
   OZAKI_TC_SETUP(sg_id, wt, tc_taddr, tc_ts, tc_full, tc_empty);
 #endif
-#if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE)
   /**
-   * Unfused: accumulate one modulus, reduce it to a byte per output, store, move on.
-   * No group values are kept, so the 2 KB per-work-item frame the fused epilogue
+   * Accumulate one modulus, reduce it to a byte per output, store, move on. No group
+   * values are kept, so the 2 KB per-work-item frame an epilogue's reconstruction
    * needs never exists - which is the whole reason for the second kernel.
    *
    * Units of (modulus, tile), the tile running fastest: a work-group takes every NGRP-th unit
@@ -4056,79 +3889,12 @@ kernel void gemm_crt_fused(
     }
   }
 #endif
-#elif OZAKI_HIER
-  /* One group of HIER_GS moduli at a time into group_res; level 1 folds each into gval_all. */
-#define GRP_RES_STRIDE (RTM * RTN * HIER_GS * XMX_FRAG)
-#define GVAL_ALL_STRIDE (RTM * RTN * HIER_NGROUPS * XMX_FRAG)
-  uint group_res[GRP_RES_STRIDE];
-  uint gval_all[GVAL_ALL_STRIDE];
-  { SINT gidx;
-    for (gidx = 0; gidx < HIER_NGROUPS; ++gidx) {
-      const int group_lo = gidx * HIER_GS;
-      int pidx_base, ri;
-      for (ri = 0; ri < GRP_RES_STRIDE; ++ri) group_res[ri] = 0;
-      UNROLL_OUTER(1) for (pidx_base = group_lo; pidx_base < group_lo + HIER_GS && pidx_base < NMODULI; pidx_base += PB) {
-        OZAKI_ACC_DECL(acc);
-        OZAKI_ACC_ZERO_ALL(acc);
-        OZAKI_CRT_KLOOP_REDUCE(acc, pidx_base, group_lo, HIER_GS, group_res);
-      }
-#if !defined(SKIP_GARNER) || (0 == SKIP_GARNER)
-      { int rm, rn;
-        UNROLL_FORCE(RTM) for (rm = 0; rm < RTM; ++rm) {
-          UNROLL_FORCE(RTN) for (rn = 0; rn < RTN; ++rn) {
-            OZAKI_CRT_L1_STORE(group_res + (rm * RTN + rn) * HIER_GS * XMX_FRAG,
-              gval_all + (rm * RTN + rn) * HIER_NGROUPS * XMX_FRAG, gidx);
-          }
-        }
-      }
-#endif
-    }
-  }
-#if !defined(SKIP_GARNER) || (0 == SKIP_GARNER)
-  { int rm, rn;
-    UNROLL_FORCE(RTM) for (rm = 0; rm < RTM; ++rm) {
-      UNROLL_FORCE(RTN) for (rn = 0; rn < RTN; ++rn) {
-        OZAKI_CRT_STORE(gval_all + (rm * RTN + rn) * HIER_NGROUPS * XMX_FRAG, expa, expb, c, M, N,
-          mi_base + rm * XMX_M, nj_base + rn * XMX_N, sg_lid, ldc, alpha, first);
-      }
-    }
-  }
-#endif
-#else /* !OZAKI_HIER */
-  /**
-   * Per-modulus residues stay private: lanes accumulate different columns, so SLM
-   * would need a lane dimension and NTM*NTN*SG*RES_STRIDE exceeds it. Private lets
-   * the compiler spill by liveness (cold in the K-loop, hot in the epilogue).
-   */
-#define RES_STRIDE (RTM * RTN * NMODULI * XMX_FRAG)
-  uint residues[RES_STRIDE];
-  { SINT pidx_base;
-    int ri;
-    for (ri = 0; ri < RES_STRIDE; ++ri) residues[ri] = 0;
-    UNROLL_OUTER(1) for (pidx_base = 0; pidx_base < NMODULI; pidx_base += PB) {
-      OZAKI_ACC_DECL(acc);
-      OZAKI_ACC_ZERO_ALL(acc);
-      OZAKI_CRT_KLOOP_REDUCE(acc, pidx_base, 0, NMODULI, residues);
-    }
-  }
-#if !defined(SKIP_GARNER) || (0 == SKIP_GARNER)
-  { int rm, rn;
-    UNROLL_FORCE(RTM) for (rm = 0; rm < RTM; ++rm) {
-      UNROLL_FORCE(RTN) for (rn = 0; rn < RTN; ++rn) {
-        OZAKI_CRT_STORE(residues + (rm * RTN + rn) * NMODULI * XMX_FRAG, expa, expb, c, M, N,
-          mi_base + rm * XMX_M, nj_base + rn * XMX_N, sg_lid, ldc, alpha, first);
-      }
-    }
-  }
-#endif
-#endif /* OZAKI_HIER */
 #if defined(OZAKI_WGMMA) && (OZAKI_WGMMA) && defined(OZAKI_TCGEN05) && (OZAKI_TCGEN05)
   OZAKI_TC_TEARDOWN(sg_id, tc_taddr);
 #endif
 }
 
 
-#if defined(OZAKI_UNFUSE) && (OZAKI_UNFUSE) && OZAKI_HIER
 /**
  * Reconstruct C from the residue planes gemm_crt_fused wrote. Launched with the
  * GEMM's geometry, so a work-item reconstructs the outputs it accumulated and the
@@ -4139,8 +3905,7 @@ kernel void gemm_crt_fused(
  *
  * Outputs outside, moduli inside, so only HIER_NGROUPS group values are live and
  * the reconstruction stays in registers. Moduli past NMODULI in a partial group
- * contribute zero, as the fused path's cleared group_res does, which keeps the two
- * bit-identical and keeps this from reading past the last plane.
+ * contribute zero, which keeps this from reading past the last plane.
  *
  * A tile's sub-groups may span several work-groups (OZAKI_RED_NWG): with MFMA at most four
  * share one, since a larger work-group lowers the registers a wave may hold and the
@@ -4214,5 +3979,4 @@ kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [tiles *
     }
   }
 }
-#endif /* OZAKI_UNFUSE */
 #endif /* OZAKI_GEMM_KERNELS */

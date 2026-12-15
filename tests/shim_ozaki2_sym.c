@@ -16,14 +16,11 @@
  */
 #define USE_DOUBLE 1
 #define MANT_BITS 52
-#define KGROUPS 0
-#define OZAKI_UNFUSE 1
 #define OZAKI_SYMRES 1
 #define NMODULI 16
 #define BIAS_PLUS_MANT 1075
 #define MANT_TRUNC 0
 #define POW2_PIDX 3
-#define OZAKI_HIER 1
 #define HIER_GS 4
 #define OZAKI_HIER_L2 0
 #define HIER_GPROD {1752116992u,1841455727u,1799186337u,1823610127u}

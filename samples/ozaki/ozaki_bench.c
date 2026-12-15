@@ -189,8 +189,6 @@ int main(int argc, char* argv[])
     if (NULL != env) config.triangular = (0 != atoi(env) ? 1 : -1);
     env = getenv("OZAKI_TRIM");
     if (NULL != env) config.trim = atoi(env);
-    env = getenv("OZAKI_GROUPS");
-    if (NULL != env) config.groups = atoi(env);
     env = getenv("OZAKI_MAXK");
     if (NULL != env) config.maxk = LIBXS_MAX(atoi(env), 0);
     env = getenv("OZAKI_BF16");

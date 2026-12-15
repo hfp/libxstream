@@ -414,7 +414,7 @@ static size_t libxstream_ozaki_emit_list(char* buf, size_t size, size_t off, con
  * lets a detected precision be applied without rebuilding the context.
  */
 static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t off, int nmoduli, int trunc,
-  int use_double, int use_sym, int mbits, int crt_hier, int verbosity)
+  int use_double, int use_sym, int mbits, int verbosity)
 {
   const int bias_plus_mant = use_double ? 1075 : 150;
   int ntab;
@@ -451,8 +451,7 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
     while (ntab > pi && pow2 != modtab[pi]) ++pi;
     off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, " -DPOW2_PIDX=%d", pi));
   }
-  if (0 != crt_hier) {
-    const int hier_gs = libxstream_ozaki_hier_gs(nmoduli, mbits);
+  { const int hier_gs = libxstream_ozaki_hier_gs(nmoduli, mbits);
     const int ngroups = LIBXS_UPDIV(nmoduli, hier_gs);
     uint64_t gp[LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX], l2b[LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX];
     uint64_t l2inv[LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX * LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX], l1w[LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX * 4];
@@ -500,7 +499,7 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
       use_tree = 0;
     }
     off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off,
-      " -DOZAKI_HIER=1 -DHIER_GS=%d -DOZAKI_HIER_L2=%d", hier_gs, use_tree));
+      " -DHIER_GS=%d -DOZAKI_HIER_L2=%d", hier_gs, use_tree));
     off = libxstream_ozaki_emit_list(buf, size, off, "HIER_GPROD", gp, ngroups, "u");
     off = libxstream_ozaki_emit_list(buf, size, off, "HIER_L2B", l2b, ngroups, "ul");
     off = libxstream_ozaki_emit_list(buf, size, off, "HIER_L2INV", l2inv, ngroups * ngroups, "u");
@@ -521,14 +520,14 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
 
 
 /**
- * Work items per output tile the GEMM spreads over the device: the unfused GEMM's persistent grid
+ * Work items per output tile the GEMM spreads over the device: the GEMM's persistent grid
  * takes units of (modulus, tile), every work-group under persistence on NVIDIA and with the shared
  * operands on AMD (libxstream_ozaki_crt_ngroups), so the saturation floors count its moduli too;
  * one wherever a work-group keeps a tile's moduli.
  */
 static int libxstream_ozaki_tile_units(const libxstream_ozaki_t* ctx, int crt)
 {
-  return (0 != crt && 0 != ctx->unfuse && 0 != ctx->persist && (0 != ctx->persist_all || 0 != ctx->amd_dma))
+  return (0 != crt && 0 != ctx->persist && (0 != ctx->persist_all || 0 != ctx->amd_dma))
            ? LIBXS_MAX(ctx->nmoduli, 1)
            : 1;
 }
@@ -740,7 +739,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_base_flags(const libxstream_ozaki
 {
   size_t off = libxstream_ozaki_append(0, size, LIBXS_SNPRINTF(buf, size, "%s", ctx->crt_flags));
   off = libxstream_ozaki_crt_moduli_flags(buf, size, off, nmoduli, trunc,
-    ctx->use_double, ctx->use_sym, ctx->mbits, ctx->crt_hier, ctx->verbosity);
+    ctx->use_double, ctx->use_sym, ctx->mbits, ctx->verbosity);
   return libxstream_ozaki_append_check(off, size, "Ozaki-2 moduli");
 }
 
@@ -785,7 +784,7 @@ static int libxstream_ozaki_crt_program(const libxstream_ozaki_t* ctx, int nmodu
   size_t off = libxstream_ozaki_append(0, sizeof(flags), LIBXS_SNPRINTF(flags, sizeof(flags), "%s", ctx->crt_flags));
   int result;
   off = libxstream_ozaki_crt_moduli_flags(flags, sizeof(flags), off, nmoduli, trunc,
-    ctx->use_double, ctx->use_sym, ctx->mbits, ctx->crt_hier, ctx->verbosity);
+    ctx->use_double, ctx->use_sym, ctx->mbits, ctx->verbosity);
   off = libxstream_ozaki_append(off, sizeof(flags), LIBXS_SNPRINTF(flags + off, sizeof(flags) - off, "%s%s",
     ctx->crt_pp_tile, parts));
   result = libxstream_ozaki_append_check(off, sizeof(flags), "Ozaki-2 moduli");
@@ -989,7 +988,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   int tm = (NULL != config ? config->tm : 0), tn = (NULL != config ? config->tn : 0);
   int kind = (NULL != config ? config->scheme : 0), verbosity = (NULL != config ? config->verbosity : 0);
   int ndecomp = (NULL != config ? config->ndecomp : 0), oztrim = (NULL != config ? config->trim : 0);
-  int ozgroups = (NULL != config ? config->groups : 0), maxk = (NULL != config ? LIBXS_MAX(config->maxk, 0) : 0);
+  int maxk = (NULL != config ? LIBXS_MAX(config->maxk, 0) : 0);
   /* triangular: 0 by size (-1 here), >0 triangle with mirrors, <0 all pairs */
   int ozflags = ((NULL == config || 0 == config->triangular) ? -1 : (0 < config->triangular ? 3 : 0));
   const int carrier = (NULL != config ? config->carrier : 0), complex3m = (NULL != config ? config->complex3m : 0);
@@ -1257,34 +1256,32 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     char build_options[128];
     const int mant_bits = use_double ? 52 : 23;
     const int bias_plus_mant = use_double ? 1075 : 150;
-    int rtm = 0, rtn = 0, rtm_req = 0, rtn_req = 0, ku_req, biggrf, hier, wgmma;
-    int crt_hier, unfuse_pre;
+    int rtm = 0, rtn = 0, rtm_req = 0, rtn_req = 0, ku_req, biggrf, wgmma;
     size_t max_wgs;
     int v;
     /**
      * Configurations where Scheme 2 cannot be dispatched, mirroring libxstream_ozaki_enqueue:
      * kind==1 asks for Scheme 1, and under kind==3 fp32 on a non-NVIDIA device
-     * selects it outright. The Scheme-2 knobs must not shape the Scheme-1 build
-     * there - hier below picks the GRF mode, which fixes the register tiling and
-     * the work-group ceiling of every kernel, so an unreachable scheme would
-     * otherwise compile the one that runs at half its row tiling.
+     * selects it outright. Scheme 2 must not shape the Scheme-1 build there - it
+     * picks the GRF mode below, which fixes the register tiling and the work-group
+     * ceiling of every kernel, so an unreachable scheme would otherwise compile the
+     * one that runs at half its row tiling.
      */
     const int scheme1_only = (1 == kind || (3 == kind && 0 == use_double && 0 == ctx->nv));
     /* The converse: there Scheme 1 only stands in for a Scheme 2 that was not built. */
     const int scheme2_only = (2 == kind || (3 == kind && 0 != ctx->nv));
-    hier = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_HIER", 0 != crt ? 1 : 0)) ? 1 : 0;
     /**
      * Ozaki-local 256-GRF decision (per-kernel, not global).
      * LIBXSTREAM_BIGGRF: explicit user override for all kernels.
      * LIBXSTREAM_OZAKI_BIGGRF: Ozaki-specific override.
-     * Default: auto-enable for Intel GPUs, but HIER prefers GRF128
-     * (halved private arrays make 2x occupancy the better trade-off).
+     * Default: auto-enable for Intel GPUs, but Scheme 2 prefers GRF128
+     * (2x occupancy is the better trade-off for its kernels).
      *
-     * HIER is a Scheme-2 property, so it only speaks for a build Scheme 2 can
-     * reach: where the scheme is settled as 1 at init, GRF256 stands. Both
-     * schemes reachable per call (fp64 under kind==3) still resolve in Scheme
-     * 2's favor, which is one GRF mode serving two programs and wants the
-     * per-scheme split rather than a different tie-break.
+     * That only speaks for a build Scheme 2 can reach: where the scheme is
+     * settled as 1 at init, GRF256 stands. Both schemes reachable per call
+     * (fp64 under kind==3) still resolve in Scheme 2's favor, which is one GRF
+     * mode serving two programs and wants the per-scheme split rather than a
+     * different tie-break.
      */
     env = getenv("LIBXSTREAM_OZAKI_BIGGRF");
     if (NULL != env) {
@@ -1294,7 +1291,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       biggrf = (0 != devinfo->biggrf);
     }
     else {
-      biggrf = (0 != devinfo->intel && 0 != gpu && (0 == hier || 0 != scheme1_only));
+      biggrf = (0 != devinfo->intel && 0 != gpu && 0 != scheme1_only);
     }
     LIBXS_SNPRINTF(build_options, sizeof(build_options), "-cl-fast-relaxed-math -cl-denorms-are-zero%s",
       (0 != biggrf && 0 != devinfo->intel && 0 == devinfo->biggrf) ? " -cl-intel-256-GRF-per-thread" : "");
@@ -1316,7 +1313,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     { const int rc = libxs_getenv_int("LIBXSTREAM_OZAKI_RC", 8);
       ctx->rc = (0 < rc && rc <= 4) ? 4 : 8;
     }
-    ctx->pb = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_PB", 1), 1);
     /**
      * Scheme-1/2 crossover weight: the reconstruction cost in units of one modulus's int8 GEMM
      * pass, so that `xover * P^2 / K` is comparable to a pair count (see
@@ -1334,7 +1330,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      */
     env = getenv("LIBXSTREAM_OZAKI_XOVER");
     ctx->xover = (NULL != env && 0 < atof(env)) ? atof(env) : 27.0;
-    ctx->hier = hier;
     ctx->maxk = maxk;
     /**
      * N-panel width (0 = auto, 1 = disabled). Independent of maxk, which sizes the K pass and
@@ -1347,11 +1342,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      */
     ctx->npanel = libxs_getenv_int("LIBXSTREAM_OZAKI_NPANEL", 1);
     /**
-     * K-chunk of the unfused Scheme-2 GEMM (0 = all of K in one launch, otherwise the chunk
-     * length, rounded up to the K-step per call). A long K-loop lets the resident work-groups
-     * drift apart, and those sharing an operand panel stop meeting in the cache; a launch per
-     * chunk aligns them again. Unlike K-grouping (OZAKI_MAXK) the chunks share the exponents
-     * and one reconstruction, so the result is the unchunked one, bit for bit.
+     * K-chunk of the Scheme-2 GEMM (0 = all of K in one launch, otherwise the chunk length,
+     * rounded up to the K-step per call). A long K-loop lets the resident work-groups drift
+     * apart, and those sharing an operand panel stop meeting in the cache; a launch per chunk
+     * aligns them again. The chunks share the exponents and one reconstruction, so the result
+     * is the unchunked one, bit for bit.
      */
     ctx->kchunk = LIBXS_MAX(libxs_getenv_int("LIBXSTREAM_OZAKI_KCHUNK", 0), 0);
     /**
@@ -1418,71 +1413,24 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       rtn <<= 1;
     }
     /**
-     * Explicit tm/tn (libxs_ozaki_config_t, 0 = auto) bypass size-aware selection.
-     * Otherwise tm/tn below are the largest legal tile, i.e. the upper bound that
-     * libxstream_ozaki_tile_select() shrinks per call based on M and N.
+     * The backstop for a K the chosen representation cannot accumulate (symmetric residues
+     * already bought a factor of four above): the GEMM runs past the window in K-chunks the
+     * window holds (kwindow). Each chunk adds its residues to the previous one's, so the
+     * result is the single launch's and one reconstruction serves them all.
+     *
+     * It is the backstop for an integer carrier only. A bf16 carrier folds its accumulators
+     * back to residues in place inside the K-loop, so its window is a fold cadence.
      */
-    { const int unfuse_dfl = (0 != gpu) ? 1 : 0;
-      const int unfuse_req = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_UNFUSE", unfuse_dfl));
-      /* Hierarchical CRT is required: the condition of crt_hier below. */
-      const int unfuse_ok = (0 != unfuse_req && 1 == ctx->pb && (0 != ctx->hier || 3 == kind)) ? 1 : 0;
-      /**
-       * The backstop for a K the chosen representation cannot accumulate (symmetric residues
-       * already bought a factor of four above). Where the reconstruction is a separate pass,
-       * the GEMM runs past the window in K-chunks the window holds (kwindow): each chunk adds
-       * its residues to the previous one's, so the result is the single launch's and the
-       * reconstruction stays unfused. Only a fused reconstruction needs a Barrett reduction
-       * inside the GEMM (grouping), which is slower, but what it replaces is a wrong result.
-       * An explicit OZAKI_GROUPS wins, including OZAKI_GROUPS=1 declining the backstop (zero
-       * is what an unset knob reads as), and declining warns.
-       *
-       * It is the backstop for an integer carrier only. A bf16 carrier folds its accumulators
-       * back to residues in place inside the K-loop, so its window is a fold cadence.
-       */
-      ctx->kwindow = 0;
-      if (0 != crt && 0 == use_bf16) {
-        const int window = libxstream_ozaki_crt_window(use_bf16, use_sym, mbits);
-        if (maxk > window) {
-          if (0 >= ozgroups && 0 != unfuse_ok) {
-            ctx->kwindow = window;
-            if (0 != verbosity) {
-              fprintf(stderr, "INFO OZAKI: K=%d exceeds the %s window of %d, K-chunks\n",
-                maxk, use_sym ? "symmetric" : "unsigned", window);
-            }
-          }
-          else if (0 >= ozgroups) {
-            ozgroups = window / bk_pre;
-            if (0 != verbosity) {
-              fprintf(stderr, "INFO OZAKI: K=%d exceeds the %s window of %d, kgroups=%d\n",
-                maxk, use_sym ? "symmetric" : "unsigned", window, ozgroups);
-            }
-          }
-          else if (1 == ozgroups && 0 != verbosity) {
-            fprintf(stderr, "WARN OZAKI: OZAKI_GROUPS=1 leaves K=%d past the %s window of %d unreduced\n",
-              maxk, use_sym ? "symmetric" : "unsigned", window);
-          }
+    ctx->kwindow = 0;
+    if (0 != crt && 0 == use_bf16) {
+      const int window = libxstream_ozaki_crt_window(use_bf16, use_sym, mbits);
+      if (maxk > window) {
+        ctx->kwindow = window;
+        if (0 != verbosity) {
+          fprintf(stderr, "INFO OZAKI: K=%d exceeds the %s window of %d, K-chunks\n",
+            maxk, use_sym ? "symmetric" : "unsigned", window);
         }
       }
-      unfuse_pre = (0 != unfuse_ok && 2 > ozgroups) ? 1 : 0;
-      /**
-       * K-grouping is the one of those conditions a caller is likely to request without knowing
-       * what it costs: it forfeits the unfused epilogue, which is worth more than the grouping,
-       * and the gap widens with K.
-       */
-      if (0 != unfuse_req && 1 < ozgroups && 0 != crt && 0 != verbosity) {
-        fprintf(stderr, "WARN OZAKI: kgroups=%d disables the unfused epilogue (slower)\n", ozgroups);
-      }
-    }
-    /**
-     * Reconstruction choice, settled here rather than next to the CRT build below because
-     * warp-group MMA requires the hierarchical variant and its geometry has to be decided
-     * before the work-group clamp. Garner in both variants: flat over all moduli, or per
-     * group with a level-2 combine of the group values, which the adaptive kind requires.
-     */
-    crt_hier = (0 != ctx->hier || 3 == kind) ? 1 : 0;
-    ctx->crt_hier = crt_hier;
-    if (NULL != getenv("LIBXSTREAM_OZAKI_HIER") && 0 == ctx->hier && 0 != crt_hier && 0 != verbosity) {
-      fprintf(stderr, "WARN OZAKI: LIBXSTREAM_OZAKI_HIER=0 needs OZAKI=2 to select flat reconstruction\n");
     }
     /* Residue element type, resolved this early because the wgmma probe names it: symmetric residues are signed (s8). */
     ctx->u8 = (0 == ctx->use_sym) ? 1 : 0;
@@ -1510,8 +1458,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       const int tc_req = libxs_getenv_int("LIBXSTREAM_OZAKI_TCGEN05", (5 <= nv && 0 != wgmma_env) ? 1 : 0);
       /* 2: the program as the device compiler built it, neither probed nor patched */
       const int wgmma_req = (0 != tc_req) ? tc_req : wgmma_env;
-      wgmma = (0 != wgmma_req && 4 <= nv && 0 != ctx->nv_mma && 0 != gpu && 32 == sg &&
-                1 == ctx->pb && 0 != crt_hier && 2 > ozgroups)
+      wgmma = (0 != wgmma_req && 4 <= nv && 0 != ctx->nv_mma && 0 != gpu && 32 == sg && 0 != crt)
                 ? (2 == wgmma_req ? 2 : 1)
                 : 0;
       if (0 != wgmma) {
@@ -1578,6 +1525,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         }
       }
     }
+    /**
+     * Explicit tm/tn (libxs_ozaki_config_t, 0 = auto) bypass size-aware selection.
+     * Otherwise tm/tn below are the largest legal tile, i.e. the upper bound that
+     * libxstream_ozaki_tile_select() shrinks per call based on M and N.
+     */
     ctx->tm_req = (0 < tm) ? tm : 0;
     ctx->tn_req = (0 < tn) ? tn : 0;
     if (0 >= tm) tm = 256;
@@ -1647,23 +1599,23 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     }
     /**
      * dp4a register budget: OZAKI_DPAS_TILED keeps 8*RTN B-words, 64*RTM
-     * A-words and 8*PB*RTM*RTN accumulator words live per work-item. NVIDIA
+     * A-words and 8*RTM*RTN accumulator words live per work-item. NVIDIA
      * caps a thread at 255 registers and spills beyond that, which costs far
      * more than the tiling gains. Shrink RTN then RTM until the estimate fits.
      */
     if (0 == devinfo->intel && 0 == ctx->nv_mma && 2 <= nv && 0 != gpu) {
       const int budget = 224; /* leave headroom for addressing and the epilogue */
-      int nreg = 64 * rtm + 8 * rtn + 8 * ctx->pb * rtm * rtn;
+      int nreg = 64 * rtm + 8 * rtn + 8 * rtm * rtn;
       while (budget < nreg && (1 < rtn || 1 < rtm)) {
         if (1 < rtn) rtn >>= 1;
         else rtm >>= 1;
-        nreg = 64 * rtm + 8 * rtn + 8 * ctx->pb * rtm * rtn;
+        nreg = 64 * rtm + 8 * rtn + 8 * rtm * rtn;
       }
       /* a deeper K-unroll pays only at RTN>1, which may be reduced above: re-derive KU */
       if (0 == ku_req && 2 > rtn && 2 < ctx->ku) ctx->ku = 2;
       if (0 > verbosity || 2 < verbosity) {
-        fprintf(stderr, "INFO OZAKI: dp4a register estimate %d (RTM=%d RTN=%d PB=%d KU=%d)\n",
-          nreg, rtm, rtn, ctx->pb, ctx->ku);
+        fprintf(stderr, "INFO OZAKI: dp4a register estimate %d (RTM=%d RTN=%d KU=%d)\n",
+          nreg, rtm, rtn, ctx->ku);
       }
     }
     ctx->max_wgs = max_wgs;
@@ -1771,7 +1723,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * Scheme 2 has no pair loop, so slice blocking never applies to it and it
        * must not inherit the halved RTM that blocking imposes on Scheme 1.
        * rtm_crt_base is the row tiling Scheme 1 would have used unblocked.
-       * crt_hier was settled above, where the wgmma geometry needs it.
        */
       const int rtm_crt_base = (1 < ctx->sb && 0 == rtm_req) ? rtm * 2 : rtm;
       /* staged mma.sync (OZAKI_LDS): 4x4 per warp, eight warps share a 128x128 tile's operands */
@@ -1779,9 +1730,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         && 0 == rtm_req && 0 == rtn_req);
       /**
        * Warp-group MMA: RTM=1 and RTN = BN/8, because a warp group covers 64 rows and the whole
-       * tile width in one instruction. Only the default configuration is supported
-       * (hierarchical CRT, no K-grouping, PB=1), which the gate above enforces and the kernel
-       * restates with #error.
+       * tile width in one instruction.
        *
        * WMMA: a wave loads its own fragments, so the bytes read go with the 16x16 tiles a wave
        * covers. 4x2 reads fewer bytes than 2x2 and issues fewer instructions for a moderate
@@ -1791,10 +1740,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       const int crt_rtm = (0 != wgmma)
                             ? 1
                             : (0 != nv_lds4) ? 4
-                            : ((0 != ctx->amd_wmma && 0 != gpu && 0 == rtm_req)
-                                  ? 4
-                                  : ((0 != crt_hier && 0 != biggrf && 0 == ctx->hier) ? LIBXS_MAX(rtm_crt_base / 2, 1)
-                                                                                     : rtm_crt_base));
+                            : ((0 != ctx->amd_wmma && 0 != gpu && 0 == rtm_req) ? 4 : rtm_crt_base);
       /**
        * MMA gives a sub-tile 16 rows but only 8 columns, so reaching a square register tile
        * needs twice the column tiling. Scheme 1 peaks at RTN=2: it runs a pair loop over slices
@@ -1815,22 +1761,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       char crt_build_options[128];
       size_t coff = 0;
       int bkmajor, bblock, ablock = 0, bkrun = 0;
-      if (0 != crt_hier && 0 != biggrf && 0 == ctx->hier) {
-        LIBXS_SNPRINTF(crt_build_options, sizeof(crt_build_options),
-          "-cl-fast-relaxed-math -cl-denorms-are-zero");
-      }
-      else {
-        LIBXS_SNPRINTF(crt_build_options, sizeof(crt_build_options), "%s", build_options);
-      }
+      LIBXS_SNPRINTF(crt_build_options, sizeof(crt_build_options), "%s", build_options);
       coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff,
         "-DBK=%d -DKU=%d -DRC=%d -DSG=%d -DINTEL=%d -DNV=%d"
         " -DUSE_DOUBLE=%d -DMANT_BITS=%d"
         " -DBM_PRE=%d -DBN_PRE=%d -DBK_PRE=%d"
-        " -DKGROUPS=%d -DPB=%d"
         " -DCONSTANT=global",
         bk_pre, ctx->ku, ctx->rc, sg, (int)devinfo->intel, nv,
-        use_double, mant_bits, bm_pre, bn_pre, bk_pre,
-        (1 < ozgroups) ? ozgroups : 0, ctx->pb));
+        use_double, mant_bits, bm_pre, bn_pre, bk_pre));
       if (0 != ctx->nv_mma) {
         coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DNV_MMA=1"));
       }
@@ -1912,20 +1850,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
           " -DOZAKI_MOD_COND=1"));
       }
       /**
-       * Unfused reconstruction: the default on any GPU and LIBXSTREAM_OZAKI_UNFUSE=0 opts out.
-       * It requires the hierarchical epilogue (the reduce kernel implements only that one),
-       * PB=1 and no K-grouping, because the unfused modulus loop stores one modulus per pass
-       * and has nowhere to accumulate a partial K-group. Those conditions are settled above.
+       * The reconstruction is a pass of its own (gemm_crt_reduce). A GEMM that reconstructs in
+       * its epilogue has to keep every output's group values live across the modulus loop,
+       * which is 2 KB per work-item of dynamically indexed arrays and therefore served from
+       * cache rather than from registers, and that frame costs the K-loop as well. Storing a
+       * residue byte per modulus instead and reconstructing in a second pass, with the output
+       * loop outermost, keeps only HIER_NGROUPS group values live.
        *
-       * The fused epilogue has to keep every output's group values live across the modulus
-       * loop, which is 2 KB per work-item of dynamically indexed arrays and therefore served
-       * from cache rather than from registers, and that frame costs the K-loop as well. Storing
-       * a residue byte per modulus instead and reconstructing in a second pass, with the output
-       * loop outermost, keeps only HIER_NGROUPS group values live. It gains most where the
-       * epilogue dominated, at small sizes and in fp32.
-       *
-       * It is not vendor-specific either, which is what makes "any GPU" the right default
-       * rather than a vendor list: the frame exists because the modulus loop is outermost,
+       * It is not vendor-specific: the frame exists because the modulus loop is outermost,
        * which every backend shares, and the reduce kernel reads the fragment mapping each one
        * already defines.
        *
@@ -1952,34 +1884,25 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
           coff = libxstream_ozaki_append(coff, sizeof(build_params),
             LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_CERTIFY=1"));
         }
-        ctx->unfuse = (0 != unfuse_pre && 0 != crt_hier) ? 1 : 0;
         { const int min3m = libxs_getenv_int("LIBXSTREAM_OZAKI_COMPLEX_3M_MIN", 0);
           ctx->complex3m = (0 == complex3m) ? -1 : (0 < complex3m ? 1 : 0);
           ctx->complex3m_min = (0 < min3m) ? min3m
                              : (1 == libxstream_opencl_device_pageable() ? LIBXSTREAM_OZAKI_COMPLEX_3M_COHERENT : LIBXSTREAM_OZAKI_COMPLEX_3M_DISCRETE);
         }
-        if (0 != ctx->unfuse) {
-          coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_UNFUSE=1"));
-          { /* warp-specialized tcgen05 (unfused GEMM): two accumulators by unit for int8 (1), by fold
-             * segment for bf16 (2) */
-            const int ws = libxs_getenv_int("LIBXSTREAM_OZAKI_TC_WS", 1);
-            ctx->tc_ws = (0 != ctx->tcgen05 && 0 != ws) ? ((0 != ctx->use_bf16) ? 2 : 1) : 0;
-            if (0 != ctx->tc_ws) {
-              coff = libxstream_ozaki_append(coff, sizeof(build_params),
-                LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TC_WS=%i", ctx->tc_ws));
-            }
-          }
-          /* Chunked residues only when asked for or needed, else the build drops the chunk arithmetic. */
-          if (0 != ctx->kchunk || 0 != ctx->kwindow) {
+        { /* warp-specialized tcgen05: two accumulators by unit for int8 (1), by fold segment for bf16 (2) */
+          const int ws = libxs_getenv_int("LIBXSTREAM_OZAKI_TC_WS", 1);
+          ctx->tc_ws = (0 != ctx->tcgen05 && 0 != ws) ? ((0 != ctx->use_bf16) ? 2 : 1) : 0;
+          if (0 != ctx->tc_ws) {
             coff = libxstream_ozaki_append(coff, sizeof(build_params),
-              LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff,
-                " -DOZAKI_KCHUNKED=1"));
+              LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TC_WS=%i", ctx->tc_ws));
           }
         }
-        else if (0 != unfuse_pre && 0 != verbosity) {
-          fprintf(stderr, "INFO OZAKI: LIBXSTREAM_OZAKI_UNFUSE needs hierarchical CRT, PB=1 and no K-grouping - disabled\n");
+        /* Chunked residues only when asked for or needed, else the build drops the chunk arithmetic. */
+        if (0 != ctx->kchunk || 0 != ctx->kwindow) {
+          coff = libxstream_ozaki_append(coff, sizeof(build_params),
+            LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff,
+              " -DOZAKI_KCHUNKED=1"));
         }
-        assert(0 == ctx->kwindow || 0 != ctx->unfuse); /* else K past the window stays unreduced */
       }
       /**
        * B layout for the non-Intel GPU paths, three mutually exclusive variants (Intel keeps
@@ -2072,10 +1995,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * pay no work-group barrier.
        */
       if (0 == ctx->wgmma_stages) ctx->wgmma_stages = (0 != ctx->use_bf16 && 0 == ctx->tcgen05 ? 2 : 4);
-      if (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_SKIP_GARNER", 0)) {
-        coff = libxstream_ozaki_append(coff, sizeof(build_params), LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DSKIP_GARNER=1"));
-      }
-      if (0 != crt_hier) { /* level 2 takes a 64-bit mul_hi, which not every device compiler gets right */
+      { /* level 2 takes a 64-bit mul_hi, which not every device compiler gets right */
         int mulhi = 0;
         env = getenv("LIBXSTREAM_OZAKI_MULHI");
         if (NULL != env) mulhi = atoi(env);
@@ -2141,9 +2061,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       ctx->crt_rtm = crt_rtm;
       ctx->crt_rtn = crt_rtn;
       /**
-       * Growable under the same conditions as Scheme 1, plus: not the wgmma geometry. The fused
-       * epilogue keeps a group-value frame per work-item across the modulus loop, which bounds
-       * the tile by registers, so it grows rows only. Unfused, the frame is gone and 4x4 pays,
+       * Growable under the same conditions as Scheme 1, plus: not the wgmma geometry. 4x4 pays,
        * but only with 256 GRF for that specialization alone: the same flag on every program
        * costs the preprocessors and the reduce their occupancy, and 4x2 has no use for it.
        */
@@ -2153,15 +2071,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       if (0 == rtm_req && 0 == rtn_req && 0 == wgmma && 4 > crt_rtm
         && 0 != devinfo->intel && 0 != gpu && 0 == ctx->nv_mma)
       {
-        libxstream_ozaki_tile_t big = libxstream_ozaki_rtile_grow(crt_rtm, crt_rtn);
-        if (0 != ctx->unfuse) {
-          big.m = 4;
-          big.n = 4;
-          ctx->crt_grf256 = (0 == devinfo->biggrf && NULL == strstr(crt_build_options, "256-GRF")) ? 1 : 0;
-        }
-        if (tm >= LIBXSTREAM_OZAKI_XMX_M(ctx) * big.m && tn >= LIBXSTREAM_OZAKI_XMX_N(ctx) * big.n) {
-          ctx->crt_rtm_big = big.m;
-          ctx->crt_rtn_big = big.n;
+        ctx->crt_grf256 = (0 == devinfo->biggrf && NULL == strstr(crt_build_options, "256-GRF")) ? 1 : 0;
+        if (tm >= LIBXSTREAM_OZAKI_XMX_M(ctx) * 4 && tn >= LIBXSTREAM_OZAKI_XMX_N(ctx) * 4) {
+          ctx->crt_rtm_big = 4;
+          ctx->crt_rtn_big = 4;
         }
       }
       /**
@@ -2356,16 +2269,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       libxstream_ozaki_print_opt(stderr, "symres", ctx->use_sym);
       libxstream_ozaki_print_opt(stderr, "bf16", ctx->use_bf16);
       if (8 < ctx->mbits) libxstream_ozaki_print_opt(stderr, "mbits", ctx->mbits);
-      libxstream_ozaki_print_opt(stderr, "kgroups", ozgroups);
       libxstream_ozaki_print_opt(stderr, "kwindow", ctx->kwindow);
-      libxstream_ozaki_print_opt(stderr, "pb", ctx->pb);
-      libxstream_ozaki_print_opt(stderr, "hier", ctx->hier);
       libxstream_ozaki_print_opt(stderr, "wgmma", ctx->wgmma);
       libxstream_ozaki_print_opt(stderr, "tcgen05", ctx->tcgen05);
       if (0 != libxstream_ozaki_wgmma_resident(ctx, 128, 128)) libxstream_ozaki_print_opt(stderr, "reside", ctx->wgmma_reside);
-      libxstream_ozaki_print_opt(stderr, "unfuse", ctx->unfuse);
       /* The size from which complex calls take 3M, or 0 where they never do. */
-      if (0 != ctx->unfuse) libxstream_ozaki_print_opt(stderr, "3m", 0 < ctx->complex3m ? 1 : (0 == ctx->complex3m ? 0 : ctx->complex3m_min));
+      libxstream_ozaki_print_opt(stderr, "3m", 0 < ctx->complex3m ? 1 : (0 == ctx->complex3m ? 0 : ctx->complex3m_min));
     }
     libxstream_ozaki_print_opt(stderr, "cache", ctx->cache.flags);
     if (0 == ctx->scratch.limit) fprintf(stderr, " arena=off");

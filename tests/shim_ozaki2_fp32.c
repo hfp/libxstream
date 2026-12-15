@@ -8,22 +8,18 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 /**
- * Ozaki scheme 2 through the host shim (see shim_ozaki2.h): fp32, the
- * reconstruction as a pass of its own (the GPU default). The tables are the
- * ones ozaki_crt_moduli_flags emitted for 9 moduli, captured from a run rather
- * than derived again here, so the kernels are held to what the host actually
- * builds.
+ * Ozaki scheme 2 through the host shim (see shim_ozaki2.h): fp32. The tables
+ * are the ones ozaki_crt_moduli_flags emitted for 9 moduli, captured from a
+ * run rather than derived again here, so the kernels are held to what the host
+ * actually builds.
  */
 #define USE_DOUBLE 0
 #define MANT_BITS 23
-#define KGROUPS 0
-#define OZAKI_UNFUSE 1
 #define OZAKI_U8 1
 #define NMODULI 9
 #define BIAS_PLUS_MANT 150
 #define MANT_TRUNC 0
 #define POW2_PIDX 3
-#define OZAKI_HIER 1
 #define HIER_GS 3
 #define OZAKI_HIER_L2 0
 #define HIER_GPROD {6844207u,14329088u,7994457u}
