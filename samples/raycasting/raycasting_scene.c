@@ -134,9 +134,10 @@ static int raycasting_values(raycasting_parser_t* parser, int count, int* nnan)
   parser->values.size = 0;
   if ('[' == kind) {
     for (kind = raycasting_lex(lex); 'w' == kind && EXIT_SUCCESS == result; kind = raycasting_lex(lex)) {
-      const double value = strtod(lex->token, &end);
-      result = raycasting_array_push(&parser->values, value);
-      if (EXIT_SUCCESS == result && ('\0' != *end || 0 != value - value)) { /* not a number, or not finite */
+      const char* const word = lex->token + ('-' == lex->token[0] || '+' == lex->token[0] ? 1 : 0);
+      const int finite = ('n' != tolower((unsigned char)word[0]) && 'i' != tolower((unsigned char)word[0]));
+      result = raycasting_array_push(&parser->values, strtod(lex->token, &end));
+      if (EXIT_SUCCESS == result && ('\0' != *end || 0 == finite)) { /* not a number, or NaN/Inf (by the word) */
         if (NULL != nnan) ++*nnan;
         else result = EXIT_FAILURE;
       }
