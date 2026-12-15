@@ -42,7 +42,9 @@
 # accumulators hold exactly (the sample's PEAK) run over several fold segments:
 # symmetric residues at the bound and the bound on top of a folded residue,
 # each against the integer carrier's result, also with folds four times as
-# often (LIBXSTREAM_OZAKI_DEFINES). The fifth generation also runs with its
+# often (LIBXSTREAM_OZAKI_DEFINES), and with moduli of 9 bits (LIBXSTREAM_OZAKI_MBITS=9)
+# at their own bound and on the ordinary operands, whose paths agree among themselves.
+# The fifth generation also runs with its
 # work-groups rasterized by rows (LIBXSTREAM_OZAKI_SWIZZLE=1), which is not
 # its default order.
 #
@@ -217,11 +219,29 @@ cases() {
           echo "oz2int8_tcgen05unit_peak2_double|OZAKI=2 PEAK=2 ${TCI8} ${SEG}=0|${PK2}"
         fi
       fi
+      # moduli of 9 bits (LIBXSTREAM_OZAKI_MBITS=9, bf16 alone): the residues of the modulus 512 at the bound
+      # (PEAK: 4 and 5 as 1 and 2), which folds every 256 of K. Their paths agree among themselves and not
+      # with the 8-bit moduli's to the last bit: the reconstruction converts five group values, not four
+      local M9="LIBXSTREAM_OZAKI_MBITS=9" PK4="128 128 576" PK5="128 128 1088"
+      echo "oz2bf16m9_mma_peak4_double|OZAKI=2 PEAK=4 ${BF} ${M9} ${CERT}|${PK4}"
+      echo "oz2bf16m9_mma_peak5_double|OZAKI=2 PEAK=5 ${BF} ${M9} ${CERT}|${PK5}"
+      if [ -n "${WG}" ]; then
+        echo "oz2bf16m9_wgmma_peak4_double|OZAKI=2 PEAK=4 ${BF} ${M9} ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${PK4}"
+        echo "oz2bf16m9_wgmma_peak5_double|OZAKI=2 PEAK=5 ${BF} ${M9} ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${PK5}"
+      fi
+      if [ -n "${TC}" ]; then
+        local TCM="${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}"
+        echo "oz2bf16m9_tcgen05_peak4_double|OZAKI=2 PEAK=4 ${BF} ${M9} ${TCM}|${PK4}"
+        echo "oz2bf16m9_tcgen05_peak5_double|OZAKI=2 PEAK=5 ${BF} ${M9} ${TCM}|${PK5}"
+        echo "oz2bf16m9_tcgen05loop_peak4_double|OZAKI=2 PEAK=4 ${BF} ${M9} ${TCM} LIBXSTREAM_OZAKI_TC_WS=0|${PK4}"
+        echo "oz2bf16m9_tcgen05loop_peak5_double|OZAKI=2 PEAK=5 ${BF} ${M9} ${TCM} LIBXSTREAM_OZAKI_TC_WS=0|${PK5}"
+      fi
     fi
     if [ -n "${WG}" ]; then
       echo "oz2int8_wgmma_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
       echo "oz2sym_wgmma_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
       echo "oz2bf16_wgmma_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
+      echo "oz2bf16m9_wgmma_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_MBITS=9 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
       echo "oz2int8_wgmmawide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
       echo "oz2int8_wgmmapersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       echo "oz2bf16_wgmmawide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
@@ -265,6 +285,7 @@ cases() {
       fi
       echo "oz2grade_gemm_tcgen05bf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
       echo "oz2grade_border_tcgen05bf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${TCG}|${N}"
+      echo "oz2grade_border_tcgen05bf16m9_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_MBITS=9 ${TCG}|${N}"
     fi
     if [ -n "${TC}" ]; then
       # level 6 takes bf16 by default, and without a level the carrier probe decides 5 or 6;
@@ -286,6 +307,9 @@ cases() {
       echo "oz2bf16_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
       # bf16 takes symmetric residues, by fold segment (TC_WS=2) by default
       echo "oz2bf16_tcgen05loop_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0|${N}"
+      # moduli of 9 bits: by fold segment, and one accumulator in place
+      echo "oz2bf16m9_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_MBITS=9 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
+      echo "oz2bf16m9_tcgen05loop_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_MBITS=9 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0|${N}"
       echo "oz2bf16_tcgen05wide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
       echo "oz2bf16_tcgen05swizzle_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_SWIZZLE=1|${N}"
       echo "oz2bf16_tcgen05persist_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
@@ -538,6 +562,7 @@ for SPEC in ${GPUS}; do
         GRADED=$(sed -n 's/^GRADE: //p' "${LOG}" 2> /dev/null | head -n1)
       fi
       KEY=$(value OZAKI "${SETENV}")_$(value EVIL "${SETENV}")_$(value PEAK "${SETENV}")_$(value HOLES "${SETENV}")_${N}
+      KEY=${KEY}_$(value LIBXSTREAM_OZAKI_MBITS "${SETENV}")
       if [ "0" != "${CODE}" ]; then
         RESULT="FAIL: exit status ${CODE:-unknown}"
       elif grep -q "ERROR" "${LOG}"; then
@@ -552,6 +577,8 @@ for SPEC in ${GPUS}; do
         RESULT="FAIL: not built for level ${LEVEL} (${BUILT:-no build line})"
       elif [ 1 = "$(value OZAKI_BF16 "${SETENV}")" ] && [ 1 != "$(value bf16 "${CONFIG}")" ]; then
         RESULT="FAIL: not the bf16 carrier (${CONFIG#INFO OZAKI: })"
+      elif [ 9 = "$(value LIBXSTREAM_OZAKI_MBITS "${SETENV}")" ] && [ 9 != "$(value mbits "${CONFIG}")" ]; then
+        RESULT="FAIL: not the moduli of 9 bits (${CONFIG#INFO OZAKI: })"
       elif [ -n "$(value LIBXSTREAM_OZAKI_SWIZZLE "${SETENV}")" ] \
         && ! grep -q -- "-DOZAKI_SWIZZLE=$(value LIBXSTREAM_OZAKI_SWIZZLE "${SETENV}")\>" "${LOG}"; then
         RESULT="FAIL: not the rasterization asked for"

@@ -36,10 +36,11 @@
 #endif
 
 
-/* Terms a floating-point accumulator of symmetric residues takes exactly (PEAK). */
-#if !defined(OZAKI_PEAK_WINDOW)
-# define OZAKI_PEAK_WINDOW 1024
-#endif
+/* PEAK from which the residues are those of 9 bits (modulus 512), and their width for a PEAK. */
+#define OZAKI_PEAK_WIDE 4
+#define OZAKI_PEAK_BITS(PEAK) ((OZAKI_PEAK_WIDE <= (PEAK)) ? 9 : 8)
+/* Terms a floating-point accumulator of symmetric residues of BITS bits takes exactly (PEAK). */
+#define OZAKI_PEAK_WINDOW(BITS) (1 << (26 - 2 * (BITS)))
 
 LIBXS_EXTERN void DGEMM(const char* transa, const char* transb, const int* m, const int* n, const int* k, const double* alpha, const double* a,
   const int* lda, const double* b, const int* ldb, const double* beta, double* c, const int* ldc);
@@ -53,7 +54,7 @@ static double gemm_normf(int use_double, const void* x, int rows, int cols, int 
 static double gemm_opnorm(int use_double, char transa, char transb, int M, int N, int K, double alpha,
   const void* a, int lda, const void* b, int ldb, double beta, const void* c, int ldc);
 static double ozaki_duration(double* times, int nrepeat, double total);
-static unsigned int peak_byte(int peak, int side, int k);
+static unsigned int peak_bits(int peak, int side, int k);
 static void peak_fill(int use_double, int peak, int side, int kcols, void* x, int rows, int cols, int ld);
 static int xref_row(int s, int xrows, int m);
 static void xref_gather(void* dst, const void* src, int xrows, int M, int N, int ldc, size_t elem_size);
@@ -125,6 +126,8 @@ int main(int argc, char* argv[])
    * 2: that bound on top of a carry: two windows that leave the residues 1 and 2, then
    *    -128 times -128 on every term, which a folded accumulator takes on top of its residue.
    * 3: unsigned residues at their bound, 255 times 255 on every term.
+   * 4, 5: as 1 and 2 for the modulus 512 (LIBXSTREAM_OZAKI_MBITS=9), the low nine bits at
+   *    -256 and 255, and a window of 256 terms, which sums to 2^24 - 511.
    */
   const char* const env_peak = getenv("PEAK");
   const int peak = (NULL != env_peak && 0 != *env_peak) ? atoi(env_peak) : 0;
@@ -617,27 +620,30 @@ static void print_diff(FILE* ostream, const char* label, const libxs_matdiff_t* 
 }
 
 
-/* Low byte of the aligned mantissas of A (side 0) and B (side 1) at index k of K (PEAK). */
-static unsigned int peak_byte(int peak, int side, int k)
+/* Low bits of the aligned mantissas of A (side 0) and B (side 1) at index k of K (PEAK). */
+static unsigned int peak_bits(int peak, int side, int k)
 {
+  const int bits = OZAKI_PEAK_BITS(peak), window = OZAKI_PEAK_WINDOW(bits);
+  const int kind = (OZAKI_PEAK_WIDE <= peak) ? (peak - OZAKI_PEAK_WIDE + 1) : peak;
+  const unsigned int half = 1U << (bits - 1);
   unsigned int result;
-  if (1 == peak) result = (0 == (k % OZAKI_PEAK_WINDOW)) ? 127U : 128U;
-  else if (2 != peak) result = 255U;
-  else if (2 * OZAKI_PEAK_WINDOW <= k) result = 128U;
+  if (1 == kind) result = (0 == (k % window)) ? (half - 1U) : half;
+  else if (2 != kind) result = 255U;
+  else if (2 * window <= k) result = half;
   else if (0 == k) result = 1U;
-  else if (OZAKI_PEAK_WINDOW == k) result = (0 == side) ? 1U : 2U;
+  else if (window == k) result = (0 == side) ? 1U : 2U;
   else result = 0U;
   return result;
 }
 
 
 /**
- * Elements in [1, 2) whose significand ends in peak_byte, with the bits above it hashed per
- * element: the moduli other than 256 see ordinary residues. Padding is left as it is.
+ * Elements in [1, 2) whose significand ends in peak_bits, with the bits above it hashed per
+ * element: the moduli other than the power of two see ordinary residues. Padding is left as it is.
  */
 static void peak_fill(int use_double, int peak, int side, int kcols, void* x, int rows, int cols, int ld)
 {
-  const int mant = (0 != use_double) ? 52 : 23;
+  const int mant = (0 != use_double) ? 52 : 23, bits = OZAKI_PEAK_BITS(peak);
   int i, j;
   for (j = 0; j < cols; ++j) {
     for (i = 0; i < rows; ++i) {
@@ -646,7 +652,8 @@ static void peak_fill(int use_double, int peak, int side, int kcols, void* x, in
       h ^= h >> 13;
       h *= 0x5bd1e995U;
       h ^= h >> 15;
-      m = (1ULL << mant) | ((unsigned long long)(h & 0x7FFFU) << 8) | peak_byte(peak, side, 0 != kcols ? j : i);
+      m = (1ULL << mant) | ((unsigned long long)(h & ((1U << (23 - bits)) - 1U)) << bits)
+        | peak_bits(peak, side, 0 != kcols ? j : i);
       if (0 != use_double) ((double*)x)[(size_t)j * ld + i] = ldexp((double)m, -mant);
       else ((float*)x)[(size_t)j * ld + i] = (float)ldexp((double)m, -mant);
     }

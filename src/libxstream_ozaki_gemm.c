@@ -1109,6 +1109,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     int grade_a[LIBXSTREAM_OZAKI_GRADE_NSTATS], grade_b[LIBXSTREAM_OZAKI_GRADE_NSTATS];
     /* Both residue planes carry the fragment's own element under bf16 (libxstream_ozaki_common.cl). */
     const size_t bs_esz = (0 != ctx->use_bf16) ? 2 : 1, as_esz = bs_esz;
+    const size_t res_esz = (8 < ctx->mbits) ? 2 : 1; /* a residue of C: OZAKI_RES_BITS */
 
     if (k_grp_pad < 64) k_grp_pad = 64;
     /* A cached plane would have to be chunked like this call's, which depends on the tile. */
@@ -1173,7 +1174,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       if (0 == cache_hit_b && 0 == cacheable_b) {
         need += LIBXS_UP2(bs_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(expb_size, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       }
-      if (0 != ctx->unfuse) need += LIBXS_UP2((size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+      if (0 != ctx->unfuse) {
+        need += LIBXS_UP2((size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn * res_esz, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
+      }
       if (0 != ctx->tzdetect) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (1 < ctx->certify) need += LIBXS_UP2(2 * sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
       if (0 != grade_built) need += LIBXS_UP2(sizeof(grade_a) + sizeof(grade_b) + sizeof(cl_int), LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
@@ -1237,13 +1240,15 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     }
     /**
      * Residue planes for the unfused reconstruction: one byte per modulus and per
-     * output of the tile grid, which the GEMM writes and gemm_crt_reduce reads.
+     * output of the tile grid (two with moduli of 9 bits), which the GEMM writes and
+     * gemm_crt_reduce reads.
      * Padded to whole tiles so every work-item stores unconditionally, and sized
      * per panel because the reduce kernel derives the plane stride from the extent
      * it is launched with. Never cached: it is scratch between two kernels.
      */
     if (EXIT_SUCCESS == result && 0 != ctx->unfuse) {
-      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_res, (size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_res,
+        (size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn * res_esz, 0);
     }
 
     /**
@@ -1633,7 +1638,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
         const int tza = (0 < tz[0]) ? LIBXS_MIN(LIBXSTREAM_OZAKI_TZ_BIAS_HOST - tz[0], sig - 1) : 0;
         const int tzb = (0 < tz[1]) ? LIBXS_MIN(LIBXSTREAM_OZAKI_TZ_BIAS_HOST - tz[1], sig - 1) : 0;
         const int uniform = LIBXS_MIN(tza, tzb);
-        const int np_min = libxstream_ozaki_crt_moduli(sig - uniform, ctx->crt_lgk);
+        const int np_min = libxstream_ozaki_crt_moduli(sig - uniform, ctx->crt_lgk, ctx->mbits);
         fprintf(stderr, "INFO OZAKI: data carries %i of %i significand bits (spare A=%i B=%i)"
                         " -> %i moduli suffice, %i in use (OZAKI_TRIM=%i)\n",
           sig - uniform, sig, tza, tzb, np_min, ctx->nmoduli, ctx->nmoduli - np_min);

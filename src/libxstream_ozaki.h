@@ -421,6 +421,7 @@ struct libxstream_ozaki_t {
   int fraccrt; /* resolved fractional-CRT mode (0 = exact reconstruction) */
   int use_sym; /* symmetric residues |r| <= m/2 (needs the u8 table) */
   int use_bf16; /* Sch.2 carrier is bf16 rather than int8 (WIP: splice only) */
+  int mbits; /* Sch.2 width of the moduli: 8, or 9 with the bf16 carrier (LIBXSTREAM_OZAKI_MBITS) */
   /**
    * Registers per thread the spliced fused GEMM is capped to, 0 for the default, overriding the
    * cap the resident tile derives (see libxstream_ozaki_wgmma_resident). As a blanket setting
@@ -533,20 +534,22 @@ LIBXSTREAM_API_INTERN void libxstream_ozaki_destroy(libxstream_ozaki_t* ctx);
  * The CRT bit budget, shared with the callers that report or re-select against it.
  * libxstream_ozaki_crt_bits: significand bits nmoduli moduli carry with lgk bits of accumulation
  * headroom. libxstream_ozaki_crt_moduli: the fewest moduli carrying that many. libxstream_ozaki_crt_lgk:
- * the headroom a declared K needs. See the definitions for the accounting.
+ * the headroom a declared K needs. libxstream_ozaki_crt_nmax: the length of the table. The moduli are those
+ * of mbits bits (8, or 9). See the definitions for the accounting.
  *
  * libxstream_ozaki_crt_window is a SEPARATE constraint on the same K and not part of that
  * budget: the moduli decide whether the reconstructed value wraps, the window
  * whether one accumulator overflows before reconstruction ever runs. More moduli
  * do not widen it.
  */
-LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_bits(int nmoduli, int lgk);
-LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_moduli(int bits, int lgk);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_bits(int nmoduli, int lgk, int mbits);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_moduli(int bits, int lgk, int mbits);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_nmax(int mbits);
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_lgk(int maxk);
 /** libxstream_ozaki_crt_certified: fewest moduli (at most nmoduli) the certificates admit (negative: none). */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_certified(const libxstream_ozaki_t* ctx, int cert_a, int cert_b, int k,
   int trunc, int nmoduli);
-LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym);
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym, int mbits);
 /** libxstream_ozaki_grade: fewest windows (at most nmax) the accuracy certificate admits, else 0. */
 LIBXSTREAM_API_INTERN int libxstream_ozaki_grade(const libxstream_ozaki_t* ctx, const int sa[], const int sb[], int k,
   int trunc, double target, int nmax, int ngroups);

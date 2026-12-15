@@ -153,6 +153,7 @@ native, none) and the most windows a part took.
 | LIBXSTREAM_OZAKI_UNFUSE         | (auto)  | Reconstruct in a 2nd kernel (`gemm_crt_reduce`). On for GPUs                                                                         |
 | OZAKI_GROUPS                    | (auto)  | K-grouping factor (1=off). Consecutive K panels share the reconstruction                                                             |
 | LIBXSTREAM_OZAKI_SYMRES         | (auto)  | Symmetric residues (magnitude m/2 at most). Always with bf16; on with MFMA or `OZAKI_MAXK` past 32768                                |
+| LIBXSTREAM_OZAKI_MBITS          | 8       | Width of the moduli. 9 (bf16 only): moduli up to 512, fp64 takes 14 of them and folds every 256 of K (see below)                     |
 | LIBXSTREAM_OZAKI_PB             | 1       | CRT modulus batching factor                                                                                                          |
 | OZAKI_BF16                      | 0       | Carry the residues in bf16 rather than int8 (see below)                                                                              |
 | OZAKI_COMPLEX_3M                | (auto)  | Complex: 1=3M on residues, 0=4M; auto: 3M from _MIN on. Needs LIBXSTREAM_OZAKI_UNFUSE, not with OZAKI_BF16/LIBXSTREAM_OZAKI_TZDETECT |
@@ -207,6 +208,15 @@ throughput. Moduli, accuracy and results are unchanged (bit-identical to
 int8). It needs warp-group MMA with the default A and B layouts, or
 warp-level MMA (`mma.sync`), where it selects `LIBXSTREAM_OZAKI_BKMAJOR` by itself;
 otherwise it disables itself with a message.
+
+`LIBXSTREAM_OZAKI_MBITS=9` gives the bf16 carrier moduli up to 512, whose
+symmetric residues (256 at most) bf16 still holds exactly: fp64 takes 14
+moduli where it takes 16 (`OZAKI_N` up to 15), the fp32 accumulators fold
+every 256 of K where they fold every 1024, and a residue of C takes two
+bytes. The product is the same exact one, converted to fp64 from five
+groups of moduli where the default converts four, so the last bit or two
+can differ from the default's. Ignored without bf16, and
+`LIBXSTREAM_OZAKI_FRACCRT` is off with it.
 
 The complex variables take effect through the LIBXS interceptor
 (ZGEMM/CGEMM); `ozaki.x` issues real GEMMs only.
@@ -386,7 +396,7 @@ With `transb`, B is uploaded whole. The panel slots are `OZAKI_NSLOTS`
 | EVIL          | 0       | Exponent span: n>0 per column over 2n binades, n<0 per element over -n binades      |
 | TAME          | 0       | Keep n mantissa bits of A and B, clear the rest                                    |
 | HOLES         | 0       | Zero every n-th element of A and of B                                              |
-| PEAK          | 0       | Residues at an fp32 accumulator's bound: 1 symmetric, 2 over a carry, 3 unsigned    |
+| PEAK          | 0       | Residues at the fp32 bound: 1 symmetric, 2 on a carry, 3 unsigned; 4, 5: mod 512   |
 | XREF          | 0       | Compensated reference on n rows (negative=all)                                     |
 | OZAKI_SCRATCH | 0       | Non-zero=supply caller-owned device scratch (ozaki_scratch_size/ozaki_scratch_set) |
 | OZAKI_SWITCH  | (unset) | Switch to n moduli after the warm-up call (2 up to the initial count)              |

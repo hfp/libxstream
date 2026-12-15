@@ -111,17 +111,22 @@
 /**
  * Residue to bf16, exact and by truncation rather than rounding: an integer through
  * 256 needs eight significand bits, which is what bf16 carries, so the low half of
- * the fp32 form is zero and dropping it loses nothing. Every residue reaches the
+ * the fp32 form is zero and dropping it loses nothing; a symmetric residue of 9 bits
+ * (OZAKI_MBITS) ends at 256 in magnitude and fits as well. Every residue reaches the
  * matrix engine through this one macro, which is what keeps the producer and the
  * register-side conversion from disagreeing about the sign of a byte - and what lets
  * symmetric residues, whose sign bit costs no significand, reuse the format with
  * nothing else moved. The sign extension is written out rather than left to a cast
  * to a signed char, whose result on overflow C99 leaves to the implementation.
  */
+#if !defined(OZAKI_MBITS) /* width of a residue: 8, or 9 where the moduli reach 512 (Scheme 2, bf16) */
+# define OZAKI_MBITS 8
+#endif
 #if defined(OZAKI_U8) && (OZAKI_U8)
 # define OZAKI_BF16_VAL(B) ((float)(uint)((B) & 0xFF))
 #else
-# define OZAKI_BF16_VAL(B) ((float)(((int)((B) & 0xFF) ^ 0x80) - 0x80))
+# define OZAKI_BF16_VAL(B) \
+    ((float)(((int)((B) & ((1 << OZAKI_MBITS) - 1)) ^ (1 << (OZAKI_MBITS - 1))) - (1 << (OZAKI_MBITS - 1))))
 #endif
 #define OZAKI_BF16_OF(B) ((ushort)(as_uint(OZAKI_BF16_VAL(B)) >> 16))
 #define OZAKI_BF16X2(LO, HI) (((uint)OZAKI_BF16_OF(LO)) | ((uint)OZAKI_BF16_OF(HI) << 16))

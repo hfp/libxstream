@@ -39,10 +39,29 @@
  * accumulation window; being signed it leaves OZAKI_U8 off, and the two are the only
  * valid states. KGROUPS > 0 inserts a Barrett reduction every KGROUPS * BK steps for
  * a K the accumulator cannot cover.
+ *
+ * OZAKI_MBITS=9 replaces the table by one of moduli up to 512 (fp64 14 moduli and fp32
+ * 8), which only bf16 can carry: its significand holds a symmetric residue through 256,
+ * the fp32 accumulator then folds every 256 of K where it folds every 1024, and a
+ * residue of C takes two bytes. Only the selected table and its constants are compiled.
  */
+#if (8 != OZAKI_MBITS) && (9 != OZAKI_MBITS)
+# error OZAKI_MBITS is 8 or 9.
+#endif
+#if (8 < OZAKI_MBITS) && !(defined(OZAKI_BF16) && (OZAKI_BF16) && defined(OZAKI_SYMRES) && (OZAKI_SYMRES))
+# error OZAKI_MBITS=9 implies OZAKI_BF16 and OZAKI_SYMRES.
+#endif
+#if (8 < OZAKI_MBITS)
+# define OZ2G_NMODULI_MAX 15
+#else
+# define OZ2G_NMODULI_MAX 20
+#endif
 
 #if !defined(NMODULI)
-# define NMODULI 20
+# define NMODULI OZ2G_NMODULI_MAX
+#endif
+#if (OZ2G_NMODULI_MAX < NMODULI)
+# error NMODULI exceeds the moduli table.
 #endif
 #if !defined(MANT_TRUNC)
 # define MANT_TRUNC 0
@@ -54,8 +73,12 @@
 # define KU 1
 #endif
 #if !defined(OZ2_HORNER_GROUP)
-/* Moduli per Horner group whose product fits a ulong: the 8 largest. */
-# define OZ2_HORNER_GROUP 8
+/* Moduli per Horner group whose product fits a ulong: the 8 largest of 8 bits, 7 of 9 bits. */
+# if (8 < OZAKI_MBITS)
+#   define OZ2_HORNER_GROUP 7
+# else
+#   define OZ2_HORNER_GROUP 8
+# endif
 #endif
 #if !defined(PB)
 # define PB 1
@@ -79,19 +102,30 @@
 # define OZAKI_HIER 0
 #endif
 #if !defined(POW2_PIDX) /* the host emits it; this is the shipped table's position */
-# define POW2_PIDX 3
+# if (8 < OZAKI_MBITS)
+#   define POW2_PIDX 2
+# else
+#   define POW2_PIDX 3
+# endif
 #endif
 #if OZAKI_HIER
 /**
- * Leaf group size, at most 4: the level-2 datapath is 32-bit, so group products
- * and group values must fit uint32. The host lowers it to the largest divisor of
- * NMODULI that still fits, since a group holding a single modulus is pathological
- * (NMODULI=9 takes 3,3,3 rather than 4,4,1).
+ * Leaf group size, at most 4, or 3 with moduli of 9 bits: the level-2 datapath is
+ * 32-bit, so group products and group values must fit uint32. The host lowers it to
+ * the largest divisor of NMODULI that still fits, since a group holding a single
+ * modulus is pathological (NMODULI=9 takes 3,3,3 rather than 4,4,1).
  * The level-2 tables arrive from the host as brace lists sized to the group
  * count, which the build checks (see oz2g_hier_tables_check).
  */
 # if !defined(HIER_GS)
-#   define HIER_GS 4
+#   if (8 < OZAKI_MBITS)
+#     define HIER_GS 3
+#   else
+#     define HIER_GS 4
+#   endif
+# endif
+# if (8 < OZAKI_MBITS) && (3 < HIER_GS)
+#   error HIER_GS is at most 3 with OZAKI_MBITS=9: a group product must fit 31 bits.
 # endif
 # define HIER_NGROUPS ((NMODULI + HIER_GS - 1) / HIER_GS)
 # define HIER_L2_HORNER_GROUP 2
@@ -491,7 +525,7 @@
  * than to an integer one.
  */
 #if defined(OZAKI_SYMRES) && (OZAKI_SYMRES)
-# define OZAKI_ACC_RMAX 128
+# define OZAKI_ACC_RMAX (1 << (OZAKI_MBITS - 1)) /* half the power-of-two modulus */
 #elif defined(OZAKI_U8) && (OZAKI_U8)
 # define OZAKI_ACC_RMAX 255
 #else
@@ -551,14 +585,15 @@
  * The fp32 accumulator carries symmetric residues only and folds in fp32, X - M * ceil(X / M):
  * three instructions against a Barrett reduction, a sign correction and two conversions. The
  * quotient is formed with the rounded reciprocal (oz2g_finv) and may come out one short,
- * so the result lies in [-M, 1] and not in (-M, 0]; for the modulus 256 the quotient is
- * exact and the result never positive. That one matters: its next terms alone reach 2^24
- * (-128 times -128 on every term), so anything positive would leave the exact range, while
- * the products only go down to -128 times 127 and leave the negative side more room than a
- * modulus. Every other modulus stays below 2^24 by far more than its own size. M times the
- * quotient is exact with or without a fused multiply: it is a multiple of 256, or below 2^24
- * because the accumulator is. The readout takes any value of the class (the signed branch
- * of OZAKI_MOD_REDUCE_ELEM).
+ * so the result lies in [-M, 1] and not in (-M, 0]; for the power-of-two modulus (256, or
+ * 512 with OZAKI_MBITS=9) the quotient is exact and the result never positive. That one
+ * matters: its next terms alone reach 2^24 (-128 times -128 on every term, or -256 times
+ * -256), so anything positive would leave the exact range, while the products only go down
+ * to -128 times 127 and leave the negative side more room than a modulus. Every other
+ * modulus stays below 2^24 by far more than its own size. M times the quotient is exact with
+ * or without a fused multiply: it is a multiple of the power of two, or below 2^24 because
+ * the accumulator is. The readout takes any value of the class (the signed branch of
+ * OZAKI_MOD_REDUCE_ELEM).
  *
  * Two accumulators of a modulus are combined in registers (OZAKI_ACC_FOLD_INTO): one is
  * folded and the other takes it on top, which stays exact for the reason the fold does. They
@@ -767,7 +802,7 @@
  * HIER_NGROUPS group values live, i.e. registers.
  *
  * Residues are bytes because a reduced residue is below its modulus (<=256), so the round trip
- * is nmoduli*M*N bytes each way.
+ * is nmoduli*M*N bytes each way; moduli of 9 bits take two bytes each (OZAKI_RES_BITS).
  *
  * The layout is tile-blocked and lane-contiguous rather than row/column major: consecutive
  * lanes hold columns two apart within a row of the MMA fragment, so a C-layout store would
@@ -776,24 +811,34 @@
  * agree on it by construction - same launch geometry, same compile-time tile. A tile's moduli
  * are adjacent, OZAKI_RES_TILE apart: the reduce reads them from one base at offsets the
  * compiler knows, where a run-time plane stride had it hold a pointer per modulus. A lane's
- * four consecutive fragment values share a word (OZAKI_RES_PACK), the first in its low byte,
- * so either side moves a word where it would move four bytes.
+ * four consecutive fragment values share a word (OZAKI_RES_PACK), the first in its low bits,
+ * so either side moves a word where it would move four residues.
  */
 #define OZAKI_RES_PACK 4
 #if (0 != (XMX_FRAG % OZAKI_RES_PACK))
 # error the residue words need fragments of a multiple of OZAKI_RES_PACK values.
 #endif
+#if (8 < OZAKI_MBITS)
+# define OZAKI_RES_BITS 16
+typedef ulong oz2g_res_word_t;
+#else
+# define OZAKI_RES_BITS 8
+typedef uint oz2g_res_word_t;
+#endif
+#define OZAKI_RES_ESZ (OZAKI_RES_BITS / 8)
+#define OZAKI_RES_MASK ((1u << OZAKI_RES_BITS) - 1u)
 #define OZAKI_RES_UPDIV(X, Y) (((X) + (Y) - 1) / (Y))
-#define OZAKI_RES_TILE (BM * BN)
+#define OZAKI_RES_TILE (BM * BN * OZAKI_RES_ESZ)
 #define OZAKI_RES_BASE(IB, JB, N, SGI, LANE) \
   ((long)((IB) * OZAKI_RES_UPDIV(N, BN) + (JB)) * (NMODULI * OZAKI_RES_TILE) \
-    + (long)(SGI) * (RTM * RTN) * XMX_FRAG * SG + (long)(LANE) * OZAKI_RES_PACK)
+    + ((long)(SGI) * (RTM * RTN) * XMX_FRAG * SG + (long)(LANE) * OZAKI_RES_PACK) * OZAKI_RES_ESZ)
 /* the word of fragment value MS (a multiple of OZAKI_RES_PACK) */
 #define OZAKI_RES_OFF(RM, RN, MS) \
-  ((long)(((RM) * RTN + (RN)) * (XMX_FRAG / OZAKI_RES_PACK) + (MS) / OZAKI_RES_PACK) * SG * OZAKI_RES_PACK)
+  ((long)(((RM) * RTN + (RN)) * (XMX_FRAG / OZAKI_RES_PACK) + (MS) / OZAKI_RES_PACK) \
+    * SG * OZAKI_RES_PACK * OZAKI_RES_ESZ)
 
 /**
- * Mod-reduce the whole register tile for one modulus and store it as bytes, a word at a time.
+ * Mod-reduce the whole register tile for one modulus and store its residues, a word at a time.
  * RACC adds the residues already stored (a previous K-chunk of the same product): residues of
  * a sum are the sums of residues, so the chunks need one reconstruction rather than one each.
  */
@@ -810,19 +855,19 @@
         dsr_.v_ = (ACC)[rm_sr_ * RTN + rn_sr_]; \
         UNROLL_FORCE(XMX_FRAG / OZAKI_RES_PACK) for (ms_sr_ = 0; ms_sr_ < XMX_FRAG; ms_sr_ += OZAKI_RES_PACK) \
         { \
-          global uint* const psr_ = \
-            (global uint*)((RES) + OZAKI_RES_OFF(rm_sr_, rn_sr_, ms_sr_)); \
-          const uint osr_ = (0 != (RACC)) ? *psr_ : 0; \
-          uint wsr_ = 0; \
+          global oz2g_res_word_t* const psr_ = \
+            (global oz2g_res_word_t*)((RES) + OZAKI_RES_OFF(rm_sr_, rn_sr_, ms_sr_)); \
+          const oz2g_res_word_t osr_ = (0 != (RACC)) ? *psr_ : 0; \
+          oz2g_res_word_t wsr_ = 0; \
           int bsr_; \
           UNROLL_FORCE(OZAKI_RES_PACK) for (bsr_ = 0; bsr_ < OZAKI_RES_PACK; ++bsr_) \
           { \
             uint rsr_; \
             OZAKI_MOD_REDUCE_MI(dsr_.a_[ms_sr_ + bsr_], m_sr_, inv_sr_, rsr_); \
-            rsr_ += (osr_ >> (8 * bsr_)) & 0xFF; \
+            rsr_ += (uint)(osr_ >> (OZAKI_RES_BITS * bsr_)) & OZAKI_RES_MASK; \
             /* below twice the modulus: one wrapping subtraction */ \
             rsr_ = min(rsr_, rsr_ - m_sr_); \
-            wsr_ |= rsr_ << (8 * bsr_); /* below its modulus, hence a byte */ \
+            wsr_ |= (oz2g_res_word_t)rsr_ << (OZAKI_RES_BITS * bsr_); /* below its modulus */ \
           } \
           *psr_ = wsr_; \
         } \
@@ -2384,10 +2429,10 @@
 #define OZ2G_L2_PROD(D, INV, I) oz2g_mod_l2((ulong)(D) * (ulong)(INV), (I))
 #define OZ2G_L2_INV(J, I) oz2g_hier_l2inv[(J) * HIER_NGROUPS + (I)]
 
-/* The mask reduces by the power-of-two modulus at POW2_PIDX, 256 = 2^8. */
+/* The mask reduces by the power-of-two modulus at POW2_PIDX, 2^OZAKI_MBITS. */
 #define OZ2G_BARRETT_SHIFT 32
-#define OZ2G_POW2_MASK 0xFFu
-#define OZ2G_POW2_MASK64 0xFFul
+#define OZ2G_POW2_MASK ((1u << OZAKI_MBITS) - 1u)
+#define OZ2G_POW2_MASK64 ((1ul << OZAKI_MBITS) - 1ul)
 
 
 /* Statistics of one vector for the accuracy certificate (see OZAKI_GRADE_NT). */
@@ -2411,7 +2456,43 @@ typedef struct oz2g_grade_t {
  * tables from it, so the two must agree and nothing checks that they do. The entries are 32
  * bits wide, so that a uniform index reads them by a scalar load: a 16-bit load goes through
  * the vector path, and awaiting it awaits every load staged before it.
+ *
+ * OZAKI_MBITS=9 selects the other table: 15 pairwise coprime integers <= 512 in descending
+ * order but for 512=2^9, which closes group 0 of three; 507=3*13^2 is the prime power among
+ * the composites (511, 505, 493, 473). Three of 9 bits fit a group product where four of 8
+ * bits do, and no order of them comes near 31 bits, so nothing is there to balance.
  */
+#if (8 < OZAKI_MBITS)
+constant uint oz2g_moduli[] = {511, 509, 512, 507, 505, 503, 499, 493, 491, 487, 479, 473, 467, 463, 461};
+/* Their reciprocals in fp32, rounded to nearest (OZAKI_ACC_FOLD_ELEM). */
+constant float oz2g_finv[] = {
+  0.00195694715f, 0.00196463661f, 0.001953125f, 0.00197238661f, 0.00198019808f,
+  0.00198807148f, 0.00200400804f, 0.00202839752f, 0.00203665998f, 0.00205338816f,
+  0.00208768272f, 0.00211416488f, 0.0021413276f, 0.00215982716f, 0.00216919743f
+};
+
+constant uint oz2g_barrett_inv[] = {8405024, 8438049, 8388608, 8471335, 8504885, 8538702, 8607148, 8711901, 8747387, 8819234,
+  8966528, 9080269, 9196932, 9276387, 9316631};
+
+constant ushort oz2g_pow32_mod[] = {32, 355, 0, 451, 371, 190, 444, 103, 279, 338, 384, 59, 52, 115, 405};
+
+constant uint oz2g_garner_inv[][OZ2G_NMODULI_MAX] = {
+  /* m 0=511 */ {0, 255, 511, 127, 421, 63, 208, 137, 221, 345, 15, 361, 138, 164, 83},
+  /* m 1=509 */ {0, 0, 341, 254, 379, 84, 50, 339, 191, 155, 16, 92, 278, 151, 413},
+  /* m 2=512 */ {0, 0, 0, 203, 433, 56, 192, 26, 304, 39, 450, 376, 384, 189, 226},
+  /* m 3=507 */ {0, 0, 0, 0, 253, 126, 312, 317, 399, 414, 154, 320, 432, 221, 451},
+  /* m 4=505 */ {0, 0, 0, 0, 0, 252, 416, 452, 456, 460, 129, 340, 381, 452, 241},
+  /* m 5=503 */ {0, 0, 0, 0, 0, 0, 125, 148, 41, 274, 20, 205, 13, 382, 11},
+  /* m 6=499 */ {0, 0, 0, 0, 0, 0, 0, 411, 307, 203, 24, 91, 73, 373, 182},
+  /* m 7=493 */ {0, 0, 0, 0, 0, 0, 0, 0, 246, 406, 308, 71, 18, 355, 389},
+  /* m 8=491 */ {0, 0, 0, 0, 0, 0, 0, 0, 0, 122, 40, 184, 253, 215, 292},
+  /* m 9=487 */ {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60, 169, 397, 328, 266},
+  /* m10=479 */ {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 79, 39, 29, 333},
+  /* m11=473 */ {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 78, 139, 269},
+  /* m12=467 */ {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 116, 77},
+  /* m13=463 */ {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 231},
+  /* m14=461 */ {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+#else
 constant uint oz2g_moduli[] = {211, 199, 163, 256, 251, 223, 197, 167, 243, 227, 193, 169, 241, 229, 191, 173, 239, 233, 181, 179};
 #if defined(OZAKI_BF16) && (OZAKI_BF16)
 /* Their reciprocals in fp32, rounded to nearest (OZAKI_ACC_FOLD_ELEM). */
@@ -2428,7 +2509,7 @@ constant uint oz2g_barrett_inv[] = {20355295, 21582750, 26349492, 16777216, 1711
 
 constant ushort oz2g_pow32_mod[] = {51, 46, 100, 0, 123, 7, 88, 7, 130, 176, 108, 113, 15, 161, 147, 96, 110, 8, 15, 126};
 
-constant uint oz2g_garner_inv[][20] = {
+constant uint oz2g_garner_inv[][OZ2G_NMODULI_MAX] = {
   /* m 0=211 */ {0, 83, 17, 91, 69, 130, 183, 19, 205, 156, 118, 165, 8, 89, 86, 41, 128, 180, 175, 28},
   /* m 1=199 */ {0, 0, 77, 247, 111, 65, 99, 47, 127, 154, 161, 62, 109, 145, 24, 20, 233, 185, 171, 9},
   /* m 2=163 */ {0, 0, 0, 11, 77, 26, 168, 125, 82, 39, 45, 28, 207, 170, 75, 121, 22, 223, 10, 123},
@@ -2449,6 +2530,7 @@ constant uint oz2g_garner_inv[][20] = {
   /* m17=233 */ {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 94, 63},
   /* m18=181 */ {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 90},
   /* m19=179 */ {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+#endif /* OZAKI_MBITS */
 
 
 /**
@@ -2508,13 +2590,13 @@ inline uint oz2g_mod64(ulong x, SINT pidx)
  * representation is what the accumulator sees, so the product magnitude drops fourfold
  * and the exact accumulation window grows by the same factor, which is the point of it
  * on a 24-bit accumulator where the unsigned form only reaches K = 258 (see
- * OZAKI_ACC_KMAX). It costs nothing in storage: every value still lands in one byte,
+ * OZAKI_ACC_KMAX). It costs nothing in storage: every value still lands in OZAKI_MBITS bits,
  * read back as two's complement. Below the epilogue nothing changes, because the signed
  * branch of OZAKI_MOD_REDUCE_ELEM maps the accumulator back to [0, m) before the
  * residues are stored. They come from an offset rather than a fold: with
  * o = m - m/2 - 1, the residue of g + o, less o, covers [-o, m - o), which is the
- * symmetric range. The result is a two's complement value whose low byte is what the
- * stores take.
+ * symmetric range. The result is a two's complement value whose low OZAKI_MBITS bits are
+ * what the stores take.
  */
 inline uint oz2g_res_group(uint g, SINT pidx)
 {
@@ -2648,7 +2730,13 @@ inline void oz2g_garner_accumulate(const uint* restrict r, real_t alpha, int bas
  * A list shorter than the group count would be read past silently (17 moduli at
  * HIER_GS=3 once did), so the sizes are checked at build time.
  */
-# if !defined(HIER_GPROD)
+# if !defined(HIER_GPROD) && (8 < OZAKI_MBITS)
+/* Standalone build (no host): the tables of the 15-modulus, three-per-group layout above. */
+#   define HIER_GPROD {133170688u, 128785605u, 120789437u, 110338129u, 99677881u}
+#   define HIER_L2B {138519552243ul, 143236071094ul, 152718189039ul, 167183767215ul, 185063565644ul}
+#   define HIER_L2INV {0u, 17803267u, 21227262u, 99901423u, 53151866u, 0u, 0u, 26701503u, 101081204u, 90948152u, \
+      0u, 0u, 0u, 90932060u, 52960073u, 0u, 0u, 0u, 0u, 25277788u, 0u, 0u, 0u, 0u, 0u}
+# elif !defined(HIER_GPROD)
 /* Standalone build (no host): the tables of the 20-modulus, four-per-group layout above. */
 #   define HIER_GPROD {1752116992u, 1841455727u, 1799186337u, 1823610127u, 1804203113u}
 #   define HIER_L2B {10528260474ul, 10017478999ul, 10252825788ul, 10115508682ul, 10224316730ul}
@@ -2722,8 +2810,8 @@ inline uint oz2g_group(ulong x, int sign, int gidx)
 constant uint oz2g_hier_l1w[] = HIER_L1W;
 /**
  * Level-1 explicit CRT: the group value is (sum_i r_i * w_i) mod gprod, which is one
- * dot product and the same Barrett level 2 already uses. Residues are below 256 and
- * the weights below gprod, so HIER_GS terms stay under 2^10 * gprod and the sum fits
+ * dot product and the same Barrett level 2 already uses. Residues are below 512 and
+ * the weights below gprod, so HIER_GS terms stay under 2^11 * gprod and the sum fits
  * a ulong for any group product that fits uint32 - which is exactly the leaf's
  * property, and the reason Garner's chain of dependent reductions is only needed
  * where the modulus is the full product.
@@ -4184,7 +4272,7 @@ kernel void gemm_crt_fused(
 #endif
 #define OZAKI_RED_NWG ((NTM * NTN) / OZAKI_RED_NSG)
 REQD_WG(SG, OZAKI_RED_NSG, 1) REQD_SG
-kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [tiles * NMODULI * BM * BN] */ long res_index,
+kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [tiles * NMODULI * OZAKI_RES_TILE] */ long res_index,
   CONSTANT const int* restrict expa_base, int expa_index, CONSTANT const int* restrict expb_base, int expb_index,
   global real_t* restrict c_base, int c_index, int M, int N, int ldc, real_t alpha, int first)
 {
@@ -4213,20 +4301,21 @@ kernel void gemm_crt_reduce(CONSTANT const uchar* restrict res_base, /* [tiles *
       uint gval_all[HIER_NGROUPS * OZAKI_RED_RUN];
       int gidx;
       UNROLL_FORCE(HIER_NGROUPS) for (gidx = 0; gidx < HIER_NGROUPS; ++gidx) {
-        uint w[HIER_GS * (OZAKI_RED_RUN / OZAKI_RES_PACK)];
+        oz2g_res_word_t w[HIER_GS * (OZAKI_RED_RUN / OZAKI_RES_PACK)];
         int ms, pg;
         UNROLL_FORCE(HIER_GS) for (pg = 0; pg < HIER_GS; ++pg) {
           const int pidx = gidx * HIER_GS + pg;
           UNROLL_FORCE(OZAKI_RED_RUN / OZAKI_RES_PACK) for (ms = 0; ms < OZAKI_RED_RUN; ms += OZAKI_RES_PACK) {
             const long off = rbase + OZAKI_RES_OFF(rm, rn, ms0 + ms) + (long)pidx * OZAKI_RES_TILE;
             w[pg * (OZAKI_RED_RUN / OZAKI_RES_PACK) + ms / OZAKI_RES_PACK] = (pidx < NMODULI)
-              ? *(CONSTANT const uint*)(res + off) : 0u;
+              ? *(CONSTANT const oz2g_res_word_t*)(res + off) : 0u;
           }
         }
         UNROLL_FORCE(OZAKI_RED_RUN) for (ms = 0; ms < OZAKI_RED_RUN; ++ms) {
           uint r[HIER_GS];
           UNROLL_FORCE(HIER_GS) for (pg = 0; pg < HIER_GS; ++pg) {
-            r[pg] = (w[pg * (OZAKI_RED_RUN / OZAKI_RES_PACK) + ms / OZAKI_RES_PACK] >> (8 * (ms % OZAKI_RES_PACK))) & 0xFFu;
+            r[pg] = (uint)(w[pg * (OZAKI_RED_RUN / OZAKI_RES_PACK) + ms / OZAKI_RES_PACK]
+              >> (OZAKI_RES_BITS * (ms % OZAKI_RES_PACK))) & OZAKI_RES_MASK;
           }
           gval_all[gidx * OZAKI_RED_RUN + ms] = OZAKI_L1_RECONSTRUCT(r, gidx);
         }

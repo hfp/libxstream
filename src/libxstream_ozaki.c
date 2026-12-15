@@ -113,6 +113,24 @@ typedef struct libxstream_ozaki_device_ctx_t {
 static const uint16_t libxstream_ozaki_u8_moduli[] = {211, 199, 163, 256, 251, 223, 197, 167, 243, 227, 193, 169, 241, 229, 191, 173, 239, 233, 181, 179};
 /* floor(log2(prod of the first p moduli)), indexed p-1. */
 static const uint32_t libxstream_ozaki_u8_cumbits[] = {7, 15, 22, 30, 38, 46, 54, 61, 69, 77, 84, 92, 100, 107, 115, 122, 130, 138, 146, 153};
+/**
+ * The moduli of 9 bits (LIBXSTREAM_OZAKI_MBITS=9), the twin of the kernel's other table:
+ * descending but for 512, which closes group 0 of three. Three of them fit a group product
+ * where four of 8 bits do, and no order comes near 31 bits, so nothing is there to balance.
+ */
+static const uint16_t libxstream_ozaki_u9_moduli[] = {511, 509, 512, 507, 505, 503, 499, 493, 491, 487, 479, 473, 467, 463, 461};
+static const uint32_t libxstream_ozaki_u9_cumbits[] = {8, 17, 26, 35, 44, 53, 62, 71, 80, 89, 98, 107, 116, 125, 134};
+
+
+/* The moduli of mbits bits: the table, its length and, if asked for, the bits of its prefixes. */
+static const uint16_t* libxstream_ozaki_modtab(int mbits, int* nmoduli, const uint32_t** cumbits)
+{
+  const int wide = (8 < mbits) ? 1 : 0;
+  if (NULL != cumbits) *cumbits = (0 != wide) ? libxstream_ozaki_u9_cumbits : libxstream_ozaki_u8_cumbits;
+  *nmoduli = (0 != wide) ? (int)(sizeof(libxstream_ozaki_u9_moduli) / sizeof(*libxstream_ozaki_u9_moduli))
+                         : (int)(sizeof(libxstream_ozaki_u8_moduli) / sizeof(*libxstream_ozaki_u8_moduli));
+  return (0 != wide) ? libxstream_ozaki_u9_moduli : libxstream_ozaki_u8_moduli;
+}
 
 
 static void libxstream_ozaki_print_opt(FILE* stream, const char* name, int val)
@@ -137,23 +155,35 @@ static void libxstream_ozaki_release_kernel(cl_kernel* kernel)
  * libxstream_ozaki_crt_moduli solves it for a given significand width.
  *
  * The accumulation headroom is OZAKI_CRT_LGK unless the caller declares a bound (OZAKI_MAXK).
- * The default covers K up to 32768, which gives 16 moduli for fp64 and 9 for fp32.
+ * The default covers K up to 32768, which gives 16 moduli for fp64 and 9 for fp32, or 14 and
+ * 8 of the moduli of 9 bits (mbits).
  */
-LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_bits(int nmoduli, int lgk)
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_bits(int nmoduli, int lgk, int mbits)
 {
-  const uint32_t* const cumbits = libxstream_ozaki_u8_cumbits;
-  const int avail = (int)cumbits[LIBXS_CLMP(nmoduli, 1, 20) - 1] - lgk;
+  const uint32_t* cumbits;
+  int nmax, avail;
+  (void)libxstream_ozaki_modtab(mbits, &nmax, &cumbits);
+  avail = (int)cumbits[LIBXS_CLMP(nmoduli, 1, nmax) - 1] - lgk;
   return (0 < avail) ? (avail / 2) : 0;
 }
 
 
-LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_moduli(int bits, int lgk)
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_moduli(int bits, int lgk, int mbits)
 {
-  const uint32_t* const cumbits = libxstream_ozaki_u8_cumbits;
+  const uint32_t* cumbits;
   const int req = 2 * bits + lgk;
-  int np = 0;
-  while (19 > np && (int)cumbits[np] < req) ++np;
+  int nmax, np = 0;
+  (void)libxstream_ozaki_modtab(mbits, &nmax, &cumbits);
+  while (nmax - 1 > np && (int)cumbits[np] < req) ++np;
   return np + 1;
+}
+
+
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_nmax(int mbits)
+{
+  int result;
+  (void)libxstream_ozaki_modtab(mbits, &result, NULL);
+  return result;
 }
 
 
@@ -181,8 +211,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_lgk(int maxk)
 LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_certified(const libxstream_ozaki_t* ctx, int cert_a, int cert_b, int k,
   int trunc, int nmoduli)
 {
-  const uint32_t* const cumbits = libxstream_ozaki_u8_cumbits;
-  int result = nmoduli;
+  const uint32_t* cumbits;
+  int result = nmoduli, nmax;
+  (void)libxstream_ozaki_modtab(ctx->mbits, &nmax, &cumbits);
   if (0 != cert_a && 0 != cert_b && 0 < k && k < (1 << (64 - 2 * LIBXSTREAM_OZAKI_CERT_BITS))) {
     const int sig = ctx->use_double ? 53 : 24;
     const int width = sig - trunc, shift = LIBXS_MAX(width - LIBXSTREAM_OZAKI_CERT_BITS, 0);
@@ -285,11 +316,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_grade(const libxstream_ozaki_t* ctx, 
  * residue mod 2^8 survives wraparound of an integer accumulator. An fp32 accumulator carries
  * symmetric residues only.
  */
-LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym)
+LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym, int mbits)
 {
   int result;
-  if (0 != use_bf16) { /* fp32 accumulator, exact to 2^24: symmetric residues only */
-    result = 1024;
+  if (0 != use_bf16) { /* fp32 accumulator, exact to 2^24: symmetric residues only, of 8 or 9 bits */
+    result = (8 < mbits) ? 256 : 1024;
   }
   else { /* int32 accumulator */
     result = (0 != use_sym) ? 131072 : 32768;
@@ -299,16 +330,20 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_window(int use_bf16, int use_sym)
 
 
 /**
- * Leaf group size of the hierarchical CRT: at most 4, since the level-2 datapath is 32-bit and
- * a group product must fit uint32; below that, prefer a size leaving no single-modulus group.
+ * Leaf group size of the hierarchical CRT: at most 4, or 3 of the moduli of 9 bits, since the
+ * level-2 datapath is 32-bit and a group product must fit uint32 (libxstream_ozaki_crt_moduli_flags
+ * refuses one beyond 31 bits); below that, prefer a size leaving no single-modulus group.
  * LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX bounds that preference (nmoduli=17 would ask for 3 and six
  * groups): a tail group of one is a performance defect, a group past the kernel's tables is a
  * silently wrong answer.
  */
-static int libxstream_ozaki_hier_gs(int nmoduli)
+static int libxstream_ozaki_hier_gs(int nmoduli, int mbits)
 {
+  const int gs_max = (8 < mbits) ? 3 : 4;
   const int gs_min = LIBXS_UPDIV(nmoduli, LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX);
-  int gs = (1 != (nmoduli % 4)) ? 4 : ((1 != (nmoduli % 3)) ? 3 : ((1 != (nmoduli % 2)) ? 2 : 4));
+  int gs = gs_max;
+  while (1 < gs && 1 == (nmoduli % gs)) --gs;
+  if (1 >= gs) gs = gs_max;
   if (gs < gs_min) gs = gs_min;
   return gs;
 }
@@ -466,11 +501,21 @@ static size_t libxstream_ozaki_emit_fraccrt(char* buf, size_t size, size_t off, 
  * lets a detected precision be applied without rebuilding the context.
  */
 static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t off, int nmoduli, int trunc,
-  int use_double, int use_sym, int fraccrt, int crt_hier, int verbosity)
+  int use_double, int use_sym, int mbits, int fraccrt, int crt_hier, int verbosity)
 {
   const int bias_plus_mant = use_double ? 1075 : 150;
+  int ntab;
+  const uint16_t* const modtab = libxstream_ozaki_modtab(mbits, &ntab, NULL);
   off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off,
     " -DNMODULI=%d -DBIAS_PLUS_MANT=%d -DMANT_TRUNC=%d", nmoduli, bias_plus_mant - trunc, trunc));
+  /* The kernel compiles one table: the default one unless told otherwise. */
+  if (8 < mbits) {
+    off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, " -DOZAKI_MBITS=%d", mbits));
+  }
+  if (ntab < nmoduli) {
+    fprintf(stderr, "ERROR OZAKI: %d moduli exceed the table of %d\n", nmoduli, ntab);
+    off = size;
+  }
   /**
    * Residue representation: unsigned, or symmetric (|r| <= m/2), which quarters the product
    * magnitude and so quadruples the exact accumulation window. The symmetric form needs the
@@ -488,23 +533,21 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
    * assumed: moving 256 and leaving the index behind masks the wrong modulus and
    * the result is wrong everywhere, with nothing to see at build time.
    */
-  { const uint16_t* const modtab = libxstream_ozaki_u8_moduli;
-    const uint16_t pow2 = 256;
+  { const uint16_t pow2 = (uint16_t)(1 << LIBXS_MAX(mbits, 8));
     int pi = 0;
-    while (20 > pi && pow2 != modtab[pi]) ++pi;
+    while (ntab > pi && pow2 != modtab[pi]) ++pi;
     off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, " -DPOW2_PIDX=%d", pi));
   }
   if (0 != fraccrt) { /* mode 1 spans all moduli, mode 2 one group at a time */
     off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, " -DOZAKI_FRACCRT=%d", fraccrt));
-    { const int hier_gs = (1 == fraccrt) ? 0 : libxstream_ozaki_hier_gs(nmoduli);
+    { const int hier_gs = (1 == fraccrt) ? 0 : libxstream_ozaki_hier_gs(nmoduli, mbits);
       /* Mode 1 keeps its documented count: the bound is out of its reach either way. */
-      const int frac_l = (1 == fraccrt) ? 14 : libxstream_ozaki_frac_limbs(libxstream_ozaki_u8_moduli, nmoduli, hier_gs);
-      off = libxstream_ozaki_emit_fraccrt(buf, size, off, libxstream_ozaki_u8_moduli, nmoduli, frac_l, hier_gs);
+      const int frac_l = (1 == fraccrt) ? 14 : libxstream_ozaki_frac_limbs(modtab, nmoduli, hier_gs);
+      off = libxstream_ozaki_emit_fraccrt(buf, size, off, modtab, nmoduli, frac_l, hier_gs);
     }
   }
   if (0 != crt_hier) {
-    const uint16_t* modtab = libxstream_ozaki_u8_moduli;
-    const int hier_gs = libxstream_ozaki_hier_gs(nmoduli);
+    const int hier_gs = libxstream_ozaki_hier_gs(nmoduli, mbits);
     const int ngroups = LIBXS_UPDIV(nmoduli, hier_gs);
     uint64_t gp[LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX], l2b[LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX];
     uint64_t l2inv[LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX * LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX], l1w[LIBXSTREAM_OZAKI_HIER_NGROUPS_MAX * 4];
@@ -792,7 +835,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_base_flags(const libxstream_ozaki
 {
   size_t off = libxstream_ozaki_append(0, size, LIBXS_SNPRINTF(buf, size, "%s", ctx->crt_flags));
   off = libxstream_ozaki_crt_moduli_flags(buf, size, off, nmoduli, trunc,
-    ctx->use_double, ctx->use_sym, ctx->fraccrt, ctx->crt_hier, ctx->verbosity);
+    ctx->use_double, ctx->use_sym, ctx->mbits, ctx->fraccrt, ctx->crt_hier, ctx->verbosity);
   return libxstream_ozaki_append_check(off, size, "Ozaki-2 moduli");
 }
 
@@ -812,7 +855,7 @@ LIBXSTREAM_API int libxstream_ozaki_crt_select(libxstream_ozaki_t* ctx, int nmod
     else {
       const int sig = ctx->use_double ? 53 : 24;
       libxstream_ozaki_invalidate(ctx, ctx->cache.a.ptr, ctx->cache.b.ptr);
-      ctx->crt_trunc = LIBXS_CLMP(sig - libxstream_ozaki_crt_bits(np, ctx->crt_lgk), 0, sig - 1);
+      ctx->crt_trunc = LIBXS_CLMP(sig - libxstream_ozaki_crt_bits(np, ctx->crt_lgk, ctx->mbits), 0, sig - 1);
       ctx->nmoduli = np;
       if (1 != ctx->kind) ctx->ndecomp = np;
       if (0 > ctx->verbosity || 2 < ctx->verbosity) {
@@ -837,7 +880,7 @@ static int libxstream_ozaki_crt_program(const libxstream_ozaki_t* ctx, int nmodu
   size_t off = libxstream_ozaki_append(0, sizeof(flags), LIBXS_SNPRINTF(flags, sizeof(flags), "%s", ctx->crt_flags));
   int result;
   off = libxstream_ozaki_crt_moduli_flags(flags, sizeof(flags), off, nmoduli, trunc,
-    ctx->use_double, ctx->use_sym, ctx->fraccrt, ctx->crt_hier, ctx->verbosity);
+    ctx->use_double, ctx->use_sym, ctx->mbits, ctx->fraccrt, ctx->crt_hier, ctx->verbosity);
   off = libxstream_ozaki_append(off, sizeof(flags), LIBXS_SNPRINTF(flags + off, sizeof(flags) - off, "%s%s",
     ctx->crt_pp_tile, parts));
   result = libxstream_ozaki_append_check(off, sizeof(flags), "Ozaki-2 moduli");
@@ -868,7 +911,7 @@ LIBXSTREAM_API_INTERN const libxstream_ozaki_crt_variant_t* libxstream_ozaki_crt
         sizeof(nmoduli), libxs_registry_lock(ctx->crt_variants));
       if (NULL == var || NULL == var->kern_preprocess_a) {
         const int trunc = LIBXS_CLMP((ctx->use_double ? 53 : 24)
-          - libxstream_ozaki_crt_bits(nmoduli, ctx->crt_lgk), 0, ctx->use_double ? 52 : 23);
+          - libxstream_ozaki_crt_bits(nmoduli, ctx->crt_lgk, ctx->mbits), 0, ctx->use_double ? 52 : 23);
         libxstream_ozaki_crt_variant_t newvar;
         cl_program program = NULL;
         char pname[64];
@@ -1050,8 +1093,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   const int gpu = (CL_DEVICE_TYPE_GPU == devinfo->type ? 1 : 0);
   int result = EXIT_SUCCESS;
   int nv, amd, has_fp64, crt;
-  int wg, sg, use_sym, use_bf16;
-  int nslices, nmoduli, oztrim_crt;
+  int wg, sg, use_sym, use_bf16, mbits;
+  int nslices, nmoduli, oztrim_crt, ndecomp_crt = 0, trim_crt = 0;
   const char* env;
   memset(ctx, 0, sizeof(*ctx));
 
@@ -1152,10 +1195,22 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
    */
   { use_bf16 = (0 != carrier) ? (LIBXS_DATATYPE_BF16 == carrier) : (6 <= nv && 0 != gpu);
     use_sym = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_SYMRES",
-      use_bf16 || (2 <= amd && 3 >= amd && 0 != gpu) || maxk > libxstream_ozaki_crt_window(use_bf16, 0 /*unsigned*/)));
+      use_bf16 || (2 <= amd && 3 >= amd && 0 != gpu) || maxk > libxstream_ozaki_crt_window(use_bf16, 0 /*unsigned*/, 8)));
     if (0 != use_bf16 && 0 == use_sym) {
       use_sym = 1;
       if (0 != verbosity) fprintf(stderr, "INFO OZAKI: bf16 takes symmetric residues (LIBXSTREAM_OZAKI_SYMRES=0 ignored)\n");
+    }
+  }
+  /**
+   * Width of the moduli. bf16 holds integers through 256, hence a symmetric residue of a
+   * modulus up to 512: fp64 then takes 14 moduli where it takes 16, at a quarter of the fp32
+   * accumulator's exact window (libxstream_ozaki_crt_window) and two bytes per residue of C.
+   * Opt-in, and only with the bf16 carrier: an int8 operand cannot hold such a residue.
+   */
+  { const int mbits_req = libxs_getenv_int("LIBXSTREAM_OZAKI_MBITS", 8);
+    mbits = (9 == mbits_req && 0 != use_bf16 && 0 != crt) ? 9 : 8;
+    if (8 != mbits_req && mbits != mbits_req && 0 != crt && 0 != verbosity) {
+      fprintf(stderr, "INFO OZAKI: LIBXSTREAM_OZAKI_MBITS=%d ignored (8, or 9 with the bf16 carrier)\n", mbits_req);
     }
   }
   /* nslices (Scheme 1) and nmoduli (Scheme 2) both, since adaptive selection weighs the two */
@@ -1165,10 +1220,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     const int lgk = libxstream_ozaki_crt_lgk(maxk);
     nslices = use_double ? 8 : 4;
     /* The untrimmed default is the fewest moduli that carry the exact product. */
-    nmoduli = libxstream_ozaki_crt_moduli(sig, lgk);
+    nmoduli = libxstream_ozaki_crt_moduli(sig, lgk, mbits);
     if (0 < ndecomp) {
       if (1 == kind) nslices = ndecomp;
-      else nmoduli = ndecomp;
+      else nmoduli = ndecomp_crt = ndecomp;
     }
     /**
      * Scheme 2 spends trim on moduli, the unit of work, as Scheme 1 spends it on
@@ -1179,10 +1234,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * across schemes, so only the precision-buying direction applies there.
      */
     if (1 != kind) {
-      const int trim = (3 == kind) ? LIBXS_MIN(oztrim, 0) : oztrim;
-      nmoduli = LIBXS_CLMP(nmoduli - trim, 2, 20);
+      trim_crt = (3 == kind) ? LIBXS_MIN(oztrim, 0) : oztrim;
+      nmoduli = LIBXS_CLMP(nmoduli - trim_crt, 2, libxstream_ozaki_crt_nmax(mbits));
     }
-    oztrim_crt = LIBXS_CLMP(sig - libxstream_ozaki_crt_bits(nmoduli, lgk), 0, sig - 1);
+    oztrim_crt = LIBXS_CLMP(sig - libxstream_ozaki_crt_bits(nmoduli, lgk, mbits), 0, sig - 1);
     if (0 != crt && (0 > verbosity || 2 < verbosity)) {
       fprintf(stderr, "INFO OZAKI: %d moduli carry %d of %d significand bits (K<=%d)\n",
         nmoduli, sig - oztrim_crt, sig, 1 << (lgk - 1));
@@ -1210,6 +1265,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     ctx->crt_trunc = oztrim_crt;
     ctx->use_sym = use_sym;
     ctx->use_bf16 = use_bf16;
+    ctx->mbits = mbits;
     ndecomp = (0 != crt) ? nmoduli : nslices;
   } /* ndecomp_auto */
   if (0 != crt && 20 < ndecomp) ndecomp = 20;
@@ -1327,7 +1383,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * compiling.
      */
     if (0 != crt && 0 == use_bf16) {
-      const int window = libxstream_ozaki_crt_window(use_bf16, use_sym);
+      const int window = libxstream_ozaki_crt_window(use_bf16, use_sym, mbits);
       if (maxk > window) {
         if (0 >= ozgroups) {
           ozgroups = window / bk_pre;
@@ -1535,6 +1591,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       const int fraccrt_req = libxs_getenv_int("LIBXSTREAM_OZAKI_FRACCRT", fraccrt_dfl);
       /* Fractional CRT is double-only: without fp64 fall back to Garner. */
       fraccrt = (0 == has_fp64) ? 0 : ((1 == fraccrt_req || 2 == fraccrt_req) ? fraccrt_req : 0);
+      if (0 != fraccrt && 8 < ctx->mbits) { /* its limbs are those of the moduli of 8 bits */
+        if (0 != verbosity) fprintf(stderr, "INFO OZAKI: LIBXSTREAM_OZAKI_FRACCRT ignored with LIBXSTREAM_OZAKI_MBITS=9\n");
+        fraccrt = 0;
+      }
       crt_hier = (1 == fraccrt) ? 0 : (0 != ctx->hier || 3 == kind || 2 == fraccrt);
       ctx->crt_hier = crt_hier;
       ctx->fraccrt = fraccrt;
@@ -2132,6 +2192,14 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
                             " layouts, or warp-level MMA with the transposed B - disabled\n");
           }
           ctx->use_bf16 = 0;
+          if (8 < ctx->mbits) { /* the moduli of 9 bits went with the carrier: the count of the others */
+            const int sig = use_double ? 53 : 24;
+            nmoduli = (0 < ndecomp_crt) ? ndecomp_crt : libxstream_ozaki_crt_moduli(sig, ctx->crt_lgk, 8);
+            nmoduli = LIBXS_CLMP(nmoduli - trim_crt, 2, libxstream_ozaki_crt_nmax(8));
+            ctx->mbits = 8;
+            ctx->nmoduli = ctx->nmoduli_max = ctx->ndecomp = ndecomp = nmoduli;
+            ctx->crt_trunc = LIBXS_CLMP(sig - libxstream_ozaki_crt_bits(nmoduli, ctx->crt_lgk, 8), 0, sig - 1);
+          }
         }
       }
       /**
@@ -2425,6 +2493,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     if (0 != crt) {
       libxstream_ozaki_print_opt(stderr, "symres", ctx->use_sym);
       libxstream_ozaki_print_opt(stderr, "bf16", ctx->use_bf16);
+      if (8 < ctx->mbits) libxstream_ozaki_print_opt(stderr, "mbits", ctx->mbits);
       libxstream_ozaki_print_opt(stderr, "kgroups", ozgroups);
       libxstream_ozaki_print_opt(stderr, "pb", ctx->pb);
       libxstream_ozaki_print_opt(stderr, "hier", ctx->hier);
