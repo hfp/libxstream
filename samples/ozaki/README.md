@@ -146,7 +146,7 @@ native, none) and the most windows a part took.
 | LIBXSTREAM_OZAKI_EXTRACT_FLAT   | 0       | fp64: 1=extract the residues per modulus instead of per group                                                                        |
 | LIBXSTREAM_OZAKI_MULHI          | (auto)  | 64-bit `mul_hi` at level 2: 0=built-in, 1=from 32-bit halves. Auto: 1 on Intel GPUs, else probed (see below)                         |
 | LIBXSTREAM_OZAKI_SYMRES         | (auto)  | Symmetric residues (magnitude m/2 at most). Always with bf16; on with MFMA or `OZAKI_MAXK` past 32768                                |
-| LIBXSTREAM_OZAKI_MBITS          | 8       | Width of the moduli. 9 (bf16 only): moduli up to 512, fp64 takes 14 of them and folds every 256 of K (see below)                     |
+| LIBXSTREAM_OZAKI_MBITS          | (auto)  | Width of the moduli. 9 (bf16 only): moduli up to 512, fp64 takes 14 of them and folds every 256 of K. Default: 9 for bf16 on tcgen05 by segment, else 8|
 | OZAKI_BF16                      | 0       | Carry the residues in bf16 rather than int8 (see below)                                                                              |
 | OZAKI_COMPLEX_3M                | (auto)  | Complex: 1=3M on residues, 0=4M; auto: 3M from _MIN on. Not with OZAKI_BF16/LIBXSTREAM_OZAKI_TZDETECT                                |
 | LIBXSTREAM_OZAKI_COMPLEX_3M_MIN | (auto)  | Cube root of M*N*K from which auto takes 3M (1024 coherent, 4096 discrete)                                                           |
@@ -197,8 +197,12 @@ symmetric residues (256 at most) bf16 still holds exactly: fp64 takes 14
 moduli where it takes 16 (`OZAKI_N` up to 15), the fp32 accumulators fold
 every 256 of K where they fold every 1024, and a residue of C takes two
 bytes. The product is the same exact one, converted to fp64 from five
-groups of moduli where the default converts four, so the last bit or two
-can differ from the default's. Ignored without bf16.
+groups of moduli where 8 bits convert four, so the last bit or two can
+differ between the two widths. It is the default where tcgen05 folds by
+segment (`LIBXSTREAM_OZAKI_TC_WS`), since those folds stay out of the
+matrix instructions' way; on the other bf16 paths the folds cost more than
+two moduli save, and 9 is a request. `LIBXSTREAM_OZAKI_MBITS=8` keeps the
+8-bit moduli everywhere. Ignored without bf16.
 
 The complex variables take effect through the LIBXS interceptor
 (ZGEMM/CGEMM); `ozaki.x` issues real GEMMs only.

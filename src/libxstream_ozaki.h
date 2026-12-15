@@ -408,7 +408,7 @@ struct libxstream_ozaki_t {
   int nwin_peak;
   int use_sym; /* symmetric residues |r| <= m/2 (needs the u8 table) */
   int use_bf16; /* Sch.2 carrier is bf16 rather than int8 (WIP: splice only) */
-  int mbits; /* Sch.2 width of the moduli: 8, or 9 with the bf16 carrier (LIBXSTREAM_OZAKI_MBITS) */
+  int mbits; /* Sch.2 width of the moduli: 8, or 9 with the bf16 carrier, its default by segment (LIBXSTREAM_OZAKI_MBITS) */
   /**
    * Registers per thread the spliced fused GEMM is capped to, 0 for the default, overriding the
    * cap the resident tile derives (see libxstream_ozaki_wgmma_resident). As a blanket setting

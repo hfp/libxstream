@@ -997,7 +997,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   const int gpu = (CL_DEVICE_TYPE_GPU == devinfo->type ? 1 : 0);
   int result = EXIT_SUCCESS;
   int nv, amd, has_fp64, crt;
-  int wg, sg, use_sym, use_bf16, mbits;
+  int wg, sg, use_sym, use_bf16, mbits, mbits_auto, wgmma_env, tc_req, tc_ws_req;
   int nslices, nmoduli, oztrim_crt, ndecomp_crt = 0, trim_crt = 0;
   const char* env;
   memset(ctx, 0, sizeof(*ctx));
@@ -1105,12 +1105,29 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     }
   }
   /**
+   * LIBXSTREAM_OZAKI_TCGEN05 takes the warp-group geometry with the fifth-generation
+   * instructions: 1 patches in-process like LIBXSTREAM_OZAKI_WGMMA=1 but without its probe
+   * (which validates wgmma), 2 is the program as built, for a runtime that does not hand
+   * out its PTX (see libxstream_ozaki_splice.x). Default from LIBXSTREAM_NV=5 on, where it
+   * was validated bit-identical to mma.sync; LIBXSTREAM_NV=4 leaves it to a request, and an
+   * explicit LIBXSTREAM_OZAKI_WGMMA=0 still means no warp-group MMA at all.
+   */
+  wgmma_env = libxs_getenv_int("LIBXSTREAM_OZAKI_WGMMA", 1);
+  tc_req = libxs_getenv_int("LIBXSTREAM_OZAKI_TCGEN05", (5 <= nv && 0 != wgmma_env) ? 1 : 0);
+  tc_ws_req = libxs_getenv_int("LIBXSTREAM_OZAKI_TC_WS", 1);
+  /**
    * Width of the moduli. bf16 holds integers through 256, hence a symmetric residue of a
    * modulus up to 512: fp64 then takes 14 moduli where it takes 16, at a quarter of the fp32
    * accumulator's exact window (libxstream_ozaki_crt_window) and two bytes per residue of C.
-   * Opt-in, and only with the bf16 carrier: an int8 operand cannot hold such a residue.
+   * Only with the bf16 carrier: an int8 operand cannot hold such a residue. The default where
+   * the fifth generation folds by segment, which keeps the folds out of the matrix
+   * instructions' way; elsewhere four times the folds cost more than two moduli save, hence
+   * on request. The requests that select that path are read above, once, for both decisions,
+   * and a default that expected that path returns to 8 bits once another one is taken.
    */
-  { const int mbits_req = libxs_getenv_int("LIBXSTREAM_OZAKI_MBITS", 8);
+  { const int mbits_dfl = (0 != use_bf16 && 0 != gpu && 4 <= nv && 0 != tc_req && 0 != tc_ws_req) ? 9 : 8;
+    const int mbits_req = libxs_getenv_int("LIBXSTREAM_OZAKI_MBITS", mbits_dfl);
+    mbits_auto = (NULL == getenv("LIBXSTREAM_OZAKI_MBITS")) ? 1 : 0;
     mbits = (9 == mbits_req && 0 != use_bf16 && 0 != crt) ? 9 : 8;
     if (8 != mbits_req && mbits != mbits_req && 0 != crt && 0 != verbosity) {
       fprintf(stderr, "INFO OZAKI: LIBXSTREAM_OZAKI_MBITS=%d ignored (8, or 9 with the bf16 carrier)\n", mbits_req);
@@ -1447,16 +1464,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      * negotiable.
      */
     { const char *const env_wgmma = getenv("LIBXSTREAM_OZAKI_WGMMA");
-      /**
-       * LIBXSTREAM_OZAKI_TCGEN05 takes the warp-group geometry with the fifth-generation
-       * instructions: 1 patches in-process like LIBXSTREAM_OZAKI_WGMMA=1 but without its probe
-       * (which validates wgmma), 2 is the program as built, for a runtime that does not hand
-       * out its PTX (see libxstream_ozaki_splice.x). Default from LIBXSTREAM_NV=5 on, where it
-       * was validated bit-identical to mma.sync; LIBXSTREAM_NV=4 leaves it to a request, and an
-       * explicit LIBXSTREAM_OZAKI_WGMMA=0 still means no warp-group MMA at all.
-       */
-      const int wgmma_env = libxs_getenv_int("LIBXSTREAM_OZAKI_WGMMA", 1);
-      const int tc_req = libxs_getenv_int("LIBXSTREAM_OZAKI_TCGEN05", (5 <= nv && 0 != wgmma_env) ? 1 : 0);
       /* 2: the program as the device compiler built it, neither probed nor patched */
       const int wgmma_req = (0 != tc_req) ? tc_req : wgmma_env;
       wgmma = (0 != wgmma_req && 4 <= nv && 0 != ctx->nv_mma && 0 != gpu && 32 == sg && 0 != crt)
@@ -1891,7 +1898,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
                              : (1 == libxstream_opencl_device_pageable() ? LIBXSTREAM_OZAKI_COMPLEX_3M_COHERENT : LIBXSTREAM_OZAKI_COMPLEX_3M_DISCRETE);
         }
         { /* warp-specialized tcgen05: two accumulators by unit for int8 (1), by fold segment for bf16 (2) */
-          const int ws = libxs_getenv_int("LIBXSTREAM_OZAKI_TC_WS", 1);
+          const int ws = tc_ws_req;
           ctx->tc_ws = (0 != ctx->tcgen05 && 0 != ws) ? ((0 != ctx->use_bf16) ? 2 : 1) : 0;
           if (0 != ctx->tc_ws) {
             coff = libxstream_ozaki_append(coff, sizeof(build_params),
@@ -1978,15 +1985,16 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
                             " layouts, or warp-level MMA with the transposed B - disabled\n");
           }
           ctx->use_bf16 = 0;
-          if (8 < ctx->mbits) { /* the moduli of 9 bits went with the carrier: the count of the others */
-            const int sig = use_double ? 53 : 24;
-            nmoduli = (0 < ndecomp_crt) ? ndecomp_crt : libxstream_ozaki_crt_moduli(sig, ctx->crt_lgk, 8);
-            nmoduli = LIBXS_CLMP(nmoduli - trim_crt, 2, libxstream_ozaki_crt_nmax(8));
-            ctx->mbits = 8;
-            ctx->nmoduli = ctx->nmoduli_max = ctx->ndecomp = ndecomp = nmoduli;
-            ctx->crt_trunc = LIBXS_CLMP(sig - libxstream_ozaki_crt_bits(nmoduli, ctx->crt_lgk, 8), 0, sig - 1);
-          }
         }
+      }
+      /* The moduli of 9 bits went with the carrier, or with the loop their default expected. */
+      if (8 < ctx->mbits && (0 == ctx->use_bf16 || (0 != mbits_auto && 2 != ctx->tc_ws))) {
+        const int sig = use_double ? 53 : 24;
+        nmoduli = (0 < ndecomp_crt) ? ndecomp_crt : libxstream_ozaki_crt_moduli(sig, ctx->crt_lgk, 8);
+        nmoduli = LIBXS_CLMP(nmoduli - trim_crt, 2, libxstream_ozaki_crt_nmax(8));
+        ctx->mbits = 8;
+        ctx->nmoduli = ctx->nmoduli_max = ctx->ndecomp = ndecomp = nmoduli;
+        ctx->crt_trunc = LIBXS_CLMP(sig - libxstream_ozaki_crt_bits(nmoduli, ctx->crt_lgk, 8), 0, sig - 1);
       }
       /**
        * Two ring stages for the bf16 carrier: its 16-byte block holds half the K of an int8

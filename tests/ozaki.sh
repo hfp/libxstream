@@ -205,7 +205,8 @@ cases() {
       fi
       # the fifth generation folds by segment into two accumulators (TC_WS=2) or one in place (TC_WS=0)
       if [ -n "${TC}" ]; then
-        local TCP="${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}"
+        # (the moduli of 8 bits by request: by segment takes 9 by default, which PEAK=4|5 bound below)
+        local TCP="${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_MBITS=8"
         echo "oz2bf16_tcgen05_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP}|${PK1}"
         echo "oz2bf16_tcgen05_peak2_double|OZAKI=2 PEAK=2 ${BF} ${TCP}|${PK2}"
         echo "oz2bf16_tcgen05loop_peak1_double|OZAKI=2 PEAK=1 ${BF} ${TCP} LIBXSTREAM_OZAKI_TC_WS=0|${PK1}"
@@ -228,7 +229,7 @@ cases() {
           echo "oz2int8_tcgen05unit_peak2_double|OZAKI=2 PEAK=2 ${TCI8} ${SEG}=0|${PK2}"
         fi
       fi
-      # moduli of 9 bits (LIBXSTREAM_OZAKI_MBITS=9, bf16 alone): the residues of the modulus 512 at the bound
+      # moduli of 9 bits (LIBXSTREAM_OZAKI_MBITS=9, bf16 alone, the default by segment): the residues of the modulus 512 at the bound
       # (PEAK: 4 and 5 as 1 and 2), which folds every 256 of K. Their paths agree among themselves and not
       # with the 8-bit moduli's to the last bit: the reconstruction converts five group values, not four
       local M9="LIBXSTREAM_OZAKI_MBITS=9" PK4="128 128 576" PK5="128 128 1088"
@@ -304,6 +305,7 @@ cases() {
       fi
       echo "oz2grade_gemm_tcgen05bf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${TCG} LIBXSTREAM_OZAKI_GRADE_ELEM=2|${N}"
       echo "oz2grade_border_tcgen05bf16_n${N}_double|OZAKI=2 OZAKI_BF16=1 ${TCG}|${N}"
+      echo "oz2grade_border_tcgen05bf16m8_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_MBITS=8 ${TCG}|${N}"
       echo "oz2grade_border_tcgen05bf16m9_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_MBITS=9 ${TCG}|${N}"
     fi
     if [ -n "${TC}" ]; then
@@ -324,24 +326,36 @@ cases() {
         echo "oz2_${PROBE}_n${N}_double|OZAKI=2|${N}"
       fi
       echo "oz2bf16_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
-      # bf16 takes symmetric residues, by fold segment (TC_WS=2) by default
+      # bf16 takes symmetric residues, by fold segment (TC_WS=2) with moduli of 9 bits by default; of 8 by request
+      echo "oz2bf16m8_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_MBITS=8 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
       echo "oz2bf16_tcgen05loop_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0|${N}"
       # moduli of 9 bits: by fold segment, and one accumulator in place
       echo "oz2bf16m9_tcgen05_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_MBITS=9 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|${N}"
       echo "oz2bf16m9_tcgen05loop_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_MBITS=9 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0|${N}"
+      # single precision: either width by segment and with one accumulator in place
+      if [ 256 = "${N}" ]; then
+        local TCF="OZAKI=2 OZAKI_FP=32 OZAKI_BF16=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}"
+        echo "oz2bf16_tcgen05_n${N}_float|${TCF}|${N}"
+        echo "oz2bf16m9_tcgen05loop_n${N}_float|${TCF} LIBXSTREAM_OZAKI_MBITS=9 LIBXSTREAM_OZAKI_TC_WS=0|${N}"
+        echo "oz2bf16m8_tcgen05_n${N}_float|${TCF} LIBXSTREAM_OZAKI_MBITS=8|${N}"
+        echo "oz2bf16_tcgen05loop_n${N}_float|${TCF} LIBXSTREAM_OZAKI_TC_WS=0|${N}"
+      fi
       echo "oz2bf16_tcgen05wide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} ${WIDE}|${N}"
       echo "oz2bf16_tcgen05swizzle_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_SWIZZLE=1|${N}"
       echo "oz2bf16_tcgen05persist_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       # accumulators by turns within a unit (TC_WS=2): K long enough that each is folded more than once,
       # an odd and an even number of segments (256 of K each by default); "M N K"
       if [ 256 = "${N}" ]; then
-        TCK="OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3"
+        TCK="OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 LIBXSTREAM_OZAKI_MBITS=8 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_PERSIST=-3"
         echo "oz2bf16_tcgen05loop_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=0|128 128 1088"
         echo "oz2bf16_tcgen05ws2_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 1088"
         echo "oz2bf16_tcgen05ws2_k832_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 832"
         echo "oz2bf16_tcgen05ws2wide_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2 ${WIDE}|128 256 1088"
         echo "oz2bf16_tcgen05ws2refill_k1088_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2 LIBXSTREAM_OZAKI_WGMMA_KU=1|128 128 1088"
         echo "oz2bf16_tcgen05ws2_k2112_double|${TCK} LIBXSTREAM_OZAKI_TC_WS=2|128 128 2112"
+        # the same with the default's moduli of 9 bits, against one accumulator in place
+        echo "oz2bf16m9_tcgen05loop_k1088_double|${TCK/MBITS=8/MBITS=9} LIBXSTREAM_OZAKI_TC_WS=0|128 128 1088"
+        echo "oz2bf16_tcgen05dfl_k1088_double|${TCK/LIBXSTREAM_OZAKI_MBITS=8 /}|128 128 1088"
       fi
     fi
   done
@@ -581,7 +595,14 @@ for SPEC in ${GPUS}; do
         GRADED=$(sed -n 's/^GRADE: //p' "${LOG}" 2> /dev/null | head -n1)
       fi
       KEY=$(value OZAKI "${SETENV}")_$(value EVIL "${SETENV}")_$(value PEAK "${SETENV}")_$(value HOLES "${SETENV}")_${N}
-      KEY=${KEY}_$(value LIBXSTREAM_OZAKI_MBITS "${SETENV}")
+      # the width of the moduli as taken (9, or none for 8): by default the path decides it,
+      # 9 bits where bf16 on the fifth generation folds by segment, and only there
+      KEY=${KEY}_$(value mbits "${CONFIG}")_$(value OZAKI_FP "${SETENV}")
+      MBDFL=""
+      if [ -z "$(value LIBXSTREAM_OZAKI_MBITS "${SETENV}")" ] && [ 1 = "$(value bf16 "${CONFIG}")" ]; then
+        MBDFL=8
+        if [ 1 = "$(value tcgen05 "${CONFIG}")" ] && [ 0 != "$(value LIBXSTREAM_OZAKI_TC_WS "${SETENV}")" ]; then MBDFL=9; fi
+      fi
       if [ "0" != "${CODE}" ]; then
         RESULT="FAIL: exit status ${CODE:-unknown}"
       elif grep -q "ERROR" "${LOG}"; then
@@ -598,6 +619,12 @@ for SPEC in ${GPUS}; do
         RESULT="FAIL: not the bf16 carrier (${CONFIG#INFO OZAKI: })"
       elif [ 9 = "$(value LIBXSTREAM_OZAKI_MBITS "${SETENV}")" ] && [ 9 != "$(value mbits "${CONFIG}")" ]; then
         RESULT="FAIL: not the moduli of 9 bits (${CONFIG#INFO OZAKI: })"
+      elif [ 8 = "$(value LIBXSTREAM_OZAKI_MBITS "${SETENV}")" ] && [ -n "$(value mbits "${CONFIG}")" ]; then
+        RESULT="FAIL: not the moduli of 8 bits (${CONFIG#INFO OZAKI: })"
+      elif [ 9 = "${MBDFL}" ] && [ 9 != "$(value mbits "${CONFIG}")" ]; then
+        RESULT="FAIL: bf16 by segment without the moduli of 9 bits (${CONFIG#INFO OZAKI: })"
+      elif [ 8 = "${MBDFL}" ] && [ -n "$(value mbits "${CONFIG}")" ]; then
+        RESULT="FAIL: moduli of 9 bits by default off the loop by segment (${CONFIG#INFO OZAKI: })"
       elif [ -n "$(value LIBXSTREAM_OZAKI_KCHUNK "${SETENV}")" ] && ! grep -q -- " -DOZAKI_KCHUNKED=1\>" "${LOG}"; then
         RESULT="FAIL: not built for chunks of K"
       elif [[ "${NAME}" == *_kwindow_* ]] && [ -z "$(value kwindow "${CONFIG}")" ]; then
