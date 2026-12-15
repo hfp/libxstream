@@ -1092,8 +1092,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
    * default follows the carrier and the declared K, hence resolved together: a 24-bit
    * accumulator exhausts its exact window after 258 K and symmetric residues quadruple that, so
    * bf16 takes them unconditionally; an integer accumulator would only pay for the signed
-   * reduction at the default K, but past its window the fold is cheaper than grouped reduction.
-   * LIBXSTREAM_OZAKI_SYMRES overrides the integer accumulator's either way.
+   * reduction at the default K, but past its unsigned window the fold keeps the product in one
+   * launch where K-chunks would take several. LIBXSTREAM_OZAKI_SYMRES overrides the integer
+   * accumulator's either way.
    */
   { use_bf16 = (0 != carrier) ? (LIBXS_DATATYPE_BF16 == carrier) : (6 <= nv && 0 != gpu);
     use_sym = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_SYMRES",
