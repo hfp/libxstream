@@ -39,3 +39,10 @@ per patch. Several frames orbit the scene. The last frame is written to
 Supported are `Separator`, `Coordinate3`, `Coordinate4` (rational surfaces are
 approximated), `Material`, `DEF`/`USE`, and `NurbsSurface` with clamped knot
 vectors; trimming curves are ignored.
+
+## Reference
+
+H. Pabst, J. P. Springer, A. Schollmeyer, R. Lenhardt, C. Lessig, and
+B. Froehlich: Ray Casting of Trimmed NURBS Surfaces on the GPU. 2006 IEEE
+Symposium on Interactive Ray Tracing, pp. 151-160.
+[doi:10.1109/RT.2006.280226](https://doi.org/10.1109/RT.2006.280226)
