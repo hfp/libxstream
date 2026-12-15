@@ -418,7 +418,6 @@ struct libxstream_ozaki_t {
   int pb; /* CRT modulus batching factor (compiled into kernel) */
   int hier; /* Hierarchical CRT: two-level Garner (compiled into kernel) */
   int crt_hier; /* resolved hierarchical reconstruction, as compiled */
-  int fraccrt; /* resolved fractional-CRT mode (0 = exact reconstruction) */
   int use_sym; /* symmetric residues |r| <= m/2 (needs the u8 table) */
   int use_bf16; /* Sch.2 carrier is bf16 rather than int8 (WIP: splice only) */
   int mbits; /* Sch.2 width of the moduli: 8, or 9 with the bf16 carrier (LIBXSTREAM_OZAKI_MBITS) */

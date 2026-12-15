@@ -408,100 +408,13 @@ static size_t libxstream_ozaki_emit_list(char* buf, size_t size, size_t off, con
 
 
 /**
- * Base-256 limbs of 1/m_i the fractional sum needs. Truncating at L limbs leaves each
- * term short by less than m_i * 2^-8L, so a group of gs of them is off by less than
- * gs * 256 * 2^-8L and the integer recovered from it by that times the group product.
- * L is the fewest limbs keeping the latter below half a unit, which is what rounds back
- * to the right integer, taken over the worst group rather than the first.
- *
- * Mode 1 spans every modulus at once and cannot reach that bound at all: it would need
- * 17 limbs, and even then the double-double it sums into carries 106 bits against the
- * product's 123, so its error is a dynamic-range limit rather than a truncation one.
- * That is the domain bound which keeps it opt-in, and no limb count removes it.
- */
-static int libxstream_ozaki_frac_limbs(const uint16_t* modtab, int nmoduli, int hier_gs)
-{
-  const int gs = (0 < hier_gs) ? hier_gs : nmoduli;
-  int lo, result = 1;
-  for (lo = 0; lo < nmoduli; lo += gs) {
-    const int hi = LIBXS_MIN(lo + gs, nmoduli);
-    uint64_t prod = 1;
-    int bits = 9, n = hi - lo, i, l; /* 9 = the 2 * 256 the per-term bound carries */
-    for (i = lo; i < hi; ++i) prod *= (uint64_t)modtab[i];
-    while (0 != n) { ++bits; n >>= 1; }
-    while (0 != prod) { ++bits; prod >>= 1; }
-    l = (bits + 7) / 8;
-    if (result < l) result = l;
-  }
-  return result;
-}
-
-
-/**
- * Fractional-CRT tables (LIBXSTREAM_OZAKI_FRACCRT): k_i = (M_i/m_i)^-1 mod m_i with M_i the
- * product of the moduli i shares its group with (the whole set when hier_gs is
- * 0, i.e. mode 1), the base-256 limbs of 1/m_i, and the divisor: M as a
- * double-double for mode 1, the group products (exact doubles) for mode 2.
- */
-static size_t libxstream_ozaki_emit_fraccrt(char* buf, size_t size, size_t off, const uint16_t* modtab, int nmoduli, int frac_l,
-  int hier_gs)
-{
-  const int gs = (0 < hier_gs) ? hier_gs : nmoduli;
-  uint64_t k[20] = { 0 }, climb[20 * 16] = { 0 };
-  int i, l;
-  assert(20 >= nmoduli && 16 >= frac_l);
-  for (i = 0; i < nmoduli; ++i) {
-    const int lo = (i / gs) * gs, hi = LIBXS_MIN(lo + gs, nmoduli);
-    uint32_t prod_mod = 1, rem = 1;
-    int j;
-    for (j = lo; j < hi; ++j) {
-      if (j != i) prod_mod = (uint32_t)(((uint64_t)prod_mod * (uint32_t)modtab[j]) % (uint32_t)modtab[i]);
-    }
-    k[i] = libxs_mod_inverse_u32(prod_mod, (uint32_t)modtab[i]);
-    for (l = 0; l < frac_l; ++l) {
-      rem <<= 8;
-      climb[i * frac_l + l] = rem / (uint32_t)modtab[i];
-      rem %= (uint32_t)modtab[i];
-    }
-  }
-  off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, " -DOZ2G_FRAC_L=%d", frac_l));
-  off = libxstream_ozaki_emit_list(buf, size, off, "OZ2G_FRAC_K", k, nmoduli, "");
-  off = libxstream_ozaki_emit_list(buf, size, off, "OZ2G_FRAC_CLIMB", climb, nmoduli * frac_l, "");
-  if (0 < hier_gs) {
-    const int ngroups = LIBXS_UPDIV(nmoduli, gs);
-    int g;
-    off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, " -DOZ2G_FRAC_GMH={"));
-    for (g = 0; g < ngroups; ++g) {
-      double mh = 1.0;
-      for (i = g * gs; i < LIBXS_MIN((g + 1) * gs, nmoduli); ++i) mh *= (double)modtab[i];
-      off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, "%s%.20e", (0 != g) ? "," : "", mh));
-    }
-    off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, "}"));
-  }
-  else {
-    double mh = 1.0, ml = 0.0;
-    for (i = 0; i < nmoduli; ++i) {
-      const double p = (double)modtab[i];
-      double perr, serr;
-      const double ph = libxs_two_product(mh, p, &perr);
-      mh = libxs_two_sum(ph, perr + ml * p, &serr);
-      ml = serr;
-    }
-    off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off,
-      " -DOZ2G_FRAC_MH=%.20e -DOZ2G_FRAC_ML=%.20e", mh, ml));
-  }
-  return off;
-}
-
-
-/**
  * The Ozaki-2 build flags that depend on the modulus count: the count itself, the
  * truncation it implies, and the reconstruction tables sized by it. Separate from
  * the rest so one context can compile more than one modulus count, which is what
  * lets a detected precision be applied without rebuilding the context.
  */
 static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t off, int nmoduli, int trunc,
-  int use_double, int use_sym, int mbits, int fraccrt, int crt_hier, int verbosity)
+  int use_double, int use_sym, int mbits, int crt_hier, int verbosity)
 {
   const int bias_plus_mant = use_double ? 1075 : 150;
   int ntab;
@@ -537,14 +450,6 @@ static size_t libxstream_ozaki_crt_moduli_flags(char* buf, size_t size, size_t o
     int pi = 0;
     while (ntab > pi && pow2 != modtab[pi]) ++pi;
     off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, " -DPOW2_PIDX=%d", pi));
-  }
-  if (0 != fraccrt) { /* mode 1 spans all moduli, mode 2 one group at a time */
-    off = libxstream_ozaki_append(off, size, LIBXS_SNPRINTF(buf + off, size - off, " -DOZAKI_FRACCRT=%d", fraccrt));
-    { const int hier_gs = (1 == fraccrt) ? 0 : libxstream_ozaki_hier_gs(nmoduli, mbits);
-      /* Mode 1 keeps its documented count: the bound is out of its reach either way. */
-      const int frac_l = (1 == fraccrt) ? 14 : libxstream_ozaki_frac_limbs(modtab, nmoduli, hier_gs);
-      off = libxstream_ozaki_emit_fraccrt(buf, size, off, modtab, nmoduli, frac_l, hier_gs);
-    }
   }
   if (0 != crt_hier) {
     const int hier_gs = libxstream_ozaki_hier_gs(nmoduli, mbits);
@@ -835,7 +740,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt_base_flags(const libxstream_ozaki
 {
   size_t off = libxstream_ozaki_append(0, size, LIBXS_SNPRINTF(buf, size, "%s", ctx->crt_flags));
   off = libxstream_ozaki_crt_moduli_flags(buf, size, off, nmoduli, trunc,
-    ctx->use_double, ctx->use_sym, ctx->mbits, ctx->fraccrt, ctx->crt_hier, ctx->verbosity);
+    ctx->use_double, ctx->use_sym, ctx->mbits, ctx->crt_hier, ctx->verbosity);
   return libxstream_ozaki_append_check(off, size, "Ozaki-2 moduli");
 }
 
@@ -880,7 +785,7 @@ static int libxstream_ozaki_crt_program(const libxstream_ozaki_t* ctx, int nmodu
   size_t off = libxstream_ozaki_append(0, sizeof(flags), LIBXS_SNPRINTF(flags, sizeof(flags), "%s", ctx->crt_flags));
   int result;
   off = libxstream_ozaki_crt_moduli_flags(flags, sizeof(flags), off, nmoduli, trunc,
-    ctx->use_double, ctx->use_sym, ctx->mbits, ctx->fraccrt, ctx->crt_hier, ctx->verbosity);
+    ctx->use_double, ctx->use_sym, ctx->mbits, ctx->crt_hier, ctx->verbosity);
   off = libxstream_ozaki_append(off, sizeof(flags), LIBXS_SNPRINTF(flags + off, sizeof(flags) - off, "%s%s",
     ctx->crt_pp_tile, parts));
   result = libxstream_ozaki_append_check(off, sizeof(flags), "Ozaki-2 moduli");
@@ -1133,9 +1038,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
   /**
    * FP64 is needed for the fp64 interface only. CRT values exceed 2^24, but
    * Garner/Horner keep them in ulong and convert to real_t once, so fp32
-   * Scheme 2 is exact without double; only the fractional variants use
-   * double unconditionally (error-free transformations), and they fall back
-   * to Garner when fp64 is absent. Scheme 1 uses no double at all.
+   * Scheme 2 is exact without double. Scheme 1 uses no double at all.
    */
   { const char *const fp64_ext[] = {"cl_khr_fp64"};
     has_fp64 = (EXIT_SUCCESS == libxstream_opencl_device_ext(device, fp64_ext, 1));
@@ -1355,7 +1258,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     const int mant_bits = use_double ? 52 : 23;
     const int bias_plus_mant = use_double ? 1075 : 150;
     int rtm = 0, rtn = 0, rtm_req = 0, rtn_req = 0, ku_req, biggrf, hier, wgmma;
-    int fraccrt, crt_hier, unfuse_pre;
+    int crt_hier, unfuse_pre;
     size_t max_wgs;
     int v;
     /**
@@ -1521,10 +1424,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
      */
     { const int unfuse_dfl = (0 != gpu) ? 1 : 0;
       const int unfuse_req = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_UNFUSE", unfuse_dfl));
-      /* Hierarchical CRT is required, but crt_hier below needs fraccrt first, so
-       * this mirrors the part of its condition that does not depend on fraccrt. */
-      const int unfuse_ok = (0 != unfuse_req && 1 == ctx->pb && (0 != ctx->hier || 3 == kind)
-        && 1 != libxs_getenv_int("LIBXSTREAM_OZAKI_FRACCRT", 0)) ? 1 : 0;
+      /* Hierarchical CRT is required: the condition of crt_hier below. */
+      const int unfuse_ok = (0 != unfuse_req && 1 == ctx->pb && (0 != ctx->hier || 3 == kind)) ? 1 : 0;
       /**
        * The backstop for a K the chosen representation cannot accumulate (symmetric residues
        * already bought a factor of four above). Where the reconstruction is a separate pass,
@@ -1575,49 +1476,13 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     /**
      * Reconstruction choice, settled here rather than next to the CRT build below because
      * warp-group MMA requires the hierarchical variant and its geometry has to be decided
-     * before the work-group clamp. Fractional CRT: mode 1 replaces the whole reconstruction
-     * with a flat fractional sum (needs raw per-modulus residues, so the flat path; opt-in due
-     * to a magnitude domain bound). Mode 2 applies fractional reconstruction only per
-     * hierarchical group (each group product is below 2^53, so leaf reconstruction is exact for
-     * all group values) and keeps the exact hierarchical level-2 combine, so it is exact
-     * everywhere. Mode 2 is the default because it is exact over the whole CRT range like
-     * Garner, keeps the same group-at-a-time storage (and hence occupancy), and is faster;
-     * LIBXSTREAM_OZAKI_FRACCRT=0 selects Garner.
-     *
-     * Except under NV MMA, where the ranking inverts: the fractional reconstruction spends fp64
-     * registers per accumulator, and the MMA path holds twice as many accumulators per thread
-     * (crt_rtn=8 below), so Garner's integer epilogue wins, even where the kernel is
-     * loop-bound.
-     *
-     * The same inversion happens for a second, device-independent reason, which is why the
-     * unfused epilogue has to be decided before this and not after: once reconstruction is a
-     * separate pass, only HIER_NGROUPS group values are live and the fp64 registers the
-     * fractional variant spends buy nothing, while its double-double arithmetic still has to be
-     * paid per output. Fused prefers fractional, unfused prefers Garner. Same result to the
-     * last bit either way.
+     * before the work-group clamp. Garner in both variants: flat over all moduli, or per
+     * group with a level-2 combine of the group values, which the adaptive kind requires.
      */
-    { const int fraccrt_dfl = (0 != unfuse_pre || (0 != ctx->nv_mma && 0 != gpu)) ? 0 : 2;
-      const int fraccrt_req = libxs_getenv_int("LIBXSTREAM_OZAKI_FRACCRT", fraccrt_dfl);
-      /* Fractional CRT is double-only: without fp64 fall back to Garner. */
-      fraccrt = (0 == has_fp64) ? 0 : ((1 == fraccrt_req || 2 == fraccrt_req) ? fraccrt_req : 0);
-      if (0 != fraccrt && 8 < ctx->mbits) { /* its limbs are those of the moduli of 8 bits */
-        if (0 != verbosity) fprintf(stderr, "INFO OZAKI: LIBXSTREAM_OZAKI_FRACCRT ignored with LIBXSTREAM_OZAKI_MBITS=9\n");
-        fraccrt = 0;
-      }
-      crt_hier = (1 == fraccrt) ? 0 : (0 != ctx->hier || 3 == kind || 2 == fraccrt);
-      ctx->crt_hier = crt_hier;
-      ctx->fraccrt = fraccrt;
-      /**
-       * LIBXSTREAM_OZAKI_HIER=0 asks for flat reconstruction, which the per-group fractional
-       * CRT and the adaptive kind both require the hierarchy for - and turning the
-       * hierarchy off also drops the unfused epilogue, whose default in turn flips
-       * the fractional-CRT default. Three changes from one knob, none of them the
-       * one it names, so say so instead of silently doing something else. Flat
-       * Garner needs LIBXSTREAM_OZAKI_HIER=0 with LIBXSTREAM_OZAKI_FRACCRT=0 and kind 1 or 2.
-       */
-      if (NULL != getenv("LIBXSTREAM_OZAKI_HIER") && 0 == ctx->hier && 0 != crt_hier && 0 != verbosity) {
-        fprintf(stderr, "WARN OZAKI: LIBXSTREAM_OZAKI_HIER=0 needs LIBXSTREAM_OZAKI_FRACCRT=0 and OZAKI=2 to select flat reconstruction\n");
-      }
+    crt_hier = (0 != ctx->hier || 3 == kind) ? 1 : 0;
+    ctx->crt_hier = crt_hier;
+    if (NULL != getenv("LIBXSTREAM_OZAKI_HIER") && 0 == ctx->hier && 0 != crt_hier && 0 != verbosity) {
+      fprintf(stderr, "WARN OZAKI: LIBXSTREAM_OZAKI_HIER=0 needs OZAKI=2 to select flat reconstruction\n");
     }
     /* Residue element type, resolved this early because the wgmma probe names it: symmetric residues are signed (s8). */
     ctx->u8 = (0 == ctx->use_sym) ? 1 : 0;
@@ -1646,7 +1511,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       /* 2: the program as the device compiler built it, neither probed nor patched */
       const int wgmma_req = (0 != tc_req) ? tc_req : wgmma_env;
       wgmma = (0 != wgmma_req && 4 <= nv && 0 != ctx->nv_mma && 0 != gpu && 32 == sg &&
-                1 == ctx->pb && 0 != crt_hier && 2 > ozgroups && 1 != fraccrt)
+                1 == ctx->pb && 0 != crt_hier && 2 > ozgroups)
                 ? (2 == wgmma_req ? 2 : 1)
                 : 0;
       if (0 != wgmma) {
@@ -1896,12 +1761,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     }
     /**
      * Scheme 2: configured even when Scheme 1 was requested, so that the complex 3M
-     * path can still build it on first use. Without fp64 this needs fp32 operands
-     * and Garner reconstruction: only the fractional variants carry
-     * unconditional double (the error-free transformations and the leaf
-     * fractional sum), whereas Garner/Horner accumulate in ulong and convert
-     * to float. An fp64 device is therefore required only for the fp64
-     * interface, not for fp32 Scheme 2. libxstream_ozaki_enqueue falls back on a NULL
+     * path can still build it on first use. Without fp64 this needs fp32 operands:
+     * Garner/Horner accumulate in ulong and convert to float. An fp64 device is
+     * therefore required only for the fp64 interface, not for fp32 Scheme 2. libxstream_ozaki_enqueue falls back on a NULL
      * crt_registry when the build is skipped.
      */
     if (0 != has_fp64 || 0 == use_double) {
@@ -1909,7 +1771,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * Scheme 2 has no pair loop, so slice blocking never applies to it and it
        * must not inherit the halved RTM that blocking imposes on Scheme 1.
        * rtm_crt_base is the row tiling Scheme 1 would have used unblocked.
-       * fraccrt/crt_hier were settled above, where the wgmma geometry needs them.
+       * crt_hier was settled above, where the wgmma geometry needs it.
        */
       const int rtm_crt_base = (1 < ctx->sb && 0 == rtm_req) ? rtm * 2 : rtm;
       /* staged mma.sync (OZAKI_LDS): 4x4 per warp, eight warps share a 128x128 tile's operands */
@@ -1953,15 +1815,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       char crt_build_options[128];
       size_t coff = 0;
       int bkmajor, bblock, ablock = 0, bkrun = 0;
-      if (0 != fraccrt) {
-        /**
-         * Fractional CRT relies on error-free transformations (two_sum,
-         * two_product), which relaxed math is allowed to algebraically
-         * simplify away. Keep strict floating-point semantics.
-         */
-        LIBXS_SNPRINTF(crt_build_options, sizeof(crt_build_options), "-cl-denorms-are-zero");
-      }
-      else if (0 != crt_hier && 0 != biggrf && 0 == ctx->hier) {
+      if (0 != crt_hier && 0 != biggrf && 0 == ctx->hier) {
         LIBXS_SNPRINTF(crt_build_options, sizeof(crt_build_options),
           "-cl-fast-relaxed-math -cl-denorms-are-zero");
       }
@@ -2061,9 +1915,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * Unfused reconstruction: the default on any GPU and LIBXSTREAM_OZAKI_UNFUSE=0 opts out.
        * It requires the hierarchical epilogue (the reduce kernel implements only that one),
        * PB=1 and no K-grouping, because the unfused modulus loop stores one modulus per pass
-       * and has nowhere to accumulate a partial K-group. Those conditions are settled above,
-       * where the fractional-CRT default needs to know whether the epilogue will be a separate
-       * pass.
+       * and has nowhere to accumulate a partial K-group. Those conditions are settled above.
        *
        * The fused epilogue has to keep every output's group values live across the modulus
        * loop, which is 2 KB per work-item of dynamically indexed arrays and therefore served
@@ -2251,8 +2103,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
        * What the modulus count adds is NOT appended here: crt_flags is the invariant
        * base, and every Scheme-2 program adds the modulus part itself through
        * libxstream_ozaki_crt_base_flags. Emitting it twice compiles (the definitions agree) but
-       * doubles the reconstruction tables, and fraccrt=2 with the hierarchy then
-       * overruns the buffer and the build fails into a silent host fallback.
+       * doubles the reconstruction tables, which can overrun the buffer, and the build
+       * then fails into a silent host fallback.
        */
       result = libxstream_ozaki_append_check(coff, sizeof(build_params), "Ozaki-2");
       if (0 > verbosity || 2 < verbosity) {

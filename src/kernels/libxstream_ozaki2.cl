@@ -88,16 +88,8 @@
  * Hierarchical CRT: leaf groups of HIER_GS moduli reconstruct to a group value
  * (explicit CRT, or Garner), and level 2 combines the HIER_NGROUPS group values
  * by Garner, so the peak live state is max(HIER_GS, HIER_NGROUPS) rather than
- * NMODULI. Fractional-CRT mode 1 replaces the whole reconstruction and needs the
- * flat path; mode 2 reconstructs per group and keeps the hierarchy.
+ * NMODULI.
  */
-#if defined(OZAKI_FRACCRT) && (1 == OZAKI_FRACCRT)
-# undef OZAKI_HIER
-# define OZAKI_HIER 0
-#endif
-#if defined(OZAKI_FRACCRT) && (2 == OZAKI_FRACCRT) && !defined(OZAKI_HIER)
-# define OZAKI_HIER 1
-#endif
 #if !defined(OZAKI_HIER)
 # define OZAKI_HIER 0
 #endif
@@ -676,16 +668,12 @@
  * The final reconstruction, one function per variant with one signature: from
  * OZAKI_CRT_NSRC values (per-modulus residues on the flat path, group values on the
  * hierarchical one) to the scaled update of a C element. Flat: Garner over all
- * moduli, or the fractional CRT of mode 1. Hierarchical: level-2 Garner, or the
- * tree merge (OZAKI_HIER_L2=1). All are exact except mode 1.
+ * moduli. Hierarchical: level-2 Garner, or the tree merge (OZAKI_HIER_L2=1). All
+ * are exact.
  */
 #if !OZAKI_HIER
 # define OZAKI_CRT_NSRC NMODULI
-# if defined(OZAKI_FRACCRT) && (1 == OZAKI_FRACCRT)
-#   define OZAKI_CRT_EPILOGUE oz2g_frac_accumulate
-# else
-#   define OZAKI_CRT_EPILOGUE oz2g_garner_accumulate
-# endif
+# define OZAKI_CRT_EPILOGUE oz2g_garner_accumulate
 #else
 # define OZAKI_CRT_NSRC HIER_NGROUPS
 # if defined(OZAKI_HIER_L2) && (1 == OZAKI_HIER_L2)
@@ -695,12 +683,10 @@
 # endif
 /**
  * Level-1 reconstruction of a group value: explicit CRT (the default, one dot
- * product and one reduction), exact per-group fractional CRT (OZAKI_FRACCRT=2), or
- * the sequential group Garner (OZAKI_L1_GARNER=1). All three are exact.
+ * product and one reduction), or the sequential group Garner (OZAKI_L1_GARNER=1).
+ * Both are exact.
  */
-# if defined(OZAKI_FRACCRT) && (2 == OZAKI_FRACCRT)
-#   define OZAKI_L1_RECONSTRUCT(R, GIDX) oz2g_frac_l1((R), (GIDX))
-# elif defined(HIER_L1W) && (!defined(OZAKI_L1_GARNER) || (0 == OZAKI_L1_GARNER))
+# if defined(HIER_L1W) && (!defined(OZAKI_L1_GARNER) || (0 == OZAKI_L1_GARNER))
 #   define OZAKI_L1_RECONSTRUCT(R, GIDX) oz2g_hier_l1_crt((R), (GIDX))
 # else
 #   define OZAKI_L1_RECONSTRUCT(R, GIDX) oz2g_hier_l1_garner((R), (GIDX))
@@ -2313,35 +2299,6 @@ typedef uint oz2g_res_word_t;
     } while (0)
 #endif
 
-/* Fractional part of the sum over COUNT moduli from LO with residues R, as the double-double (FRH, FRL). */
-#define OZAKI_FRAC_SUM(R, LO, COUNT, FRH, FRL) \
-  do { \
-    double sl_[OZ2G_FRAC_L], fh_ = 0.0, fl_ = 0.0, e_, s_; \
-    SINT li_, l_; \
-    UNROLL_FORCE(OZ2G_FRAC_L) for (l_ = 0; l_ < OZ2G_FRAC_L; ++l_) sl_[l_] = 0.0; \
-    UNROLL_FORCE(COUNT) for (li_ = 0; li_ < (COUNT); ++li_) { \
-      const int p_ = (LO) + (int)li_; \
-      if (p_ < NMODULI) { \
-        const uint a_ = oz2g_mod((R)[li_] * oz2g_frac_k[p_], p_); \
-        UNROLL_FORCE(OZ2G_FRAC_L) for (l_ = 0; l_ < OZ2G_FRAC_L; ++l_) { \
-          sl_[l_] += (double)(a_ * (uint)oz2g_frac_climb[p_][l_]); \
-        } \
-      } \
-    } \
-    UNROLL_FORCE(OZ2G_FRAC_L) for (l_ = 0; l_ < OZ2G_FRAC_L; ++l_) { \
-      const double term_ = sl_[l_] * EXP2I(-8 * (l_ + 1)); \
-      s_ = oz2g_two_sum(fh_, term_, &e_); \
-      fh_ = oz2g_two_sum(s_, e_ + fl_, &e_); \
-      fl_ = e_; \
-    } \
-    s_ = floor(fh_); \
-    (FRH) = oz2g_two_sum(fh_, -s_, &e_); \
-    (FRL) = e_ + fl_; \
-    s_ = oz2g_two_sum((FRH), (FRL), &e_); \
-    (FRH) = s_; \
-    (FRL) = e_; \
-  } while (0)
-
 /**
  * Garner chain: mixed-radix digits V from N residues R at index offset OFF. The
  * flat, leaf and level-2 chains differ only in the modulus table, the reduction
@@ -2625,73 +2582,6 @@ inline uint oz2g_res64(ulong x, SINT pidx, int sign)
   return min(v, v - m);
 #endif
 }
-
-
-#if defined(OZAKI_FRACCRT) && (OZAKI_FRACCRT)
-/**
- * Fractional CRT: x/M = frac(sum_i alpha_i / m_i) with alpha_i = (r_i * k_i) mod
- * m_i and 1/m_i expanded into OZ2G_FRAC_L base-256 limbs, so the sum is O(P*L)
- * independent MACs instead of Garner's O(P^2) chain, combined in double-double.
- * Mode 1 applies it over all P moduli with a centered lift for the sign (opt-in:
- * a magnitude-domain bound); mode 2 per hierarchical group, where M_g < 2^53
- * keeps it exact. Both need the error-free transformations intact, hence no
- * fast-relaxed-math on these builds. Tables come from ozaki_emit_fraccrt.
- */
-constant uint oz2g_frac_k[NMODULI] = OZ2G_FRAC_K;
-constant uchar oz2g_frac_climb[NMODULI][OZ2G_FRAC_L] = OZ2G_FRAC_CLIMB;
-
-inline double oz2g_two_sum(double a, double b, double* err)
-{
-  const double s = a + b;
-  const double bb = s - a;
-  *err = (a - (s - bb)) + (b - bb);
-  return s;
-}
-
-
-inline double oz2g_two_prod(double a, double b, double* err)
-{
-  const double p = a * b;
-  *err = fma(a, b, -p);
-  return p;
-}
-
-
-# if 1 == OZAKI_FRACCRT
-inline void oz2g_frac_accumulate(const uint* restrict r, real_t alpha, int base_sh, real_t* cval)
-{
-  double frh, frl, e, eh, vh, vl;
-  OZAKI_FRAC_SUM(r, 0, NMODULI, frh, frl);
-  /* frac lies in [0,1) and the negative half above 1/2, so floor(frac + 0.5) folds the sign in. */
-  vh = floor(frh + 0.5);
-  frh = oz2g_two_sum(frh, -vh, &e);
-  frl += e;
-  vh = oz2g_two_sum(frh, frl, &e);
-  frh = vh;
-  frl = e;
-  vh = oz2g_two_prod(frh, OZ2G_FRAC_MH, &eh);
-  vl = frh * OZ2G_FRAC_ML + frl * OZ2G_FRAC_MH + eh;
-  { const double val = vh + vl;
-    if (0.0 != val && ZERO != alpha && base_sh >= -(BIAS_PLUS_MANT - MANT_BITS - 1)) {
-      const real_t scale = OZAKI_ALPHA_MUL(alpha, EXP2I(base_sh));
-      *cval += (real_t)(val * (double)scale);
-    }
-  }
-}
-# else
-constant double oz2g_frac_gmh[HIER_NGROUPS] = OZ2G_FRAC_GMH;
-
-/* Group value x mod M_g from the group's residues; M_g < 2^53, so exact for every value. */
-inline uint oz2g_frac_l1(const uint* restrict group_residues, int g)
-{
-  double frh, frl, eh, vh, vl;
-  OZAKI_FRAC_SUM(group_residues, g * HIER_GS, HIER_GS, frh, frl);
-  vh = oz2g_two_prod(frh, oz2g_frac_gmh[g], &eh);
-  vl = frl * oz2g_frac_gmh[g] + eh;
-  return (uint)(vh + vl + 0.5);
-}
-# endif
-#endif /* OZAKI_FRACCRT */
 
 
 /**

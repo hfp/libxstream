@@ -79,7 +79,6 @@ Scheme 2, and in fp32 on other devices Scheme 1.
 | OZAKI_FLAGS               | 3       | Sch.1 bitmask: 1=Triangular, 2=Symmetrize, 0=full S^2. No Sch.2 (OZAKI=2 defaults to 0)                                 |
 | OZAKI_TRIM                | 0       | Levels to trim (0=default). ~7 bits (Sch.1), ~4 bits (Sch.2); negative buys Sch.1 precision back                        |
 | OZAKI_MAXK                | 32768   | Largest K one preprocessing pass covers; sizes the moduli and the K-grouping. 0 or negative=default                     |
-| LIBXSTREAM_OZAKI_FRACCRT  | (auto)  | Sch.2: 0=Garner, 1=flat fractional (not exact), 2=fractional CRT. Auto: 0 if unfused, on NV MMA or without fp64, else 2 |
 | LIBXSTREAM_OZAKI_TZDETECT | 0       | Sch.2: report the largest `OZAKI_TRIM` that stays exact for the data (reporting only)                                   |
 | LIBXSTREAM_OZAKI_CERTIFY  | 1       | Sch.2: run the GEMM on the fewest moduli that hold the product, 1=by K, 2=by norms, 0=as configured                     |
 | LIBXSTREAM_OZAKI_WINDOWS  | (auto)  | Sch.2: most exponent windows per row of A and column of B, one GEMM per pair into the same C; see below                 |
@@ -92,9 +91,6 @@ negative one applies to both schemes. There is no unbounded
 
 Only `OZAKI_FLAGS` 0 and 3 compute the full product; 1 and 2 are for
 symmetric operands only. The LIBXS interceptor accepts only 0 and 3.
-
-`LIBXSTREAM_OZAKI_FRACCRT` 0 and 2 are exact; 1 is magnitude-bounded. Without fp64
-only Garner (0) is available.
 
 `LIBXSTREAM_OZAKI_TZDETECT=1` prints per call how many moduli the data needs and
 the matching `OZAKI_TRIM`; it adds a device-to-host readback per call.
@@ -147,7 +143,7 @@ native, none) and the most windows a part took.
 |---------------------------------|---------|--------------------------------------------------------------------------------------------------------------------------------------|
 | LIBXSTREAM_OZAKI_HIER           | (auto)  | Hierarchical (two-level) CRT reconstruction (default on)                                                                             |
 | LIBXSTREAM_OZAKI_HIER_L2        | (auto)  | Level-2 combine: 1=tree merge, 0=Garner. Auto: tree merge for at most 2 groups (more fall back to Garner)                            |
-| LIBXSTREAM_OZAKI_L1_GARNER      | 0       | 1=Garner at level 1 instead of the explicit CRT (not with LIBXSTREAM_OZAKI_FRACCRT=2)                                                |
+| LIBXSTREAM_OZAKI_L1_GARNER      | 0       | 1=Garner at level 1 instead of the explicit CRT                                                                                      |
 | LIBXSTREAM_OZAKI_EXTRACT_FLAT   | 0       | fp64: 1=extract the residues per modulus instead of per group                                                                        |
 | LIBXSTREAM_OZAKI_MULHI          | (auto)  | 64-bit `mul_hi` at level 2: 0=built-in, 1=from 32-bit halves. Auto: 1 on Intel GPUs, else probed (see below)                         |
 | LIBXSTREAM_OZAKI_UNFUSE         | (auto)  | Reconstruct in a 2nd kernel (`gemm_crt_reduce`). On for GPUs                                                                         |
@@ -202,9 +198,8 @@ settled at initialization by running a small kernel, since a wrong `mul_hi` make
 every hierarchical reconstruction wrong. Setting it skips the probe; 0 on such a
 device gives wrong results or a crash at initialization.
 
-Flat reconstruction takes `LIBXSTREAM_OZAKI_HIER=0 LIBXSTREAM_OZAKI_FRACCRT=0` with
-`OZAKI=2`; otherwise `LIBXSTREAM_OZAKI_HIER=0` warns and the reconstruction stays
-hierarchical.
+Flat reconstruction takes `LIBXSTREAM_OZAKI_HIER=0` with `OZAKI=2`; otherwise
+`LIBXSTREAM_OZAKI_HIER=0` warns and the reconstruction stays hierarchical.
 
 `OZAKI_BF16=1` runs Scheme 2 on a floating-point matrix engine, for a
 device whose bf16 matrix throughput is much higher than its integer
@@ -219,8 +214,7 @@ moduli where it takes 16 (`OZAKI_N` up to 15), the fp32 accumulators fold
 every 256 of K where they fold every 1024, and a residue of C takes two
 bytes. The product is the same exact one, converted to fp64 from five
 groups of moduli where the default converts four, so the last bit or two
-can differ from the default's. Ignored without bf16, and
-`LIBXSTREAM_OZAKI_FRACCRT` is off with it.
+can differ from the default's. Ignored without bf16.
 
 The complex variables take effect through the LIBXS interceptor
 (ZGEMM/CGEMM); `ozaki.x` issues real GEMMs only.
@@ -253,7 +247,7 @@ usable; otherwise `mma.sync` is used and `OZAKI_VERBOSE=1` says so.
 `LIBXSTREAM_OZAKI_WGMMA=0` selects `mma.sync`, and `LIBXSTREAM_OZAKI_WGMMA=2` uses the
 program as the device compiler built it, without the patch (only for
 a program that already carries the instructions). It needs `LIBXSTREAM_OZAKI_HIER`, no
-K-grouping, `LIBXSTREAM_OZAKI_PB=1` and `LIBXSTREAM_OZAKI_FRACCRT` other than 1, and it fixes
+K-grouping and `LIBXSTREAM_OZAKI_PB=1`, and it fixes
 the tile to `LIBXSTREAM_OZAKI_WGMMA_M`x`LIBXSTREAM_OZAKI_WGMMA_N` regardless of
 `OZAKI_TM`/`OZAKI_TN`. The first JIT per shape takes longer; a failed
 patch refuses the kernel, see `OZAKI_VERBOSE=1`.
