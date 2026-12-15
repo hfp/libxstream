@@ -2,8 +2,8 @@
 
 Separator {
   DEF Material1 Group {
-		Material {
-			ambientColor 0.270 0.270 0.270
+    Material {
+      ambientColor 0.270 0.270 0.270
       diffuseColor 0.456 0.010 0.010
       specularColor 0.800 0.800 0.800
       emissiveColor 0.000 0.000 0.000
@@ -18,7 +18,7 @@ Separator {
 }
 Separator {
   USE Material1
-	Separator {
+  Separator {
     Coordinate3 {
       point [ 0.0 0.0 0.0, 0.0 1.0 0.0, 0.0 2.0 0.0, 0.0 3.0 0.0, 0.0 4.0 0.0,
               1.0 0.0 0.0, 1.0 1.0 4.0, 1.0 2.0 0.0, 1.0 3.0 0.0, 1.0 4.0 0.0,
@@ -26,15 +26,15 @@ Separator {
               3.0 0.0 0.0, 3.0 1.0 0.0, 3.0 2.0 0.0, 3.0 3.0 0.0, 3.0 4.0 0.0,
               4.0 0.0 0.0, 4.0 1.0 0.0, 4.0 2.0 0.0, 4.0 3.0 0.0, 4.0 4.0 0.0,
             ]
-	  }
+    }
 
-	  NurbsSurface {
-	    numUControlPoints	5
-	    numVControlPoints	5
-	    uKnotVector	[ 0, 0, 0, 0, 0,
-			  1, 1, 1, 1, 1 ]
-	    vKnotVector	[ 0, 0, 0, 0, 0,
-			  1, 1, 1, 1, 1 ]
-	  }
+    NurbsSurface {
+      numUControlPoints 5
+      numVControlPoints 5
+      uKnotVector [ 0, 0, 0, 0, 0,
+        1, 1, 1, 1, 1 ]
+      vKnotVector [ 0, 0, 0, 0, 0,
+        1, 1, 1, 1, 1 ]
+    }
   }
 }
