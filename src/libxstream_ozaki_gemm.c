@@ -531,14 +531,16 @@ static int libxstream_ozaki_scratch_claim(libxstream_ozaki_t* ctx, size_t nbytes
 /**
  * Add a block for a piece of need bytes no block has room for: sized for what the call still
  * has to carve, within the allocation bound and the arena's limit, and never below the piece.
+ * A piece that only lacks room within its reach gets a block of its own size (exact), since
+ * the room the others have still takes the rest of the call.
  * Existing blocks stay where they are, which is what makes growth safe part-way through a call.
  */
-static int libxstream_ozaki_scratch_grow(libxstream_ozaki_t* ctx, size_t need)
+static int libxstream_ozaki_scratch_grow(libxstream_ozaki_t* ctx, size_t need, int exact)
 {
   int result = -1, i;
   if (0 != ctx->scratch.owned && (0 == ctx->scratch.blkmax || need <= ctx->scratch.blkmax)) {
     const size_t total = libxstream_ozaki_scratch_total(ctx);
-    size_t bsize = LIBXS_MAX(need, ctx->scratch.pending);
+    size_t bsize = (0 != exact) ? need : LIBXS_MAX(need, ctx->scratch.pending);
     if (0 != ctx->scratch.blkmax && ctx->scratch.blkmax < bsize) bsize = ctx->scratch.blkmax;
     if (ctx->scratch.limit < total + bsize) bsize = need;
     for (i = 0; i < LIBXSTREAM_OZAKI_SCRATCH_NBLK && NULL != ctx->scratch.ptr[i]; ++i);
@@ -567,21 +569,43 @@ static void libxstream_ozaki_scratch_release(libxstream_ozaki_t* ctx, int claime
 
 
 /**
+ * Where a buffer may end inside an arena block (0: anywhere): elsize is the element a kernel
+ * indexes with an int offset (0: with a long), and fill says the runtime zeroes the buffer.
+ */
+static size_t libxstream_ozaki_scratch_reach(const libxstream_ozaki_t* ctx, size_t elsize, int fill)
+{
+  size_t result = (size_t)0x7FFFFFFF * elsize;
+  if (0 != fill && 0 != ctx->scratch.fillmax && (0 == result || ctx->scratch.fillmax < result)) {
+    result = ctx->scratch.fillmax;
+  }
+  return result;
+}
+
+
+/**
  * Carve nbytes from the arena, or allocate them. atomics selects the fallback
  * allocator so that a buffer keeps the properties it would have had without an
  * arena: only the device copy of C asks for the atomics hint, the rest goes
- * through the pooled path.
+ * through the pooled path. reach bounds where the buffer may end inside a block
+ * (libxstream_ozaki_scratch_reach): the first block with room within it, else a
+ * block of its own, and a buffer larger than its reach is allocated by itself.
  */
-static int libxstream_ozaki_scratch_alloc(libxstream_ozaki_t* ctx, int claimed, void** ptr, size_t nbytes, int atomics)
+static int libxstream_ozaki_scratch_alloc(
+  libxstream_ozaki_t* ctx, int claimed, void** ptr, size_t nbytes, int atomics, size_t reach)
 {
   const size_t need = LIBXS_UP2(nbytes, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
   int result, blk = -1;
   if (0 != claimed) {
-    int i;
-    for (i = 0; i < LIBXSTREAM_OZAKI_SCRATCH_NBLK && 0 > blk; ++i) {
-      if (NULL != ctx->scratch.ptr[i] && need <= (ctx->scratch.size[i] - ctx->scratch.used[i])) blk = i;
+    if (0 == reach || need <= reach) {
+      int i, room = 0;
+      for (i = 0; i < LIBXSTREAM_OZAKI_SCRATCH_NBLK && 0 > blk; ++i) {
+        if (NULL != ctx->scratch.ptr[i] && need <= (ctx->scratch.size[i] - ctx->scratch.used[i])) {
+          if (0 == reach || (ctx->scratch.used[i] + need) <= reach) blk = i;
+          else room = 1;
+        }
+      }
+      if (0 > blk) blk = libxstream_ozaki_scratch_grow(ctx, need, room);
     }
-    if (0 > blk) blk = libxstream_ozaki_scratch_grow(ctx, need);
     ctx->scratch.pending -= LIBXS_MIN(ctx->scratch.pending, need);
   }
   if (0 <= blk) {
@@ -827,36 +851,44 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
 
     /**
      * cached sides need no allocation, and dev != 0 means device operands already; a cacheable
-     * side bypasses the arena (claimed=0), see the CRT path below
+     * side bypasses the arena (claimed=0), see the CRT path below. The small buffers first,
+     * then C and the operands (an int indexes each), then the planes (a long).
      */
-    if (0 != dev) {
-      LIBXS_UNION_ASSIGN(void*, d_ag, const void*, a);
-      LIBXS_UNION_ASSIGN(void*, d_bg, const void*, b);
-      d_cg = c;
-    }
-    else {
+    {
+      const size_t r_exp = libxstream_ozaki_scratch_reach(ctx, elem_size, 1);
+      const size_t r_occ = libxstream_ozaki_scratch_reach(ctx, sizeof(cl_int), 1);
+      const size_t r_fill = libxstream_ozaki_scratch_reach(ctx, 0, 1);
       if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-        result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_ag, (size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, 0);
+        result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_expa_g, expa_size, 0, r_exp);
       }
       if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-        result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_bg, (size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, 0);
+        result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_expb_g, expb_size, 0, r_exp);
       }
-      if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cg, c_nbytes, 1 /*atomics*/);
-    }
-    /* Int-indexed buffers ahead of the residue planes, which are indexed with a long. */
-    if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_expa_g, expa_size, 0);
-    }
-    if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_expb_g, expb_size, 0);
-    }
-    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_occ_a, occ_size, 0);
-    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_occ_b, occ_size, 0);
-    if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0);
-    }
-    if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0);
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_occ_a, occ_size, 0, r_occ);
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_occ_b, occ_size, 0, r_occ);
+      if (0 != dev) {
+        LIBXS_UNION_ASSIGN(void*, d_ag, const void*, a);
+        LIBXS_UNION_ASSIGN(void*, d_bg, const void*, b);
+        d_cg = c;
+      }
+      else {
+        const size_t r_src = libxstream_ozaki_scratch_reach(ctx, elem_size, 0);
+        if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cg, c_nbytes, 1 /*atomics*/, r_exp);
+        if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
+          result = libxstream_ozaki_scratch_alloc(
+            ctx, claimed, &d_ag, (size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, 0, r_src);
+        }
+        if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
+          result = libxstream_ozaki_scratch_alloc(
+            ctx, claimed, &d_bg, (size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, 0, r_src);
+        }
+      }
+      if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
+        result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0, r_fill);
+      }
+      if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
+        result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0, r_fill);
+      }
     }
 
     /* C is uploaded only when beta != 0: the kernel does not read it otherwise */
@@ -1187,6 +1219,39 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       else if (0 != need) claimed = libxstream_ozaki_scratch_claim(ctx, need);
     }
 
+    /**
+     * A plane that will be handed to the cache must not come from the arena:
+     * passing claimed=0 for a cacheable side selects the allocator that can
+     * outlive the call, which is what libxstream_ozaki_cache_update takes ownership of. The
+     * small buffers come first, which an int indexes and the runtime zeroes, then C and the
+     * operands (an int), then the planes a long indexes, each within its reach.
+     */
+    { const size_t r_int = libxstream_ozaki_scratch_reach(ctx, sizeof(cl_int), 1);
+      if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
+        result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_expa_g, expa_size, 0, r_int);
+      }
+      if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
+        result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_expb_g, expb_size, 0, r_int);
+      }
+      /* Two counters: the trimmable low bits of A and of B, minimised over the operand. */
+      if (EXIT_SUCCESS == result && 0 != ctx->tzdetect) {
+        result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_tz, 2 * sizeof(cl_int), 0, r_int);
+        if (EXIT_SUCCESS == result) result = libxstream_mem_zero(d_tz, 0, 2 * sizeof(cl_int), stream);
+      }
+      /* The certificates of A and of B's panel: the kernels take them whenever built for them. */
+      if (EXIT_SUCCESS == result && 1 < ctx->certify) {
+        result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cert, 2 * sizeof(cl_int), 0, r_int);
+      }
+      /* The certificate: statistics of A and of B's panel, the per-element answer, a decision per panel. */
+      if (EXIT_SUCCESS == result && 0 != grade_built) {
+        result = libxstream_ozaki_scratch_alloc(
+          ctx, claimed, &d_grade, sizeof(grade_a) + sizeof(grade_b) + 3 * sizeof(cl_int), 0, r_int);
+        if (EXIT_SUCCESS == result && 0 != grade_on) {
+          npairs_pj = (int*)malloc(sizeof(int) * npanels);
+          if (NULL == npairs_pj) result = EXIT_FAILURE;
+        }
+      }
+    }
     /* cached sides need no allocation, and dev != 0 means device operands already */
     if (0 != dev) {
       LIBXS_UNION_ASSIGN(void*, d_ag, const void*, a);
@@ -1194,48 +1259,25 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       d_cg = c;
     }
     else {
+      const size_t r_src = libxstream_ozaki_scratch_reach(ctx, elem_size, 0);
+      if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cg, c_nbytes, 1 /*atomics*/, r_src);
       if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-        result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_ag, (size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, 0);
+        result = libxstream_ozaki_scratch_alloc(
+          ctx, claimed, &d_ag, (size_t)lda * (ta ? (size_t)M : (size_t)K) * elem_size, 0, r_src);
       }
       if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-        result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_bg, (size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, 0);
-      }
-      if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cg, c_nbytes, 1 /*atomics*/);
-    }
-    /**
-     * A plane that will be handed to the cache must not come from the arena:
-     * passing claimed=0 for a cacheable side selects the allocator that can
-     * outlive the call, which is what libxstream_ozaki_cache_update takes ownership of. The
-     * int-indexed buffers come first, ahead of the planes a long indexes.
-     */
-    if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_expa_g, expa_size, 0);
-    }
-    if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_expb_g, expb_size, 0);
-    }
-    /* Two counters: the trimmable low bits of A and of B, minimised over the operand. */
-    if (EXIT_SUCCESS == result && 0 != ctx->tzdetect) {
-      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_tz, 2 * sizeof(cl_int), 0);
-      if (EXIT_SUCCESS == result) result = libxstream_mem_zero(d_tz, 0, 2 * sizeof(cl_int), stream);
-    }
-    /* The certificates of A and of B's panel: the kernels take them whenever built for them. */
-    if (EXIT_SUCCESS == result && 1 < ctx->certify) {
-      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cert, 2 * sizeof(cl_int), 0);
-    }
-    /* The certificate: statistics of A and of B's panel, the per-element answer, a decision per panel. */
-    if (EXIT_SUCCESS == result && 0 != grade_built) {
-      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_grade, sizeof(grade_a) + sizeof(grade_b) + 3 * sizeof(cl_int), 0);
-      if (EXIT_SUCCESS == result && 0 != grade_on) {
-        npairs_pj = (int*)malloc(sizeof(int) * npanels);
-        if (NULL == npairs_pj) result = EXIT_FAILURE;
+        result = libxstream_ozaki_scratch_alloc(
+          ctx, claimed, &d_bg, (size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, 0, r_src);
       }
     }
+    /* the planes are zeroed where the preprocessing leaves padding alone (see the fills below) */
     if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0,
+        libxstream_ozaki_scratch_reach(ctx, 0, m_pad > M));
     }
     if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0);
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0,
+        libxstream_ozaki_scratch_reach(ctx, 0, n_pad > n_panel || 0 != N % n_panel));
     }
     /**
      * Residue planes for the reconstruction: one byte per modulus and per
@@ -1247,7 +1289,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
      */
     if (EXIT_SUCCESS == result) {
       result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_res,
-        (size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn * res_esz, 0);
+        (size_t)nmoduli_max * nblk_gm * tm * nblk_pn * tn * res_esz, 0, 0 /*reach*/);
     }
 
     /**
@@ -1937,9 +1979,13 @@ static int libxstream_ozaki_grade_mm(libxstream_ozaki_t* ctx, libxstream_stream_
       ctx->scratch.pending += LIBXS_UP2(nys, LIBXSTREAM_OZAKI_SCRATCH_ALIGN) + LIBXS_UP2(nzs, LIBXSTREAM_OZAKI_SCRATCH_ALIGN)
                             + LIBXS_UP2(ncs, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
     }
-    status = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_ys, nys, 0);
-    if (EXIT_SUCCESS == status) status = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_zs, nzs, 0);
-    if (EXIT_SUCCESS == status) status = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cs, ncs, 0);
+    status = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_ys, nys, 0, libxstream_ozaki_scratch_reach(ctx, elsize, 0));
+    if (EXIT_SUCCESS == status) {
+      status = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_zs, nzs, 0, libxstream_ozaki_scratch_reach(ctx, elsize, 0));
+    }
+    if (EXIT_SUCCESS == status) {
+      status = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_cs, ncs, 0, libxstream_ozaki_scratch_reach(ctx, elsize, 0));
+    }
     if (EXIT_SUCCESS == status) status = libxstream_mem_zero(d_out, 0, sizeof(need), stream);
     if (EXIT_SUCCESS == status) {
       status = libxstream_ozaki_grade_stack(ctx, stream, kstack, d_a, M, K, lda, ta, d_expa, d_ys, 1, m2,
@@ -2475,11 +2521,21 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx
     need += LIBXS_UP2(3 * res_set, LIBXSTREAM_OZAKI_SCRATCH_ALIGN);
     claimed = libxstream_ozaki_scratch_claim(ctx, need);
     /* The exponents first: kernels index them with an int, the residue planes with a long. */
-    result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_expa, expa_size, 0);
-    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_expb, expb_size, 0);
-    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_as3, 3 * as3_set, 0);
-    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_bs3, nslots * 3 * bs3_set, 0);
-    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_res, 3 * res_set, 0);
+    result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_expa, expa_size, 0,
+      libxstream_ozaki_scratch_reach(ctx, sizeof(cl_int), 1));
+    if (EXIT_SUCCESS == result) {
+      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_expb, expb_size, 0,
+        libxstream_ozaki_scratch_reach(ctx, sizeof(cl_int), 1));
+    }
+    if (EXIT_SUCCESS == result) {
+      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_as3, 3 * as3_set, 0,
+        libxstream_ozaki_scratch_reach(ctx, 0, m_pad > M));
+    }
+    if (EXIT_SUCCESS == result) { /* zeroed where a panel is padded (see the fills below) */
+      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_bs3, nslots * 3 * bs3_set, 0,
+        libxstream_ozaki_scratch_reach(ctx, 0, n_pad > n_panel || 0 != N % n_panel));
+    }
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_res, 3 * res_set, 0, 0 /*reach*/);
 
     /**
      * A once on stream_a, straight from its interleaved form into the re and im sets, then

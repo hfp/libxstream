@@ -175,6 +175,11 @@ typedef struct libxstream_ozaki_zwork_t {
  * needs more: the arena is therefore up to LIBXSTREAM_OZAKI_SCRATCH_NBLK blocks, each within
  * that bound. A buffer is carved from the first block with room, and a call that finds none
  * adds a block; blocks only ever grow in number, so a repeated shape allocates nothing.
+ *
+ * Where a buffer may lie inside a block has two bounds: kernels index some buffers with an int
+ * offset, and a runtime may fail to zero a buffer beyond an offset (fillmax). Those buffers are
+ * carved first, and one that would still end beyond its reach takes another block, of its own
+ * size if need be.
  */
 typedef struct libxstream_ozaki_scratch_t {
   void* ptr[LIBXSTREAM_OZAKI_SCRATCH_NBLK]; /* blocks, NULL until used, the first first */
@@ -183,6 +188,7 @@ typedef struct libxstream_ozaki_scratch_t {
   size_t pending; /* what the claim announced and the call has not carved yet */
   size_t limit; /* upper bound for growth (LIBXSTREAM_OZAKI_ARENA), 0 disables the arena */
   size_t blkmax; /* largest block, the device's allocation bound (0: none known) */
+  size_t fillmax; /* offset inside a buffer the runtime zeroes up to (0: any) */
   int owned; /* 1: allocated here, grown on demand, freed at destroy; 0: caller's */
   volatile LIBXS_ATOMIC_LOCKTYPE busy;
 } libxstream_ozaki_scratch_t;
