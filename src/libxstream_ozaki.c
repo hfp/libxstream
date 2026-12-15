@@ -1369,35 +1369,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     const int scheme1_only = (1 == kind || (3 == kind && 0 == use_double && 0 == ctx->nv));
     /* The converse: there Scheme 1 only stands in for a Scheme 2 that was not built. */
     const int scheme2_only = (2 == kind || (3 == kind && 0 != ctx->nv));
-    /**
-     * Grouped reduction is the backstop for a K the chosen representation cannot accumulate:
-     * symmetric residues already bought a factor of four above, and past that only a Barrett
-     * reduction inside the GEMM keeps the accumulator exact. It forfeits the unfused epilogue,
-     * hence the second choice, but what it replaces is a wrong result rather than a slower one.
-     * An explicit OZAKI_GROUPS wins, including OZAKI_GROUPS=1 declining the backstop (zero is
-     * what an unset knob reads as), and declining warns.
-     *
-     * It is the backstop for an integer carrier only. A bf16 carrier folds its accumulators
-     * back to residues in place inside the K-loop, so its window is a fold cadence and not a
-     * grouping decision, and grouping would also keep the warp-group specialization from
-     * compiling.
-     */
-    if (0 != crt && 0 == use_bf16) {
-      const int window = libxstream_ozaki_crt_window(use_bf16, use_sym, mbits);
-      if (maxk > window) {
-        if (0 >= ozgroups) {
-          ozgroups = window / bk_pre;
-          if (0 != verbosity) {
-            fprintf(stderr, "INFO OZAKI: K=%d exceeds the %s window of %d, kgroups=%d\n",
-              maxk, use_sym ? "symmetric" : "unsigned", window, ozgroups);
-          }
-        }
-        else if (1 == ozgroups && 0 != verbosity) {
-          fprintf(stderr, "WARN OZAKI: OZAKI_GROUPS=1 leaves K=%d past the %s window of %d unreduced\n",
-            maxk, use_sym ? "symmetric" : "unsigned", window);
-        }
-      }
-    }
     hier = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_HIER", 0 != crt ? 1 : 0)) ? 1 : 0;
     /**
      * Ozaki-local 256-GRF decision (per-kernel, not global).
@@ -1552,12 +1523,50 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       const int unfuse_req = (0 != libxs_getenv_int("LIBXSTREAM_OZAKI_UNFUSE", unfuse_dfl));
       /* Hierarchical CRT is required, but crt_hier below needs fraccrt first, so
        * this mirrors the part of its condition that does not depend on fraccrt. */
-      unfuse_pre = (0 != unfuse_req && 1 == ctx->pb && 2 > ozgroups && (0 != ctx->hier || 3 == kind)) ? 1 : 0;
+      const int unfuse_ok = (0 != unfuse_req && 1 == ctx->pb && (0 != ctx->hier || 3 == kind)
+        && 1 != libxs_getenv_int("LIBXSTREAM_OZAKI_FRACCRT", 0)) ? 1 : 0;
+      /**
+       * The backstop for a K the chosen representation cannot accumulate (symmetric residues
+       * already bought a factor of four above). Where the reconstruction is a separate pass,
+       * the GEMM runs past the window in K-chunks the window holds (kwindow): each chunk adds
+       * its residues to the previous one's, so the result is the single launch's and the
+       * reconstruction stays unfused. Only a fused reconstruction needs a Barrett reduction
+       * inside the GEMM (grouping), which is slower, but what it replaces is a wrong result.
+       * An explicit OZAKI_GROUPS wins, including OZAKI_GROUPS=1 declining the backstop (zero
+       * is what an unset knob reads as), and declining warns.
+       *
+       * It is the backstop for an integer carrier only. A bf16 carrier folds its accumulators
+       * back to residues in place inside the K-loop, so its window is a fold cadence.
+       */
+      ctx->kwindow = 0;
+      if (0 != crt && 0 == use_bf16) {
+        const int window = libxstream_ozaki_crt_window(use_bf16, use_sym, mbits);
+        if (maxk > window) {
+          if (0 >= ozgroups && 0 != unfuse_ok) {
+            ctx->kwindow = window;
+            if (0 != verbosity) {
+              fprintf(stderr, "INFO OZAKI: K=%d exceeds the %s window of %d, K-chunks\n",
+                maxk, use_sym ? "symmetric" : "unsigned", window);
+            }
+          }
+          else if (0 >= ozgroups) {
+            ozgroups = window / bk_pre;
+            if (0 != verbosity) {
+              fprintf(stderr, "INFO OZAKI: K=%d exceeds the %s window of %d, kgroups=%d\n",
+                maxk, use_sym ? "symmetric" : "unsigned", window, ozgroups);
+            }
+          }
+          else if (1 == ozgroups && 0 != verbosity) {
+            fprintf(stderr, "WARN OZAKI: OZAKI_GROUPS=1 leaves K=%d past the %s window of %d unreduced\n",
+              maxk, use_sym ? "symmetric" : "unsigned", window);
+          }
+        }
+      }
+      unfuse_pre = (0 != unfuse_ok && 2 > ozgroups) ? 1 : 0;
       /**
        * K-grouping is the one of those conditions a caller is likely to request without knowing
        * what it costs: it forfeits the unfused epilogue, which is worth more than the grouping,
-       * and the gap widens with K. It warns even when derived above, because a declared K is
-       * the one input that turns it on without anybody asking for it.
+       * and the gap widens with K.
        */
       if (0 != unfuse_req && 1 < ozgroups && 0 != crt && 0 != verbosity) {
         fprintf(stderr, "WARN OZAKI: kgroups=%d disables the unfused epilogue (slower)\n", ozgroups);
@@ -2108,8 +2117,8 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
                 LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff, " -DOZAKI_TC_WS=%i", ctx->tc_ws));
             }
           }
-          /* Chunked residues only when asked for, else the build drops the chunk arithmetic. */
-          if (0 != ctx->kchunk) {
+          /* Chunked residues only when asked for or needed, else the build drops the chunk arithmetic. */
+          if (0 != ctx->kchunk || 0 != ctx->kwindow) {
             coff = libxstream_ozaki_append(coff, sizeof(build_params),
               LIBXS_SNPRINTF(build_params + coff, sizeof(build_params) - coff,
                 " -DOZAKI_KCHUNKED=1"));
@@ -2118,6 +2127,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
         else if (0 != unfuse_pre && 0 != verbosity) {
           fprintf(stderr, "INFO OZAKI: LIBXSTREAM_OZAKI_UNFUSE needs hierarchical CRT, PB=1 and no K-grouping - disabled\n");
         }
+        assert(0 == ctx->kwindow || 0 != ctx->unfuse); /* else K past the window stays unreduced */
       }
       /**
        * B layout for the non-Intel GPU paths, three mutually exclusive variants (Intel keeps
@@ -2495,6 +2505,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
       libxstream_ozaki_print_opt(stderr, "bf16", ctx->use_bf16);
       if (8 < ctx->mbits) libxstream_ozaki_print_opt(stderr, "mbits", ctx->mbits);
       libxstream_ozaki_print_opt(stderr, "kgroups", ozgroups);
+      libxstream_ozaki_print_opt(stderr, "kwindow", ctx->kwindow);
       libxstream_ozaki_print_opt(stderr, "pb", ctx->pb);
       libxstream_ozaki_print_opt(stderr, "hier", ctx->hier);
       libxstream_ozaki_print_opt(stderr, "wgmma", ctx->wgmma);

@@ -1053,8 +1053,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     /* K padded to the depth the specialization stages, since its K-loop has no tail. */
     const int ku_bk = ((0 != ctx->wgmma) ? libxstream_ozaki_wgmma_depth(ctx, tm, tn, NULL, NULL) : ctx->ku) * bk_pre;
     /* K-chunk (LIBXSTREAM_OZAKI_KCHUNK): whole K-steps, never below a padded K's 64 */
-    const int k_chunk = (0 < ctx->kchunk && 0 != ctx->unfuse)
-                        ? LIBXS_UP(LIBXS_MAX(ctx->kchunk, 64), ku_bk) : 0;
+    const int k_chunk_req = (0 < ctx->kchunk && 0 != ctx->unfuse)
+                            ? LIBXS_UP(LIBXS_MAX(ctx->kchunk, 64), ku_bk) : 0;
+    /* Past the accumulator's window, chunks it holds: the last takes the remainder, below two chunks. */
+    const int k_chunk_max = (0 < ctx->kwindow && 0 != ctx->unfuse)
+                            ? LIBXS_MAX((ctx->kwindow / 2) / ku_bk * ku_bk, ku_bk) : 0;
+    const int k_chunk = (0 != k_chunk_max && (0 == k_chunk_req || k_chunk_max < k_chunk_req)) ? k_chunk_max : k_chunk_req;
     int k_grp_pad = LIBXS_UP(k_grp_max, ku_bk);
     /**
      * N-panel pipeline. Each panel owns a disjoint column block of B and C, so
@@ -2428,7 +2432,9 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_crt3m_kpad(libxstream_ozaki_t* ctx, i
     libxstream_ozaki_crt3m_geometry(ctx, M, N, K, &n_panel, &rt0, &tile, &rtn_g, &ku_bk);
     kh = LIBXS_UP(LIBXS_MAX(K, 64), ku_bk);
     /* One K-group: the bit budget then covers Re = T1 - T2 (2*KH terms); only then build 3M. */
-    if ((0 >= ctx->maxk || 2 * kh <= ctx->maxk) && NULL != libxstream_ozaki_crt_variant3m(ctx, ctx->nmoduli)) {
+    if ((0 >= ctx->maxk || 2 * kh <= ctx->maxk) && (0 == ctx->kwindow || kh <= ctx->kwindow) /* one launch per product */
+      && NULL != libxstream_ozaki_crt_variant3m(ctx, ctx->nmoduli))
+    {
       result = kh;
     }
   }

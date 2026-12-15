@@ -46,7 +46,9 @@
 # at their own bound and on the ordinary operands, whose paths agree among themselves.
 # The fifth generation also runs with its
 # work-groups rasterized by rows (LIBXSTREAM_OZAKI_SWIZZLE=1), which is not
-# its default order.
+# its default order. The integer carrier also runs K in chunks
+# (LIBXSTREAM_OZAKI_KCHUNK), whose result is the single launch's, and a K past
+# what an unsigned accumulator holds (OZAKI_MAXK), which has to be chunked.
 #
 # What ran is asserted rather than assumed, since a kernel that fails to build
 # downgrades to another path whose result is still right. A run passes if it
@@ -153,6 +155,13 @@ cases() {
     echo "oz2grade_holes_${TAG}${LEVEL}_n${N}_double|OZAKI=2 EVIL=-16 HOLES=3 GRADE=1 ${CERT}|${N}"
     # three work-groups walk all units of (modulus, tile), across moduli and tiles
     echo "oz2int8_persist_${TAG}${LEVEL}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_PERSIST=-3 ${CERT}|${N}"
+    # K in chunks, each launch adding its residues to the previous one's: the single launch's result
+    echo "oz2int8_kchunk_${TAG}${LEVEL}_n${N}_double|OZAKI=2 LIBXSTREAM_OZAKI_KCHUNK=64 ${CERT}|${N}"
+    # a K past the window of an unsigned accumulator ("M N K"), which the GEMM takes in chunks the window holds;
+    # not under AMD, where unsigned residues leave the matrix cores and the simulated K takes minutes
+    if [ 256 = "${N}" ] && [ "LIBXSTREAM_AMD" != "${VAR}" ]; then
+      echo "oz2int8_kwindow_${TAG}${LEVEL}_double|OZAKI=2 OZAKI_MAXK=65536 LIBXSTREAM_OZAKI_SYMRES=0 ${CERT}|64 64 33792"
+    fi
     # without a level the sample test-compiles the builtins; unsigned residues leave MFMA, not WMMA
     if [ "LIBXSTREAM_AMD" = "${VAR}" ]; then
       echo "oz2_amdprobe_n${N}_double|OZAKI=2|${N}"
@@ -244,6 +253,11 @@ cases() {
       echo "oz2bf16m9_wgmma_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_MBITS=9 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|${N}"
       echo "oz2int8_wgmmawide_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
       echo "oz2int8_wgmmapersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      # K in chunks, and a K past the accumulator's window
+      echo "oz2int8_wgmmakchunk_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} LIBXSTREAM_OZAKI_KCHUNK=64|${N}"
+      if [ 256 = "${N}" ]; then
+        echo "oz2int8_wgmma_kwindow_double|OZAKI=2 OZAKI_MAXK=65536 LIBXSTREAM_OZAKI_SYMRES=0 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}|64 64 33792"
+      fi
       echo "oz2bf16_wgmmawide_n${N}_double|OZAKI=2 OZAKI_BF16=1 LIBXSTREAM_OZAKI_SYMRES=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG} ${WIDE}|${N}"
       # the accuracy certificate where the GEMMs of its windows are warp-group MMA, on either carrier
       local WGG="EVIL=-16 GRADE=1 ${VAR}=${TOP} LIBXSTREAM_OZAKI_WGMMA=${WG}"
@@ -274,6 +288,11 @@ cases() {
       echo "oz2int8_tcgen05swizzle_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_SWIZZLE=1|${N}"
       echo "oz2int8_tcgen05swizzlepersist_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_SWIZZLE=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
       echo "oz2int8_tcgen05looprefill_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_TC_WS=0 LIBXSTREAM_OZAKI_WGMMA_KU=1 LIBXSTREAM_OZAKI_PERSIST=-3|${N}"
+      # K in chunks, and a K past the accumulator's window (its chunks by segment)
+      echo "oz2int8_tcgen05kchunk_n${N}_double|OZAKI=2 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC} LIBXSTREAM_OZAKI_KCHUNK=64|${N}"
+      if [ 256 = "${N}" ]; then
+        echo "oz2int8_tcgen05_kwindow_double|OZAKI=2 OZAKI_MAXK=65536 LIBXSTREAM_OZAKI_SYMRES=0 ${VAR}=${TOP} LIBXSTREAM_OZAKI_TCGEN05=${TC}|64 64 33792"
+      fi
     fi
     # the accuracy certificate where the GEMMs of its windows are the fifth generation's: int8 where it has it, and bf16
     if [ -n "${TC}" ]; then
@@ -579,6 +598,10 @@ for SPEC in ${GPUS}; do
         RESULT="FAIL: not the bf16 carrier (${CONFIG#INFO OZAKI: })"
       elif [ 9 = "$(value LIBXSTREAM_OZAKI_MBITS "${SETENV}")" ] && [ 9 != "$(value mbits "${CONFIG}")" ]; then
         RESULT="FAIL: not the moduli of 9 bits (${CONFIG#INFO OZAKI: })"
+      elif [ -n "$(value LIBXSTREAM_OZAKI_KCHUNK "${SETENV}")" ] && ! grep -q -- " -DOZAKI_KCHUNKED=1\>" "${LOG}"; then
+        RESULT="FAIL: not built for chunks of K"
+      elif [[ "${NAME}" == *_kwindow_* ]] && [ -z "$(value kwindow "${CONFIG}")" ]; then
+        RESULT="FAIL: K past the accumulator's window is not taken in chunks (${CONFIG#INFO OZAKI: })"
       elif [ -n "$(value LIBXSTREAM_OZAKI_SWIZZLE "${SETENV}")" ] \
         && ! grep -q -- "-DOZAKI_SWIZZLE=$(value LIBXSTREAM_OZAKI_SWIZZLE "${SETENV}")\>" "${LOG}"; then
         RESULT="FAIL: not the rasterization asked for"

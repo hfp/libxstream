@@ -182,15 +182,19 @@ Work-groups sharing an operand panel drift apart over a long K-loop and stop
 meeting in the cache; a launch per chunk realigns them. It needs
 `LIBXSTREAM_OZAKI_UNFUSE`; the last chunk takes the remainder.
 
-`OZAKI_GROUPS` disables the unfused epilogue and is slower for it
-(reported under `OZAKI_VERBOSE`); set it only when the per-pass buffers
-do not fit. Left unset, it is derived only where an exact result needs it: an
-`OZAKI_MAXK` past what an integer accumulator holds exactly (32768
-unsigned, 131072 symmetric). `LIBXSTREAM_OZAKI_SYMRES` turns on by itself past
-32768, so the grouping is derived only past 131072 (or past 32768 with
-`LIBXSTREAM_OZAKI_SYMRES=0`). The bf16 carrier never needs it. `OZAKI_GROUPS=1`
-declines the derived grouping and warns where that leaves K unreduced;
-`OZAKI_GROUPS=0` means unset.
+An `OZAKI_MAXK` past what an integer accumulator holds exactly (32768
+unsigned, 131072 symmetric) needs a reduction on the way.
+`LIBXSTREAM_OZAKI_SYMRES` turns on by itself past 32768, so that is past 131072
+(or past 32768 with `LIBXSTREAM_OZAKI_SYMRES=0`). The unfused GEMM then runs a
+longer K in chunks the accumulator holds, which also bound
+`LIBXSTREAM_OZAKI_KCHUNK`. The bf16 carrier never needs it.
+
+`OZAKI_GROUPS` reduces inside the GEMM instead. It disables the unfused
+epilogue and is slower for it (reported under `OZAKI_VERBOSE`); set it only
+when the per-pass buffers do not fit. Left unset, it is derived only where the
+reconstruction is fused and `OZAKI_MAXK` is past the accumulator.
+`OZAKI_GROUPS=1` declines either reduction and warns where that leaves K
+unreduced; `OZAKI_GROUPS=0` means unset.
 
 `LIBXSTREAM_OZAKI_MULHI` defaults to 1 on Intel GPUs, whose compiler may crash
 building the 64-bit `mul_hi` or get it wrong for a constant operand. Elsewhere it is

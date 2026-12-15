@@ -460,6 +460,7 @@ struct libxstream_ozaki_t {
    */
   int npanel;
   int kchunk; /* K per launch of the unfused Scheme-2 GEMM (0 = all), LIBXSTREAM_OZAKI_KCHUNK */
+  int kwindow; /* terms an accumulator holds, where OZAKI_MAXK exceeds them: bounds the K-chunks (0 = none) */
   int biggrf; /* Ozaki-local 256-GRF decision */
   /* Main stream (set per libxstream_ozaki_enqueue call for pool realloc sync) */
   libxstream_stream_t* stream;
