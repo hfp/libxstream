@@ -1,6 +1,6 @@
-# Small Matrix Multiplication (SMM) — OpenCL
+# SMMs
 
-Batched small matrix multiplications (SMM) on OpenCL devices via the
+Batched small matrix multiplications (SMMs) on OpenCL devices via the
 ACC LIBSMM interface. Originated from the DBCSR OpenCL backend,
 adapted to run on top of LIBXSTREAM. Includes GPU-accelerated kernels,
 a benchmark driver, and an auto-tuning framework.

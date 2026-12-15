@@ -1,4 +1,4 @@
-# Ozaki Scheme — OpenCL
+# Ozaki Scheme
 
 High-precision GEMM on OpenCL devices via mantissa slicing (Scheme 1)
 or Chinese Remainder Theorem (Scheme 2). Both schemes decompose FP

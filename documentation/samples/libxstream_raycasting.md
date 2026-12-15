@@ -1,4 +1,4 @@
-# Ray Casting — OpenCL
+# Ray Casting
 
 Renders the NURBS surfaces of an Open Inventor (ASCII) scene by ray casting:
 one work-item per pixel intersects its ray with the surface patches by Newton

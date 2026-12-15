@@ -1,4 +1,4 @@
-# SYRK — OpenCL
+# SYRK
 
 Symmetric rank-k and rank-2k updates of [LIBXS](https://github.com/hfp/libxs/blob/main/documentation/libxs_syrk.md) with the panels on an OpenCL device: a benchmark and test of LIBXSTREAM's [SYRK device](../../documentation/libxstream_opencl.md#syrk-device) (`libxstream_syrk.h`). LIBXS keeps the algorithm, local or distributed over MPI, and calls the device (`libxs_syrk_device_t`) for every panel of a plan.
 

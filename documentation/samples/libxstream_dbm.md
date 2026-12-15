@@ -1,4 +1,4 @@
-# DBM — OpenCL
+# DBM
 
 OpenCL backend of CP2K's DBM (Distributed Block-sparse Matrices). DBM
 processes batches of small matrix multiplications (tasks):

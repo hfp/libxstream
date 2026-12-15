@@ -1,4 +1,4 @@
-# Mixes — OpenCL
+# Mixes
 
 Kernels that are each a known mixture of instructions: a STREAM triad
 (`mixes_stream`), a GEMM tiled in local memory (`mixes_gemm`), FP atomics
