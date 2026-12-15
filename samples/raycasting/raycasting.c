@@ -220,7 +220,7 @@ int main(int argc, char* argv[])
   const char *const env_up = getenv("RAYCASTING_UP"), *const env_preview = getenv("RAYCASTING_PREVIEW");
   const char *const env_png = getenv("RAYCASTING_PNG"), *const env_check = getenv("RAYCASTING_CHECK");
   const char *const env_columns = getenv("COLUMNS"), *const env_reparam = getenv("RAYCASTING_REPARAM");
-  const char* const env_harvest = getenv("RAYCASTING_HARVEST");
+  const char *const env_harvest = getenv("RAYCASTING_HARVEST"), *const env_all = getenv("RAYCASTING_HARVEST_ALL");
   const int harvest = ((NULL != env_harvest && '\0' != *env_harvest) ? 1 : 0), up = (NULL != env_up ? atoi(env_up) : 1);
   const int check = LIBXS_MAX(NULL != env_check ? atoi(env_check) : 0, 2 * harvest); /* harvesting compares */
   const int preview = (NULL != env_preview ? atoi(env_preview)
@@ -265,7 +265,9 @@ int main(int argc, char* argv[])
     aux = (float*)malloc(sizeof(float) * RAYCASTING_INFO * npixels);
     if (NULL == ref || NULL == info || NULL == aux) result = EXIT_FAILURE;
   }
-  if (EXIT_SUCCESS == result && 0 != harvest) result = raycasting_cases_open(&cases, env_harvest, filename, reparam);
+  if (EXIT_SUCCESS == result && 0 != harvest) {
+    result = raycasting_cases_open(&cases, env_harvest, filename, reparam, NULL != env_all ? atoi(env_all) : 0);
+  }
   if (EXIT_SUCCESS == result) result = libxstream_stream_create(&stream, "raycasting", LIBXSTREAM_STREAM_DEFAULT);
   if (EXIT_SUCCESS == result) result = raycasting_build(&kernel);
   if (EXIT_SUCCESS == result) result = raycasting_upload(&device, &scene, &bins, npixels, stream);

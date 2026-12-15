@@ -38,18 +38,20 @@ void raycasting_cpu_ray(float eye[3], float dir[3], const float frame[], int x, 
 }
 
 
-float raycasting_cpu_newton(const float eye[3], const float dir[3], float tol, float tmin, const float points[],
-  int pu, int pv, const float domain[], int ncand, int* nsteps)
+float raycasting_cpu_solve(int solver, float h, const float e[2], const float eye[3], const float dir[3], float tol,
+  float tmin, const float points[], int pu, int pv, const float domain[], int ncand, int* nevals)
 {
+  const float none[2] = {0, 0};
   float n1[3], n2[3], d[2], result = -1.0f;
   int k, count = 0;
   raycasting_planes(eye, dir, n1, n2, d);
   for (k = 0; k < ncand; ++k) {
-    float u, v;
-    const float t = raycasting_newton(
-      points, pu, pv, domain + RAYCASTING_DOMAIN * k, eye, dir, n1, n2, d, tol, tmin, &u, &v, &count);
+    const float* const dom = domain + RAYCASTING_DOMAIN * k;
+    float u = 0.5f * (dom[0] + dom[1]), v = 0.5f * (dom[2] + dom[3]), t;
+    if (0 == solver) t = raycasting_newton(points, pu, pv, eye, dir, n1, n2, d, tol, tmin, &u, &v, &count);
+    else t = raycasting_branin(points, pu, pv, h, NULL != e ? e : none, eye, dir, n1, n2, d, tol, tmin, &u, &v, &count);
     if (0 <= t && (0 > result || t < result)) result = t;
   }
-  if (NULL != nsteps) *nsteps = count;
+  if (NULL != nevals) *nevals = count;
   return result;
 }

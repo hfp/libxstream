@@ -19,6 +19,10 @@
 #if !defined(RAYCASTING_SLACK)
 # define RAYCASTING_SLACK 1E-4f
 #endif
+/* most steps along a path (Branin) per candidate */
+#if !defined(RAYCASTING_NPATH)
+# define RAYCASTING_NPATH 64
+#endif
 
 
 inline float raycasting_dot(const float* a, const float* b)
@@ -81,49 +85,132 @@ inline void raycasting_planes(const float* eye, const float* dir, float* n1, flo
 
 
 /**
- * Newton from the center of a candidate (u0, u1, v0, v1) of a patch, where both plane
- * distances vanish. Control points are homogeneous (X, W): the distance n.X/W + d of a
- * rational patch vanishes where the polynomial n.X + d W does. Returns t of the point
- * (u, v) along the ray, or a negative value if Newton did not converge within the patch
- * or the point lies before tmin. Counts the steps.
+ * Point s (homogeneous), plane distances g (both times W), and their Jacobian jac (row by row)
+ * of a patch at (u, v). Control points are homogeneous (X, W): the distance n.X/W + d of a
+ * rational patch vanishes where the polynomial n.X + d W does.
  */
-inline float raycasting_newton(global const float* restrict cp, int pu, int pv, global const float* restrict dom,
-  const float* eye, const float* dir, const float* n1, const float* n2, const float* d, float tol, float tmin,
-  float* u, float* v, int* nsteps)
+inline void raycasting_eval(global const float* restrict cp, int pu, int pv, const float* n1, const float* n2,
+  const float* d, float u, float v, float* s, float* g, float* jac)
 {
-  float s[4], su[4], sv[4], result = -1.0f;
-  int it, c, done = 0; /* 1: converged, -1: singular */
-  *u = 0.5f * (dom[0] + dom[1]);
-  *v = 0.5f * (dom[2] + dom[3]);
+  float su[4], sv[4];
+  bezier_patch(cp, pu, pv, 4, u, v, s, su, sv);
+  g[0] = raycasting_dot(n1, s) + d[0] * s[3];
+  g[1] = raycasting_dot(n2, s) + d[1] * s[3];
+  jac[0] = raycasting_dot(n1, su) + d[0] * su[3];
+  jac[1] = raycasting_dot(n1, sv) + d[0] * sv[3];
+  jac[2] = raycasting_dot(n2, su) + d[1] * su[3];
+  jac[3] = raycasting_dot(n2, sv) + d[1] * sv[3];
+}
+
+
+/* Parameter t of a point s (homogeneous) along the ray if (u, v) lies within the patch and t > tmin, else -1. */
+inline float raycasting_param(const float* s, const float* eye, const float* dir, float tmin, float u, float v)
+{
+  float result = -1.0f;
+  if (-RAYCASTING_SLACK <= u && u <= 1.0f + RAYCASTING_SLACK && -RAYCASTING_SLACK <= v && v <= 1.0f + RAYCASTING_SLACK) {
+    float q[3], t;
+    int c;
+    for (c = 0; c < 3; ++c) q[c] = s[c] / s[3] - eye[c];
+    t = raycasting_dot(q, dir) / raycasting_dot(dir, dir);
+    if (tmin < t) result = t;
+  }
+  return result;
+}
+
+
+/**
+ * Newton from (u, v) where both plane distances vanish. Returns t of the point (u, v) along
+ * the ray, or a negative value if Newton did not converge within the patch or the point lies
+ * before tmin. Counts the evaluations.
+ */
+inline float raycasting_newton(global const float* restrict cp, int pu, int pv, const float* eye, const float* dir,
+  const float* n1, const float* n2, const float* d, float tol, float tmin, float* u, float* v, int* nevals)
+{
+  float s[4], g[2], jac[4], result = -1.0f;
+  int it, done = 0; /* 1: converged, -1: singular */
   for (it = 0; it < RAYCASTING_NITER; ++it) { /* fixed trip count: an early exit was miscompiled */
-    float f1, f2;
     if (0 != done) continue;
-    ++*nsteps;
-    bezier_patch(cp, pu, pv, 4, *u, *v, s, su, sv);
-    f1 = raycasting_dot(n1, s) + d[0] * s[3];
-    f2 = raycasting_dot(n2, s) + d[1] * s[3];
-    if (fabs(f1) + fabs(f2) <= tol * s[3]) done = 1;
+    ++*nevals;
+    raycasting_eval(cp, pu, pv, n1, n2, d, *u, *v, s, g, jac);
+    if (fabs(g[0]) + fabs(g[1]) <= tol * s[3]) done = 1;
     else {
-      const float j11 = raycasting_dot(n1, su) + d[0] * su[3], j12 = raycasting_dot(n1, sv) + d[0] * sv[3];
-      const float j21 = raycasting_dot(n2, su) + d[1] * su[3], j22 = raycasting_dot(n2, sv) + d[1] * sv[3];
-      const float det = j11 * j22 - j12 * j21;
+      const float det = jac[0] * jac[3] - jac[1] * jac[2];
       if (0.0f != det) {
-        *u -= (f1 * j22 - f2 * j12) / det;
-        *v -= (j11 * f2 - j21 * f1) / det;
+        *u -= (g[0] * jac[3] - g[1] * jac[1]) / det;
+        *v -= (jac[0] * g[1] - jac[2] * g[0]) / det;
         *u = (*u < -1.0f ? -1.0f : (*u > 2.0f ? 2.0f : *u)); /* keep diverging steps bounded */
         *v = (*v < -1.0f ? -1.0f : (*v > 2.0f ? 2.0f : *v));
       }
       else done = -1;
     }
   }
-  if (1 == done && -RAYCASTING_SLACK <= *u && *u <= 1.0f + RAYCASTING_SLACK && -RAYCASTING_SLACK <= *v
-      && *v <= 1.0f + RAYCASTING_SLACK)
-  {
-    float q[3], t;
-    for (c = 0; c < 3; ++c) q[c] = s[c] / s[3] - eye[c];
-    t = raycasting_dot(q, dir) / raycasting_dot(dir, dir);
-    if (tmin < t) result = t;
+  if (1 == done) result = raycasting_param(s, eye, dir, tmin, *u, *v);
+  return result;
+}
+
+
+/* Corrects (u, v) toward the curve where g is parallel to e (unit): removes the part of g orthogonal to e. */
+inline void raycasting_steer(global const float* restrict cp, int pu, int pv, const float* n1, const float* n2,
+  const float* d, const float* e, float* u, float* v, float* s, float* g, float* jac, int* nevals)
+{
+  const float k = g[0] * e[0] + g[1] * e[1], r0 = g[0] - k * e[0], r1 = g[1] - k * e[1];
+  const float det = jac[0] * jac[3] - jac[1] * jac[2];
+  if (0.0f != det) {
+    *u -= (r0 * jac[3] - r1 * jac[1]) / det;
+    *v -= (jac[0] * r1 - jac[2] * r0) / det;
+    ++*nevals;
+    raycasting_eval(cp, pu, pv, n1, n2, d, *u, *v, s, g, jac);
   }
+}
+
+
+/**
+ * Branin's method from (u, v): follows the curve where the plane distances g stay parallel to
+ * e, i.e., the section of the patch with one plane of the pencil around the ray (e = (0, 0):
+ * the plane through the start, as Branin has it). Steps of length h go along adj(J) g, oriented
+ * as Newton's step at the start and reversing by itself where det J changes sign; each step is
+ * corrected toward the curve. Once g reverses its direction, a root is passed, and Newton
+ * finishes. Returns t as Newton does.
+ */
+inline float raycasting_branin(global const float* restrict cp, int pu, int pv, float h, const float* e,
+  const float* eye, const float* dir, const float* n1, const float* n2, const float* d, float tol, float tmin,
+  float* u, float* v, int* nevals)
+{
+  float s[4], g[2], jac[4], ee[2], sigma, result = -1.0f;
+  int it, done = 0; /* 1: root passed or reached, -1: left the patch or stopped */
+  ++*nevals;
+  raycasting_eval(cp, pu, pv, n1, n2, d, *u, *v, s, g, jac);
+  if (0.0f != e[0] || 0.0f != e[1]) { /* the plane of e, oriented toward g */
+    const float k = (0.0f <= g[0] * e[0] + g[1] * e[1] ? 1.0f : -1.0f);
+    ee[0] = k * e[0];
+    ee[1] = k * e[1];
+    for (it = 0; it < 3; ++it) raycasting_steer(cp, pu, pv, n1, n2, d, ee, u, v, s, g, jac, nevals);
+  }
+  else {
+    const float len = (float)sqrt(g[0] * g[0] + g[1] * g[1]);
+    ee[0] = (0.0f < len ? g[0] / len : 1.0f);
+    ee[1] = (0.0f < len ? g[1] / len : 0.0f);
+  }
+  sigma = (0.0f < jac[0] * jac[3] - jac[1] * jac[2] ? -1.0f : 1.0f); /* Newton: -adj(J) g / det J */
+  if (fabs(g[0]) + fabs(g[1]) <= tol * s[3]) done = 1;
+  for (it = 0; it < RAYCASTING_NPATH; ++it) {
+    float a0, a1, len;
+    if (0 != done) continue;
+    a0 = jac[3] * g[0] - jac[1] * g[1]; /* adj(J) g */
+    a1 = jac[0] * g[1] - jac[2] * g[0];
+    len = (float)sqrt(a0 * a0 + a1 * a1);
+    if (0.0f < len) { /* predictor, then corrector */
+      *u += sigma * h * a0 / len;
+      *v += sigma * h * a1 / len;
+      ++*nevals;
+      raycasting_eval(cp, pu, pv, n1, n2, d, *u, *v, s, g, jac);
+      raycasting_steer(cp, pu, pv, n1, n2, d, ee, u, v, s, g, jac, nevals);
+      if (0.0f >= g[0] * ee[0] + g[1] * ee[1] || fabs(g[0]) + fabs(g[1]) <= tol * s[3]) done = 1;
+      else if (-1.0f > *u || 2.0f < *u || -1.0f > *v || 2.0f < *v) done = -1;
+    }
+    else done = -1; /* singular point other than a root */
+  }
+  if (1 == done) result = raycasting_newton(cp, pu, pv, eye, dir, n1, n2, d, tol, tmin, u, v, nevals);
   return result;
 }
 
@@ -151,9 +238,8 @@ kernel void raycasting(global uchar* restrict image, global float* restrict info
     for (k = offset[t]; k < offset[t + 1]; ++k) {
       const int cand = items[k];
       global const int* restrict const p = patches + 4 * patch[cand];
-      float u, v;
-      const float tt = raycasting_newton(
-        points + 4 * p[0], p[1], p[2], domain + 4 * cand, eye, dir, n1, n2, d, tol, tmin, &u, &v, &nsteps);
+      float u = 0.5f * (domain[4 * cand + 0] + domain[4 * cand + 1]), v = 0.5f * (domain[4 * cand + 2] + domain[4 * cand + 3]);
+      const float tt = raycasting_newton(points + 4 * p[0], p[1], p[2], eye, dir, n1, n2, d, tol, tmin, &u, &v, &nsteps);
       if (0 <= tt && (0 > best || tt < tbest)) {
         tbest = tt;
         ubest = u;

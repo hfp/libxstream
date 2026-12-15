@@ -47,19 +47,24 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
 - `RAYCASTING_HARVEST=file`: writes the failing pixels of `RAYCASTING_CHECK=2`
   (implied) as cases: the ray, the reference and the device result, the patch
   of the expected result, and the candidates the kernel tried on it.
+- `RAYCASTING_HARVEST_ALL=1`: harvests every pixel instead, a case per patch
+  among the candidates of the pixel's tile (to measure the work per pixel).
+  The replay skips the cases that agree.
 
 ## Replay
 
 ```bash
-./raycasting_replay.x [cases]
+./raycasting_replay.x [cases [h]]
 ```
 
 Replays harvested cases (default: `raycasting.cases`) on the host, without a
 device or an image: every solver intersects the ray of a case with its patch.
 Reports the cases solved per kind (missed, false, other) and the work per case
-of the kernel's Newton from the candidates it tried, of subdivision, and of
-Newton from the exact parameters of the intersection. Cases of several scenes
-or settings can be concatenated into one file.
+of the kernel's Newton from the candidates it tried, of subdivision, of Newton
+from the exact parameters of the intersection, and of Branin's method (steps of
+length `h`, default 0.05) along its own plane and along the best of eight other
+planes around the ray. Cases of several scenes or settings can be concatenated
+into one file.
 
 Supported are `Separator`, `Coordinate3`, `Coordinate4` (positive weights),
 `Material`, `DEF`/`USE`, and `NurbsSurface` with clamped knot vectors; trimming

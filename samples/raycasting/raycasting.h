@@ -63,11 +63,12 @@ typedef struct raycasting_case_t {
 typedef struct raycasting_cases_t {
   FILE* file;
   char* written; /* patches of the scene written so far */
+  int* seen; /* last pixel a patch was written for (all pixels) */
   raycasting_scene_t scene; /* patches read */
   raycasting_case_t* cases;
   float* domain;
   int* map; /* patch index in the file to patch index read */
-  int ncases, maxcases, ndomain, maxdomain, nmap;
+  int ncases, maxcases, ndomain, maxdomain, nmap, all;
 } raycasting_cases_t;
 
 
@@ -93,9 +94,13 @@ int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_
   const raycasting_bins_t* bins, const float frame[], int width, int height);
 /* The kernel's ray of a pixel (host). */
 void raycasting_cpu_ray(float eye[3], float dir[3], const float frame[], int x, int y, int width, int height);
-/* The kernel's Newton on one patch from ncand candidates: the nearest t (negative: none), and the steps. */
-float raycasting_cpu_newton(const float eye[3], const float dir[3], float tol, float tmin, const float points[],
-  int pu, int pv, const float domain[], int ncand, int* nsteps);
+/**
+ * A solver of the kernel on one patch from the centers of ncand candidates: Newton (solver 0) or
+ * Branin's method (solver 1, steps of length h, along the plane of e, or of the start if NULL).
+ * The nearest t (negative: none), and the evaluations.
+ */
+float raycasting_cpu_solve(int solver, float h, const float e[2], const float eye[3], const float dir[3], float tol,
+  float tmin, const float points[], int pu, int pv, const float domain[], int ncand, int* nevals);
 
 /* Nearest intersections by subdivision of every patch (RAYCASTING_INFO per pixel; work: nodes visited). */
 int raycasting_ref_render(float info[], const raycasting_scene_t* scene, const float frame[], int width, int height);
@@ -105,9 +110,10 @@ double raycasting_ref_intersect(const float eye[3], const float dir[3], double t
 
 /* Kind of a result t against the reference: 0 (missed), 1 (false), 2 (other), or negative (agrees). */
 int raycasting_cases_kind(double t, double tref);
-/* Starts a file of cases (overwritten). */
-int raycasting_cases_open(raycasting_cases_t* cases, const char filename[], const char scene[], const double reparam[2]);
-/* Appends the failing pixels of a frame: device and reference info (RAYCASTING_INFO per pixel). */
+/* Starts a file of cases (overwritten); all: every pixel instead of the failing ones. */
+int raycasting_cases_open(raycasting_cases_t* cases, const char filename[], const char scene[], const double reparam[2],
+  int all);
+/* Appends the failing pixels of a frame (or all, a case per patch of the tile): device and reference info. */
 int raycasting_cases_harvest(raycasting_cases_t* cases, const raycasting_scene_t* scene, const raycasting_bins_t* bins,
   const float frame[], int f, int width, int height, const float info[], const float ref[]);
 /* Reads the cases of a file. */

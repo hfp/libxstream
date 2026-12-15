@@ -14,15 +14,21 @@
 
 /* kinds of a case: missed, false, other */
 #define RAYCASTING_REPLAY_KINDS 3
-/* solvers: the kernel's Newton from the candidates it tried, subdivision, and Newton from the exact parameters */
-#define RAYCASTING_REPLAY_SOLVERS 3
+/**
+ * Solvers: the kernel's Newton from the candidates it tried, subdivision, Newton from the exact
+ * parameters, Branin, and Branin along the best of RAYCASTING_REPLAY_PLANES planes (oracle).
+ */
+#define RAYCASTING_REPLAY_SOLVERS 5
+#define RAYCASTING_REPLAY_PLANES 8
 
 
 int main(int argc, char* argv[])
 {
   const char* const filename = (1 < argc ? argv[1] : "raycasting.cases");
-  const char* const names[RAYCASTING_REPLAY_SOLVERS] = {"newton (kernel)", "subdivision", "newton (exact start)"};
-  const char* const units[RAYCASTING_REPLAY_SOLVERS] = {"steps", "nodes", "steps"};
+  const double h = (2 < argc ? atof(argv[2]) : 0.05); /* Branin: length of a step (parameter) */
+  const char* const names[RAYCASTING_REPLAY_SOLVERS] = {
+    "newton (kernel)", "subdivision", "newton (exact start)", "branin (candidates)", "branin (best plane)"};
+  const char* const units[RAYCASTING_REPLAY_SOLVERS] = {"evals", "nodes", "evals", "evals", "evals"};
   int count[RAYCASTING_REPLAY_KINDS], solved[RAYCASTING_REPLAY_SOLVERS][RAYCASTING_REPLAY_KINDS];
   double work[RAYCASTING_REPLAY_SOLVERS];
   raycasting_cases_t cases;
@@ -39,12 +45,28 @@ int main(int argc, char* argv[])
       double t[RAYCASTING_REPLAY_SOLVERS], uv[2] = {0.5, 0.5};
       float start[RAYCASTING_DOMAIN];
       int n[RAYCASTING_REPLAY_SOLVERS];
-      t[0] = raycasting_cpu_newton(c->eye, c->dir, c->tol, c->tmin, points, p[1], p[2],
+      int q;
+      t[0] = raycasting_cpu_solve(0, 0, NULL, c->eye, c->dir, c->tol, c->tmin, points, p[1], p[2],
         cases.domain + RAYCASTING_DOMAIN * c->cand, c->ncand, n + 0);
       t[1] = raycasting_ref_intersect(c->eye, c->dir, c->tol, c->tmin, points, p[1], p[2], uv, n + 1);
       start[0] = start[1] = (float)uv[0]; /* a candidate of a single point: its center */
       start[2] = start[3] = (float)uv[1];
-      t[2] = raycasting_cpu_newton(c->eye, c->dir, c->tol, c->tmin, points, p[1], p[2], start, 1, n + 2);
+      t[2] = raycasting_cpu_solve(0, 0, NULL, c->eye, c->dir, c->tol, c->tmin, points, p[1], p[2], start, 1, n + 2);
+      t[3] = raycasting_cpu_solve(1, (float)h, NULL, c->eye, c->dir, c->tol, c->tmin, points, p[1], p[2],
+        cases.domain + RAYCASTING_DOMAIN * c->cand, c->ncand, n + 3);
+      t[4] = t[3]; /* oracle: Branin's plane, or any plane of the pencil that agrees */
+      n[4] = n[3];
+      for (q = 0; q < RAYCASTING_REPLAY_PLANES; ++q) {
+        const double angle = 3.14159265358979323846 * q / RAYCASTING_REPLAY_PLANES;
+        float e[2], tq;
+        int nq = 0;
+        e[0] = (float)cos(angle);
+        e[1] = (float)sin(angle);
+        tq = raycasting_cpu_solve(1, (float)h, e, c->eye, c->dir, c->tol, c->tmin, points, p[1], p[2],
+          cases.domain + RAYCASTING_DOMAIN * c->cand, c->ncand, &nq);
+        if (0 <= raycasting_cases_kind(t[4], tref) && 0 > raycasting_cases_kind(tq, tref)) t[4] = tq;
+        n[4] += nq;
+      }
       for (s = 0; s < RAYCASTING_REPLAY_SOLVERS; ++s) {
         if (0 > raycasting_cases_kind(t[s], tref)) ++solved[s][c->kind];
         work[s] += n[s];
@@ -56,8 +78,8 @@ int main(int argc, char* argv[])
   }
   if (EXIT_SUCCESS == result) {
     const double ncases = LIBXS_MAX(cases.ncases, 1);
-    printf("replay: %s: %i cases (missed %i, false %i, other %i), %i without candidates\n", filename, cases.ncases,
-      count[0], count[1], count[2], unbinned);
+    printf("replay: %s (branin step %g): %i cases (missed %i, false %i, other %i), %i without candidates\n", filename,
+      h, cases.ncases, count[0], count[1], count[2], unbinned);
     for (s = 0; s < RAYCASTING_REPLAY_SOLVERS; ++s) {
       int total = 0;
       for (k = 0; k < RAYCASTING_REPLAY_KINDS; ++k) total += solved[s][k];

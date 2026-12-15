@@ -7,8 +7,8 @@
 * Further information: https://github.com/hfp/libxstream/                     *
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
-/* Cases to replay: a text file of the patches (written once) and of the failing pixels, each
- * with its ray, the reference and the device result, and the candidates the kernel tried. */
+/* Cases to replay: a text file of the patches (written once) and of the failing pixels (or of all),
+ * each with its ray, the reference and the device result, and the candidates the kernel tried. */
 #include "raycasting.h"
 #include <string.h>
 
@@ -39,17 +39,20 @@ int raycasting_cases_kind(double t, double tref)
 }
 
 
-int raycasting_cases_open(raycasting_cases_t* cases, const char filename[], const char scene[], const double reparam[2])
+int raycasting_cases_open(raycasting_cases_t* cases, const char filename[], const char scene[], const double reparam[2],
+  int all)
 {
   int result = ((NULL != cases && NULL != filename && NULL != scene) ? EXIT_SUCCESS : EXIT_FAILURE);
   if (EXIT_SUCCESS == result) {
     memset(cases, 0, sizeof(*cases));
+    cases->all = all;
     cases->file = fopen(filename, "w");
     if (NULL != cases->file) {
       fprintf(cases->file, "# raycasting cases of %s, reparametrized by %g %g\n", scene, reparam[0], reparam[1]);
       fprintf(cases->file, "# patch index degree_u degree_v, then the homogeneous control points (u fastest)\n");
-      fprintf(cases->file, "# case kind (0: missed, 1: false, 2: other) frame x y patch device_patch t_ref t_device\n");
+      fprintf(cases->file, "# case kind (-1: agrees, 0: missed, 1: false, 2: other) frame x y patch device_patch t_ref t_device\n");
       fprintf(cases->file, "#   tol t_min eye[3] dir[3] ncandidates, then u0 u1 v0 v1 of every candidate\n");
+      if (0 != all) fprintf(cases->file, "# all pixels: a case per patch among the candidates of the pixel's tile\n");
     }
     else result = EXIT_FAILURE;
   }
@@ -57,45 +60,70 @@ int raycasting_cases_open(raycasting_cases_t* cases, const char filename[], cons
 }
 
 
+/* Writes the case of a pixel for one patch: the patch (once), the ray, and the patch's candidates in the tile. */
+static int raycasting_cases_write(raycasting_cases_t* cases, const raycasting_scene_t* scene, const raycasting_bins_t* bins,
+  const float frame[], int f, int x, int y, int width, int height, int kind, int patch, const float dev[], const float exp[]);
+static int raycasting_cases_write(raycasting_cases_t* cases, const raycasting_scene_t* scene, const raycasting_bins_t* bins,
+  const float frame[], int f, int x, int y, int width, int height, int kind, int patch, const float dev[], const float exp[])
+{
+  const int t = (y / bins->tile) * bins->ntiles_x + x / bins->tile;
+  const int* const p = scene->patches + RAYCASTING_PATCH * patch;
+  int result = EXIT_SUCCESS, ncand = 0, k, q;
+  float eye[3], dir[3];
+  if (0 == cases->written[patch]) {
+    const int n = RAYCASTING_POINT * (p[1] + 1) * (p[2] + 1);
+    fprintf(cases->file, "patch %i %i %i", patch, p[1], p[2]);
+    for (q = 0; q < n; ++q) fprintf(cases->file, " %.9g", scene->points[RAYCASTING_POINT * p[0] + q]);
+    fprintf(cases->file, "\n");
+    cases->written[patch] = 1;
+  }
+  for (k = bins->offset[t]; k < bins->offset[t + 1]; ++k) {
+    if (patch == bins->patch[bins->items[k]]) ++ncand;
+  }
+  raycasting_cpu_ray(eye, dir, frame, x, y, width, height);
+  fprintf(cases->file, "case %i %i %i %i %i %i %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %i", kind, f, x, y, patch,
+    (int)dev[2], exp[0], dev[0], frame[12], frame[13], eye[0], eye[1], eye[2], dir[0], dir[1], dir[2], ncand);
+  for (k = bins->offset[t]; k < bins->offset[t + 1]; ++k) {
+    const int cand = bins->items[k];
+    if (patch == bins->patch[cand]) {
+      for (q = 0; q < RAYCASTING_DOMAIN; ++q) fprintf(cases->file, " %.9g", bins->domain[RAYCASTING_DOMAIN * cand + q]);
+    }
+  }
+  if (0 > fprintf(cases->file, "\n")) result = EXIT_FAILURE;
+  ++cases->ncases;
+  return result;
+}
+
+
 int raycasting_cases_harvest(raycasting_cases_t* cases, const raycasting_scene_t* scene, const raycasting_bins_t* bins,
   const float frame[], int f, int width, int height, const float info[], const float ref[])
 {
-  int result = ((NULL != cases && NULL != cases->file) ? EXIT_SUCCESS : EXIT_FAILURE), i, k, q;
+  int result = ((NULL != cases && NULL != cases->file) ? EXIT_SUCCESS : EXIT_FAILURE), i, k;
   if (EXIT_SUCCESS == result && NULL == cases->written) {
     cases->written = (char*)calloc(LIBXS_MAX(scene->npatches, 1), 1);
-    if (NULL == cases->written) result = EXIT_FAILURE;
+    cases->seen = (int*)malloc(sizeof(int) * LIBXS_MAX(scene->npatches, 1));
+    if (NULL != cases->seen) for (i = 0; i < scene->npatches; ++i) cases->seen[i] = -1;
+    if (NULL == cases->written || NULL == cases->seen) result = EXIT_FAILURE;
   }
   for (i = 0; i < width * height && EXIT_SUCCESS == result; ++i) {
     const float* const dev = info + RAYCASTING_INFO * i;
     const float* const exp = ref + RAYCASTING_INFO * i;
-    const int kind = raycasting_cases_kind(dev[0], exp[0]);
-    const int patch = (1 == kind ? (int)dev[2] : (int)exp[2]);
-    if (0 <= kind && 0 <= patch && patch < scene->npatches) {
-      const int x = i % width, y = i / width, t = (y / bins->tile) * bins->ntiles_x + x / bins->tile;
-      const int* const p = scene->patches + RAYCASTING_PATCH * patch;
-      float eye[3], dir[3];
-      int ncand = 0;
-      if (0 == cases->written[patch]) {
-        const int n = RAYCASTING_POINT * (p[1] + 1) * (p[2] + 1);
-        fprintf(cases->file, "patch %i %i %i", patch, p[1], p[2]);
-        for (q = 0; q < n; ++q) fprintf(cases->file, " %.9g", scene->points[RAYCASTING_POINT * p[0] + q]);
-        fprintf(cases->file, "\n");
-        cases->written[patch] = 1;
-      }
-      for (k = bins->offset[t]; k < bins->offset[t + 1]; ++k) {
-        if (patch == bins->patch[bins->items[k]]) ++ncand;
-      }
-      raycasting_cpu_ray(eye, dir, frame, x, y, width, height);
-      fprintf(cases->file, "case %i %i %i %i %i %i %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %i", kind, f, x, y,
-        patch, (int)dev[2], exp[0], dev[0], frame[12], frame[13], eye[0], eye[1], eye[2], dir[0], dir[1], dir[2], ncand);
-      for (k = bins->offset[t]; k < bins->offset[t + 1]; ++k) {
-        const int cand = bins->items[k];
-        if (patch == bins->patch[cand]) {
-          for (q = 0; q < RAYCASTING_DOMAIN; ++q) fprintf(cases->file, " %.9g", bins->domain[RAYCASTING_DOMAIN * cand + q]);
+    const int kind = raycasting_cases_kind(dev[0], exp[0]), x = i % width, y = i / width;
+    if (0 != cases->all) { /* every patch among the tile's candidates, each once per pixel */
+      const int t = (y / bins->tile) * bins->ntiles_x + x / bins->tile, stamp = f * width * height + i;
+      for (k = bins->offset[t]; k < bins->offset[t + 1] && EXIT_SUCCESS == result; ++k) {
+        const int patch = bins->patch[bins->items[k]];
+        if (stamp != cases->seen[patch]) {
+          cases->seen[patch] = stamp;
+          result = raycasting_cases_write(cases, scene, bins, frame, f, x, y, width, height, kind, patch, dev, exp);
         }
       }
-      if (0 > fprintf(cases->file, "\n")) result = EXIT_FAILURE;
-      ++cases->ncases;
+    }
+    else {
+      const int patch = (1 == kind ? (int)dev[2] : (int)exp[2]);
+      if (0 <= kind && 0 <= patch && patch < scene->npatches) {
+        result = raycasting_cases_write(cases, scene, bins, frame, f, x, y, width, height, kind, patch, dev, exp);
+      }
     }
   }
   return result;
@@ -201,6 +229,7 @@ void raycasting_cases_release(raycasting_cases_t* cases)
   if (NULL != cases) {
     if (NULL != cases->file) fclose(cases->file);
     free(cases->written);
+    free(cases->seen);
     raycasting_scene_release(&cases->scene);
     free(cases->cases);
     free(cases->domain);
