@@ -72,6 +72,10 @@ typedef struct raycasting_bins_t {
   int* trim; /* RAYCASTING_TRIM per candidate */
   float* tmap; /* RAYCASTING_TMAP per candidate */
   int* titems; /* trim pieces of the candidates */
+  struct {
+    float* depth;
+    int *bounds, *offset, *items, nitems, maxitems;
+  } spare; /* arrays of the other frame (raycasting_bins_swap) */
   int versions[2 * RAYCASTING_MAXVERSIONS]; /* degrees of each version (zero: any, up to the scene's) */
   int ncandidates, nitems, maxitems, ntiles_x, ntiles_y, tile, nversions, ntitems, maxtitems;
 } raycasting_bins_t;
@@ -137,6 +141,8 @@ int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scen
   int tile, int maxversions);
 /* Assigns the candidates to the tiles their projected control points cover, nearest first. */
 int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int width, int height);
+/* Exchanges the arrays of this frame (depth, bounds, offset, items) and the spare ones: the next update does not touch the former. */
+void raycasting_bins_swap(raycasting_bins_t* bins);
 void raycasting_bins_release(raycasting_bins_t* bins);
 
 /**

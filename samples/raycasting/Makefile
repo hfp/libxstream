@@ -17,6 +17,8 @@ OCL = 2
 
 # arguments of raycasting.x for the test target: scene, width, height, frames, sub-patches
 TESTARG ?= data/utah_teapot.iv 256 192 4 3
+# arguments of the bench target: a scene of one's own (models/bench.iv) if present, else the duck
+BENCHARG ?= $(firstword $(wildcard models/bench.iv) data/nrbduck.iv) 1280 720 64 3
 
 # root directory of LIBXS
 LIBXSROOT := $(wildcard $(DEPDIR)/../libxs)
@@ -116,6 +118,13 @@ test: $(XFILES)
 	RAYCASTING_NORMALIZE=0 RAYCASTING_REPARAM=8 RAYCASTING_HARVEST=$(BLDDIR)/test.cases RAYCASTING_PREVIEW=0 RAYCASTING_PNG= \
 	  $(OUTDIR)/$(OUTNAME).x data/sphere.iv 128 96 2 3
 	$(OUTDIR)/$(OUTNAME)_replay.x $(BLDDIR)/test.cases
+
+.PHONY: bench
+bench: $(XFILES)
+	@for SOLVER in 0 1 2; do \
+	  RAYCASTING_SOLVER=$${SOLVER} RAYCASTING_PREVIEW=0 RAYCASTING_PNG= $(OUTDIR)/$(OUTNAME).x $(BENCHARG) 2>&1 | tail -n1 \
+	  | sed "s/^raycasting:/raycasting (solver $${SOLVER}):/"; \
+	done
 
 .PHONY: clean
 clean:

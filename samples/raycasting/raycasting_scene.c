@@ -1289,11 +1289,14 @@ int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scen
     bins->version = (int*)malloc(sizeof(int) * LIBXS_MAX(ncandidates, 1));
     bins->bounds = (int*)malloc(sizeof(int) * 4 * LIBXS_MAX(ncandidates, 1));
     bins->offset = (int*)malloc(sizeof(int) * (bins->ntiles_x * bins->ntiles_y * bins->nversions + 1));
+    bins->spare.depth = (float*)malloc(sizeof(float) * LIBXS_MAX(ncandidates, 1));
+    bins->spare.bounds = (int*)malloc(sizeof(int) * 4 * LIBXS_MAX(ncandidates, 1));
+    bins->spare.offset = (int*)malloc(sizeof(int) * (bins->ntiles_x * bins->ntiles_y * bins->nversions + 1));
     bins->trim = (int*)calloc(RAYCASTING_TRIM * (size_t)LIBXS_MAX(ncandidates, 1), sizeof(int));
     bins->tmap = (float*)calloc(RAYCASTING_TMAP * (size_t)LIBXS_MAX(ncandidates, 1), sizeof(float));
     if (NULL == bins->domain || NULL == bins->patch || NULL == bins->nets || NULL == bins->first || NULL == bins->depth
         || NULL == bins->version || NULL == bins->bounds || NULL == bins->offset || NULL == bins->trim
-        || NULL == bins->tmap)
+        || NULL == bins->tmap || NULL == bins->spare.depth || NULL == bins->spare.bounds || NULL == bins->spare.offset)
     {
       result = EXIT_FAILURE;
     }
@@ -1458,9 +1461,33 @@ int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int wid
 }
 
 
+void raycasting_bins_swap(raycasting_bins_t* bins)
+{
+  float* const depth = bins->depth;
+  int *const bounds = bins->bounds, *const offset = bins->offset, *const items = bins->items;
+  const int nitems = bins->nitems, maxitems = bins->maxitems;
+  bins->depth = bins->spare.depth;
+  bins->bounds = bins->spare.bounds;
+  bins->offset = bins->spare.offset;
+  bins->items = bins->spare.items;
+  bins->nitems = bins->spare.nitems;
+  bins->maxitems = bins->spare.maxitems;
+  bins->spare.depth = depth;
+  bins->spare.bounds = bounds;
+  bins->spare.offset = offset;
+  bins->spare.items = items;
+  bins->spare.nitems = nitems;
+  bins->spare.maxitems = maxitems;
+}
+
+
 void raycasting_bins_release(raycasting_bins_t* bins)
 {
   if (NULL != bins) {
+    free(bins->spare.depth);
+    free(bins->spare.bounds);
+    free(bins->spare.offset);
+    free(bins->spare.items);
     free(bins->domain);
     free(bins->patch);
     free(bins->nets);

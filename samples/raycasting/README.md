@@ -35,8 +35,11 @@ Produces `raycasting.x` and `raycasting_replay.x`. `MAXDEG=n` sets the highest d
 
 Defaults: `data/utah_teapot.iv`, 320x240 pixels, one frame, and 3x3 sub-patches
 per patch. Several frames orbit the scene, and the first of them is not timed
-(warm-up); milliseconds and frames per second include the binning on the host.
-The last frame is written to `raycasting.png`. `data/sphere.iv` and
+(warm-up). Of more than two frames, the host bins the next frame while the
+device renders the current one (double buffering), and a frame is shown when
+the next one was started. Milliseconds and frames per second include the
+binning on the host, which is reported as well. The last frame is written to
+`raycasting.png`. `data/sphere.iv` and
 `data/torus.iv` are exact rational surfaces.
 
 - `RAYCASTING_PNG`: file name of the image, where `%i` (any `printf` format)
@@ -58,6 +61,8 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
   and y first; the other pixels start from their neighbours' roots where these
   hit one patch, and skip the candidates then (continuation). Off by default:
   slower, and not more accurate.
+- `RAYCASTING_PIPELINE=0`: renders frame by frame instead (no double buffering).
+  Checks (`RAYCASTING_CHECK`) render frame by frame anyway.
 - `RAYCASTING_VERSIONS`: versions of the kernel (default and at most 16), one
   per pair of degrees with the most patches first, and one for any degrees if
   pairs remain (1: any degrees only).
@@ -90,6 +95,17 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
 - `RAYCASTING_HARVEST_ALL=1`: harvests every pixel instead, a case per patch
   among the candidates of the pixel's tile (to measure the work per pixel).
   The replay skips the cases that agree.
+
+## Bench
+
+```bash
+make bench
+```
+
+Renders 64 frames at 1280x720 pixels with each solver, and reports the frames
+per second. The scene is `models/bench.iv` if present (a scene of one's own;
+`models` is not tracked), else `data/nrbduck.iv`. `BENCHARG` sets the arguments
+of `raycasting.x`.
 
 ## Replay
 

@@ -249,8 +249,9 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
   size_t global[2];
   const int pass0 = (0 != continuation ? 1 : 0), pass1 = (0 != continuation ? 2 : 0);
   int result = EXIT_SUCCESS, pass, v;
-  if (device->maxitems < nitems) { /* grows with the number of items, never shrinks */
-    if (NULL != device->items) result = libxstream_mem_deallocate(device->items);
+  if (device->maxitems < nitems) { /* grows with the number of items, never shrinks (frames in flight finish first) */
+    if (NULL != device->items) result = libxstream_stream_sync(stream);
+    if (EXIT_SUCCESS == result && NULL != device->items) result = libxstream_mem_deallocate(device->items);
     device->items = NULL;
     device->maxitems = 0;
     if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->items, sizeof(int) * nitems);
@@ -372,6 +373,35 @@ static void raycasting_compare(int counts[4], unsigned char image[], const float
 }
 
 
+/* Shows a frame: preview on the terminal (overdrawing the previous one), and the image as PNG. */
+static int raycasting_show(const unsigned char image[], const size_t size[2], int f, int nframes, int preview,
+  const char* png, int* nrows);
+static int raycasting_show(const unsigned char image[], const size_t size[2], int f, int nframes, int preview,
+  const char* png, int* nrows)
+{
+  int result = EXIT_SUCCESS;
+  if (0 < preview) {
+    libxs_term_info_t term;
+    memset(&term, 0, sizeof(term));
+    term.columns = preview;
+    term.rewind = *nrows;
+    *nrows = libxs_term_write(stdout, size, NULL, RAYCASTING_RGBA, LIBXS_DATATYPE_U8, image, &term);
+    if (0 > *nrows) result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result && '\0' != *png && (NULL != strchr(png, '%') || nframes == f + 1)) {
+    libxs_mhd_write_info_t pnginfo;
+    char name[1024];
+    memset(&pnginfo, 0, sizeof(pnginfo));
+    pnginfo.range[1] = 255; /* identity, i.e., no rescaling */
+    if (0 < LIBXS_SNPRINTF(name, sizeof(name), png, f)) {
+      result = libxs_png_write(name, size, NULL, RAYCASTING_RGBA, LIBXS_DATATYPE_U8, image, &pnginfo);
+    }
+    else result = EXIT_FAILURE;
+  }
+  return result;
+}
+
+
 int main(int argc, char* argv[])
 {
   /* arguments and their defaults: scene, image width and height, frames (orbit), sub-patches per side */
@@ -391,6 +421,7 @@ int main(int argc, char* argv[])
   const char* const env_defines = getenv("RAYCASTING_DEFINES"); /* extra -D flags of the kernel */
   const char* const env_versions = getenv("RAYCASTING_VERSIONS");
   const char* const env_continue = getenv("RAYCASTING_CONTINUE");
+  const char* const env_pipeline = getenv("RAYCASTING_PIPELINE");
   const int solver = (NULL != env_solver ? atoi(env_solver) : 0);
   const int continuation = (1 != solver ? (NULL != env_continue ? atoi(env_continue) : 0) : 0); /* Newton only */
   const int harvest = ((NULL != env_harvest && '\0' != *env_harvest) ? 1 : 0), up = (NULL != env_up ? atoi(env_up) : 1);
@@ -400,19 +431,22 @@ int main(int argc, char* argv[])
                                                  ? (NULL != env_columns ? atoi(env_columns) : 80) : 0));
   const char* const png = (NULL != env_png ? env_png : "raycasting.png");
   const int npixels = width * height;
-  unsigned char *image = (unsigned char*)malloc((size_t)RAYCASTING_RGBA * npixels), *ref = NULL;
+  unsigned char *images[2] = {NULL, NULL}, *ref = NULL; /* a frame is shown while the next one renders */
   float *info = NULL, *aux = NULL; /* RAYCASTING_INFO per pixel: device, and host or reference */
   libxstream_stream_t* stream = NULL;
+  libxstream_event_t* events[2] = {NULL, NULL};
   raycasting_device_t device;
   raycasting_scene_t scene;
   raycasting_bins_t bins;
   raycasting_cases_t cases;
   const raycasting_kernels_t *kernels[RAYCASTING_MAXVERSIONS], *shading = NULL;
   libxs_registry_t* registry = NULL;
-  double duration = 0, nsteps = 0, nlanes = 0, reparam[2]; /* nlanes: work of the busiest of 16 pixels */
-  float frame[RAYCASTING_FRAME];
+  double duration = 0, binning = 0, nsteps = 0, nlanes = 0, reparam[2]; /* nlanes: work of the busiest of 16 pixels */
+  float frames[2][RAYCASTING_FRAME]; /* camera of the two frames in flight */
+  libxs_timer_tick_t start = 0;
   size_t size[2];
-  int result = (NULL != image ? libxstream_init() : EXIT_FAILURE), f, nrows = 0, ndiff = 0, ntimed = 0;
+  const int pipelined = (0 == check && 2 < nframes ? (NULL != env_pipeline ? atoi(env_pipeline) : 1) : 0); /* checks: no */
+  int result = libxstream_init(), f, nrows = 0, ndiff = 0, ntimed = 0;
   int counts[4] = {0, 0, 0, 0};
   char* end = NULL;
   memset(&device, 0, sizeof(device));
@@ -448,6 +482,12 @@ int main(int argc, char* argv[])
     result = raycasting_cases_open(&cases, env_harvest, filename, reparam, NULL != env_all ? atoi(env_all) : 0);
   }
   if (EXIT_SUCCESS == result) result = libxstream_stream_create(&stream, "raycasting", LIBXSTREAM_STREAM_DEFAULT);
+  if (EXIT_SUCCESS == result) result = libxstream_mem_host_allocate((void**)&images[0], (size_t)RAYCASTING_RGBA * npixels, stream);
+  if (EXIT_SUCCESS == result && 0 != pipelined) {
+    result = libxstream_mem_host_allocate((void**)&images[1], (size_t)RAYCASTING_RGBA * npixels, stream);
+    if (EXIT_SUCCESS == result) result = libxstream_event_create(&events[0]);
+    if (EXIT_SUCCESS == result) result = libxstream_event_create(&events[1]);
+  }
   if (EXIT_SUCCESS == result) {
     registry = libxs_registry_create();
     if (NULL == registry) result = EXIT_FAILURE;
@@ -477,67 +517,77 @@ int main(int argc, char* argv[])
     if (0 < scene.ntrimmed) printf(", %i trimmed surfaces (%i pieces)", scene.ntrimmed, scene.ncurves);
     printf("\n");
   }
+  /**
+   * Frames orbit the scene. Pipelined, the host bins the next frame while the device renders the current one,
+   * and a frame is shown after the next one was enqueued. The first of several frames warms up (not timed).
+   */
   for (f = 0; f < nframes && EXIT_SUCCESS == result; ++f) {
-    const libxs_timer_tick_t start = libxs_timer_tick();
+    const int s = (0 != pipelined ? (f & 1) : 0);
+    float* const frame = frames[s];
+    unsigned char* const image = images[s];
+    libxs_timer_tick_t tick;
+    if (1 == f || 1 == nframes) start = libxs_timer_tick();
+    tick = libxs_timer_tick();
     raycasting_camera(frame, &scene, 0.6 + 2 * 3.14159265358979323846 * f / nframes, up, width, height);
     result = raycasting_bins_update(&bins, frame, width, height);
+    if (0 < f || 1 == nframes) binning += libxs_timer_duration(tick, libxs_timer_tick());
     if (EXIT_SUCCESS == result) {
       result = raycasting_render(stream, kernels, shading, &device, &bins, frame, width, height, solver, continuation);
     }
     if (EXIT_SUCCESS == result) {
       result = libxstream_mem_copy_d2h(device.image, image, (size_t)RAYCASTING_RGBA * npixels, stream);
     }
-    if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
-    if (EXIT_SUCCESS == result && (0 < f || 1 == nframes)) { /* the first of several frames warms up */
-      duration += libxs_timer_duration(start, libxs_timer_tick());
-      ++ntimed;
+    if (0 != pipelined && 0 < f) { /* show the previous frame while this one renders */
+      if (EXIT_SUCCESS == result) result = libxstream_event_record(events[s], stream);
+      if (EXIT_SUCCESS == result) result = libxstream_event_sync(events[1 - s]);
+      if (EXIT_SUCCESS == result) result = raycasting_show(images[1 - s], size, f - 1, nframes, preview, png, &nrows);
+      if (EXIT_SUCCESS == result && nframes == f + 1) { /* last frame */
+        result = libxstream_event_sync(events[s]);
+        if (EXIT_SUCCESS == result) result = raycasting_show(image, size, f, nframes, preview, png, &nrows);
+      }
+      else raycasting_bins_swap(&bins); /* the next frame bins into the arrays of the frame shown */
     }
-    if (EXIT_SUCCESS == result && NULL != ref) {
-      result = raycasting_cpu_render(ref, aux, &scene, &bins, frame, width, height, solver, continuation);
-      if (EXIT_SUCCESS == result) ndiff = LIBXS_MAX(ndiff, raycasting_diff(image, ref, npixels));
-    }
-    if (EXIT_SUCCESS == result && 2 <= check) {
-      result = libxstream_mem_copy_d2h(device.info, info, sizeof(float) * RAYCASTING_INFO * npixels, stream);
+    else if (EXIT_SUCCESS == result) { /* frame by frame, or the first frame (warm-up) shown by the next one */
+      if (0 != pipelined) result = libxstream_event_record(events[s], stream);
       if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
-      if (EXIT_SUCCESS == result) result = raycasting_ref_render(aux, &scene, frame, width, height);
-      if (EXIT_SUCCESS == result && 0 != harvest) {
-        result = raycasting_cases_harvest(&cases, &scene, &bins, frame, f, width, height, info, aux);
+      if (EXIT_SUCCESS == result && NULL != ref) {
+        result = raycasting_cpu_render(ref, aux, &scene, &bins, frame, width, height, solver, continuation);
+        if (EXIT_SUCCESS == result) ndiff = LIBXS_MAX(ndiff, raycasting_diff(image, ref, npixels));
       }
-      if (EXIT_SUCCESS == result) {
-        int i;
-        for (i = 0; i < npixels; ++i) nsteps += info[RAYCASTING_INFO * i + 1];
-        for (i = 0; i < npixels; i += 16) { /* 16 neighbours in a row: SIMD lanes wait for the busiest */
-          float most = 0;
-          int j;
-          for (j = i; j < LIBXS_MIN(i + 16, npixels); ++j) most = LIBXS_MAX(most, info[RAYCASTING_INFO * j + 1]);
-          nlanes += 16 * most;
+      if (EXIT_SUCCESS == result && 2 <= check) {
+        result = libxstream_mem_copy_d2h(device.info, info, sizeof(float) * RAYCASTING_INFO * npixels, stream);
+        if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
+        if (EXIT_SUCCESS == result) result = raycasting_ref_render(aux, &scene, frame, width, height);
+        if (EXIT_SUCCESS == result && 0 != harvest) {
+          result = raycasting_cases_harvest(&cases, &scene, &bins, frame, f, width, height, info, aux);
         }
-        raycasting_compare(counts, image, info, aux, npixels);
+        if (EXIT_SUCCESS == result) {
+          int i;
+          for (i = 0; i < npixels; ++i) nsteps += info[RAYCASTING_INFO * i + 1];
+          for (i = 0; i < npixels; i += 16) { /* 16 neighbours in a row: SIMD lanes wait for the busiest */
+            float most = 0;
+            int j;
+            for (j = i; j < LIBXS_MIN(i + 16, npixels); ++j) most = LIBXS_MAX(most, info[RAYCASTING_INFO * j + 1]);
+            nlanes += 16 * most;
+          }
+          raycasting_compare(counts, image, info, aux, npixels);
+        }
+      }
+      if (EXIT_SUCCESS == result && 0 == pipelined) result = raycasting_show(image, size, f, nframes, preview, png, &nrows);
+      if (EXIT_SUCCESS == result && 0 == pipelined && (0 < f || 1 == nframes)) {
+        duration += libxs_timer_duration(tick, libxs_timer_tick());
+        ++ntimed;
       }
     }
-    if (EXIT_SUCCESS == result && 0 < preview) {
-      libxs_term_info_t term;
-      memset(&term, 0, sizeof(term));
-      term.columns = preview;
-      term.rewind = nrows; /* overdraw the previous frame */
-      nrows = libxs_term_write(stdout, size, NULL, RAYCASTING_RGBA, LIBXS_DATATYPE_U8, image, &term);
-      if (0 > nrows) result = EXIT_FAILURE;
-    }
-    if (EXIT_SUCCESS == result && '\0' != *png && (NULL != strchr(png, '%') || nframes == f + 1)) {
-      libxs_mhd_write_info_t pnginfo;
-      char name[1024];
-      memset(&pnginfo, 0, sizeof(pnginfo));
-      pnginfo.range[1] = 255; /* identity, i.e., no rescaling */
-      if (0 < LIBXS_SNPRINTF(name, sizeof(name), png, f)) {
-        result = libxs_png_write(name, size, NULL, RAYCASTING_RGBA, LIBXS_DATATYPE_U8, image, &pnginfo);
-      }
-      else result = EXIT_FAILURE;
-    }
+  }
+  if (EXIT_SUCCESS == result && 0 != pipelined) { /* timed as a whole: frames overlap */
+    duration = libxs_timer_duration(start, libxs_timer_tick());
+    ntimed = nframes - 1;
   }
   if (EXIT_SUCCESS == result) {
     const double seconds = duration / LIBXS_MAX(ntimed, 1);
-    printf("raycasting: %i frames %.3f ms/frame (%.1f fps) %i items (last frame)", nframes, 1E3 * seconds,
-      0 < seconds ? (1.0 / seconds) : 0.0, bins.nitems);
+    printf("raycasting: %i frames %.3f ms/frame (%.1f fps) binning %.3f ms %i items (last frame)", nframes,
+      1E3 * seconds, 0 < seconds ? (1.0 / seconds) : 0.0, 1E3 * binning / LIBXS_MAX(ntimed, 1), bins.nitems);
     if (NULL != ref) printf(" differing pixels=%i (%.2f%%)", ndiff, 100.0 * ndiff / npixels);
     printf("\n");
     if (2 <= check) { /* percentages of the surface pixels, steps per pixel of all frames */
@@ -552,12 +602,15 @@ int main(int argc, char* argv[])
   }
   raycasting_kernels_release(registry);
   raycasting_release(&device);
+  if (NULL != events[0]) libxstream_event_destroy(events[0]);
+  if (NULL != events[1]) libxstream_event_destroy(events[1]);
+  if (NULL != images[0]) libxstream_mem_host_deallocate(images[0], stream);
+  if (NULL != images[1]) libxstream_mem_host_deallocate(images[1], stream);
   if (NULL != stream) libxstream_stream_destroy(stream);
   libxstream_finalize();
   raycasting_bins_release(&bins);
   raycasting_cases_release(&cases);
   raycasting_scene_release(&scene);
-  free(image);
   free(ref);
   free(info);
   free(aux);
