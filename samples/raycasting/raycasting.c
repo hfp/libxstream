@@ -488,7 +488,7 @@ int main(int argc, char* argv[])
       libxs_getenv_int("RAYCASTING_VERSIONS", RAYCASTING_NVERSIONS));
   }
   else memset(&bins, 0, sizeof(bins));
-  bins.bvh = (0 == harvest ? libxs_getenv_int("RAYCASTING_BVH", 0) : 0); /* harvesting: the tiles' candidates */
+  bins.bvh = (0 == harvest ? libxs_getenv_int("RAYCASTING_BVH", 1) : 0); /* harvesting: the tiles' candidates */
   if (EXIT_SUCCESS == result && 0 != check) {
     ref = (unsigned char*)malloc((size_t)RAYCASTING_RGBA * npixels);
     info = (float*)malloc(sizeof(float) * RAYCASTING_INFO * npixels);

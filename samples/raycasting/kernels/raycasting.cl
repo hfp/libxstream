@@ -68,12 +68,12 @@
 #if !defined(RAYCASTING_TMAP)
 # define RAYCASTING_TMAP 16
 #endif
-/* box: least x, y, z, then largest x, y, z; node of a tree: next node after its subtree, first and count of items */
+/* box: least x, y, z, then largest x, y, z; node of a tree: nodes after its subtree (octants), items, axis, right */
 #if !defined(RAYCASTING_BOX)
 # define RAYCASTING_BOX 6
 #endif
 #if !defined(RAYCASTING_NODE)
-# define RAYCASTING_NODE 3
+# define RAYCASTING_NODE 12
 #endif
 /* beyond any t: no root found yet */
 #define RAYCASTING_FAR 3.0E38f
@@ -188,7 +188,7 @@ typedef struct raycasting_solve_t {
 
 /* Candidates of a pixel: a tile's list (node < 0 from the start), or the leaves of a tree that the ray reaches. */
 typedef struct raycasting_iter_t {
-  int node, k, end, tree;
+  int node, k, end, tree, octant; /* octant: signs of the ray's direction (x, y, z as bits) */
 } raycasting_iter_t;
 
 
@@ -1363,7 +1363,7 @@ inline float raycasting_enter(global const float* restrict box, const float eye[
 }
 
 
-/* Next candidate (negative: none): a tree's nodes are visited in preorder, a subtree skipped where its box is missed. */
+/* Next candidate (negative: none): a tree's nodes are visited near first, a subtree skipped where its box is missed. */
 inline int raycasting_next(raycasting_iter_t* it, global const int* restrict items, global const float* restrict bvhbox,
   global const int* restrict bvhnode, global const int* restrict bvhitems, const float eye[3], const float inv[3],
   float tmax);
@@ -1375,14 +1375,14 @@ inline int raycasting_next(raycasting_iter_t* it, global const int* restrict ite
   while (it->k >= it->end && 0 <= it->node) { /* the next leaf the ray reaches */
     global const int* restrict const node = bvhnode + RAYCASTING_NODE * it->node;
     if (0 <= raycasting_enter(bvhbox + RAYCASTING_BOX * it->node, eye, inv, tmax)) {
-      if (0 < node[2]) { /* leaf */
-        it->k = node[1];
-        it->end = node[1] + node[2];
-        it->node = node[0];
+      if (0 < node[9]) { /* leaf */
+        it->k = node[8];
+        it->end = node[8] + node[9];
+        it->node = node[it->octant];
       }
-      else ++it->node; /* left child */
+      else it->node = (((it->octant >> node[10]) & 1) ? node[11] : (it->node + 1)); /* nearer child along the axis */
     }
-    else it->node = node[0]; /* missed: past the subtree */
+    else it->node = node[it->octant]; /* missed: past the subtree */
   }
   if (it->k < it->end) result = (0 != it->tree ? bvhitems[it->k++] : items[it->k++]);
   return result;
@@ -1437,6 +1437,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     it.k = (0 > root ? offset[t] : 0);
     it.end = (0 > root ? offset[t + 1] : 0);
     it.tree = (0 > root ? 0 : 1);
+    it.octant = (0 > dir[0] ? 1 : 0) | (0 > dir[1] ? 2 : 0) | (0 > dir[2] ? 4 : 0);
     if (1 != RAYCASTING_SOLVE(solver)) { /* Newton (solver 2: certified where it is in doubt) */
       raycasting_solve_t st;
       int count = 0, coherent = 0, s;

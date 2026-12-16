@@ -43,8 +43,11 @@
 #define RAYCASTING_TMAP 16
 /* floats per box: least x, y, z, then largest x, y, z */
 #define RAYCASTING_BOX 6
-/* ints per node of a tree (bounding volumes): next node after its subtree (-1: none), first and count of its items (leaf) */
-#define RAYCASTING_NODE 3
+/**
+ * ints per node of a tree (bounding volumes): the node after its subtree for each octant of ray directions (signs of x,
+ * y, z as bits; -1: none), first and count of its items (leaf; count 0: inner node), axis of the split, right child
+ */
+#define RAYCASTING_NODE 12
 /* candidates per leaf of a tree (at most, unless they coincide) */
 #define RAYCASTING_LEAF 4
 

@@ -1267,7 +1267,8 @@ static int raycasting_trimmed(raycasting_bins_t* bins, const raycasting_scene_t*
 /**
  * Box of every candidate (its control points: positive weights), and a tree of bounding volumes per version: the
  * candidates' centers split at the middle of their largest extent (libxs_kdtree_partition) down to leaves of at most
- * leaf candidates. Nodes are in preorder with the node after their subtree (skip), i.e., traversed without a stack.
+ * leaf candidates. Nodes are in preorder with the node after their subtree for each octant of ray directions, where
+ * the child nearer along the split axis comes first, i.e., traversed near first and without a stack.
  */
 static int raycasting_bvh(raycasting_bins_t* bins, int leaf);
 static int raycasting_bvh(raycasting_bins_t* bins, int leaf)
@@ -1332,17 +1333,24 @@ static int raycasting_bvh(raycasting_bins_t* bins, int leaf)
       for (i = 0; i < m; ++i) bins->bvhitems[nitems + start[assign[i]]++] = local[i];
       for (i = nleaves; 0 < i; --i) start[i] = start[i - 1]; /* filling advanced each start to the next leaf's */
       start[0] = 0;
-      bins->bvhnode[RAYCASTING_NODE * nnodes] = -1; /* root: nothing after it */
-      for (i = 0; i < nn; ++i) { /* preorder: a node's skip is known before its children's */
+      for (j = 0; j < 8; ++j) bins->bvhnode[RAYCASTING_NODE * nnodes + j] = -1; /* root: nothing after it */
+      for (i = 0; i < nn; ++i) { /* preorder: the nodes after a node's subtree are known before its children's */
         int* const node = bins->bvhnode + RAYCASTING_NODE * (nnodes + i);
-        if (0 <= nodes[i].dim) { /* left child next, then the right one */
-          bins->bvhnode[RAYCASTING_NODE * (nnodes + i + 1)] = nnodes + nodes[i].next;
-          bins->bvhnode[RAYCASTING_NODE * (nnodes + nodes[i].next)] = node[0];
-          node[1] = node[2] = 0;
+        if (0 <= nodes[i].dim) { /* left child next, the right one at next */
+          const int left = nnodes + i + 1, right = nnodes + nodes[i].next;
+          for (j = 0; j < 8; ++j) { /* a ray of negative direction along the axis enters the right child first */
+            const int near = ((j >> nodes[i].dim) & 1) ? right : left, far = (left + right) - near;
+            bins->bvhnode[RAYCASTING_NODE * near + j] = far;
+            bins->bvhnode[RAYCASTING_NODE * far + j] = node[j];
+          }
+          node[8] = node[9] = 0;
+          node[10] = nodes[i].dim;
+          node[11] = right;
         }
         else {
-          node[1] = nitems + start[nodes[i].next];
-          node[2] = start[nodes[i].next + 1] - start[nodes[i].next];
+          node[8] = nitems + start[nodes[i].next];
+          node[9] = start[nodes[i].next + 1] - start[nodes[i].next];
+          node[10] = node[11] = -1;
         }
       }
       for (i = nn - 1; 0 <= i; --i) { /* boxes bottom-up: children follow their parent */
@@ -1361,7 +1369,7 @@ static int raycasting_bvh(raycasting_bins_t* bins, int leaf)
             box[j] = 1E30f;
             box[3 + j] = -1E30f;
           }
-          for (k = node[1]; k < node[1] + node[2]; ++k) {
+          for (k = node[8]; k < node[8] + node[9]; ++k) {
             const float* const a = bins->box + RAYCASTING_BOX * bins->bvhitems[k];
             for (j = 0; j < 3; ++j) {
               box[j] = LIBXS_MIN(box[j], a[j]);

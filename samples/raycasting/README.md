@@ -3,9 +3,10 @@
 Renders the NURBS surfaces of an Open Inventor (ASCII) scene by ray casting:
 one work-item per pixel intersects its ray with the surface patches. The
 surfaces become Bezier patches by knot insertion; every patch splits into
-sub-patches (candidates), which are binned into screen tiles by their projected
-control points, nearest first: a candidate beyond the nearest intersection found
-so far, or whose projected control points miss the pixel, is skipped. A
+sub-patches (candidates), which a tree of bounding volumes (boxes of their
+control points) arranges once per scene: a pixel visits the nearer boxes first
+and skips a box its ray misses or enters beyond the nearest intersection found
+so far (or the candidates are binned into screen tiles per frame). A
 candidate is a starting point for Newton iteration unless its control points
 lie on one side of a plane through the ray, or the domain of the certified
 solver (`RAYCASTING_SOLVER=1`). The kernel is built for the degrees of
@@ -13,7 +14,7 @@ the patches (versions), launched once per version, and the nearest intersection
 is shaded (Phong) by a last launch. Trim curves cut the surfaces: an
 intersection counts only where its parameters lie within an odd number of trim
 loops (crossings of a ray in the parameter plane), and a candidate the loops cut
-away entirely is dropped before binning. Rational surfaces are exact: the control
+away entirely is dropped. Rational surfaces are exact: the control
 points are homogeneous. The host compiles the same kernel as a reference, and
 subdivision of every patch gives the exact intersections (`RAYCASTING_CHECK`).
 
@@ -35,10 +36,11 @@ Produces `raycasting.x` and `raycasting_replay.x`. `MAXDEG=n` sets the highest d
 
 Defaults: `data/utah_teapot.iv`, 320x240 pixels, one frame, and 3x3 sub-patches
 per patch. Several frames orbit the scene, and the first of them is not timed
-(warm-up). Of more than two frames, the host bins the next frame while the
-device renders the current one (double buffering), and a frame is shown when
-the next one was started. Milliseconds and frames per second include the
-binning on the host, which is reported as well. The last frame is written to
+(warm-up). Of more than two frames, the next frame is started while the
+device renders the current one (double buffering; with tiles, the host bins
+meanwhile), and a frame is shown when the next one was started. Milliseconds
+and frames per second include the binning on the host, which is reported as
+well. The last frame is written to
 `raycasting.png`. `data/sphere.iv` and
 `data/torus.iv` are exact rational surfaces.
 
@@ -61,13 +63,15 @@ binning on the host, which is reported as well. The last frame is written to
   and y first; the other pixels start from their neighbours' roots where these
   hit one patch, and skip the candidates then (continuation). Off by default:
   slower, and not more accurate.
-- `RAYCASTING_BVH=1`: finds the candidates of a pixel by trees of bounding
-  volumes instead of the tiles of the frame. The trees are built once (a tree
-  per version): boxes of the candidates' control points, split at the middle
-  of the largest extent of their centers (k-d tree of LIBXS) down to leaves of
-  a few candidates. A pixel visits the nodes in order and skips a subtree
-  whose box the ray misses, or enters behind the nearest root so far. Nothing
-  is binned per frame then. Harvesting uses the tiles.
+- `RAYCASTING_BVH=0`: finds the candidates of a pixel by the tiles of the
+  frame (binned on the host, nearest first) instead of trees of bounding
+  volumes (default). The trees are built once (a tree per version): boxes of
+  the candidates' control points, split at the middle of the largest extent of
+  their centers (k-d tree of LIBXS) down to leaves of a few candidates. A pixel
+  visits the nearer child along the split axis first, without a stack (the
+  node after a subtree is stored for each octant of ray directions), and skips
+  a subtree whose box the ray misses, or enters behind the nearest root so
+  far. Nothing is binned per frame then. Harvesting uses the tiles.
 - `RAYCASTING_PIPELINE=0`: renders frame by frame instead (no double buffering).
   Checks (`RAYCASTING_CHECK`) render frame by frame anyway.
 - `RAYCASTING_VERSIONS`: versions of the kernel (default and at most 16), one
