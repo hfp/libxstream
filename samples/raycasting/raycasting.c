@@ -35,7 +35,7 @@
 
 
 typedef struct raycasting_device_t {
-  void *points, *patches, *materials, *domain, *patch, *nets, *first, *offset, *items, *frame, *image, *info;
+  void *points, *patches, *materials, *domain, *patch, *nets, *first, *depth, *offset, *items, *frame, *image, *info;
   size_t maxitems;
 } raycasting_device_t;
 
@@ -100,6 +100,9 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(&device->first, bins->first, sizeof(int) * (bins->ncandidates + 1), stream);
   }
+  if (EXIT_SUCCESS == result) {
+    result = libxstream_mem_allocate(&device->depth, sizeof(float) * LIBXS_MAX(bins->ncandidates, 1));
+  }
   if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->offset, sizeof(int) * (ntiles + 1));
   if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->frame, sizeof(float) * RAYCASTING_FRAME);
   if (EXIT_SUCCESS == result) {
@@ -122,6 +125,7 @@ static void raycasting_release(raycasting_device_t* device)
   if (NULL != device->patch) libxstream_mem_deallocate(device->patch);
   if (NULL != device->nets) libxstream_mem_deallocate(device->nets);
   if (NULL != device->first) libxstream_mem_deallocate(device->first);
+  if (NULL != device->depth) libxstream_mem_deallocate(device->depth);
   if (NULL != device->offset) libxstream_mem_deallocate(device->offset);
   if (NULL != device->items) libxstream_mem_deallocate(device->items);
   if (NULL != device->frame) libxstream_mem_deallocate(device->frame);
@@ -147,6 +151,9 @@ static int raycasting_render(libxstream_stream_t* stream, cl_kernel kernel, rayc
     if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->items, sizeof(int) * nitems);
     if (EXIT_SUCCESS == result) device->maxitems = nitems;
   }
+  if (EXIT_SUCCESS == result && 0 < bins->ncandidates) {
+    result = libxstream_mem_copy_h2d(bins->depth, device->depth, sizeof(float) * bins->ncandidates, stream);
+  }
   if (EXIT_SUCCESS == result) {
     result = libxstream_mem_copy_h2d(bins->offset, device->offset, sizeof(int) * (ntiles + 1), stream);
   }
@@ -165,14 +172,15 @@ static int raycasting_render(libxstream_stream_t* stream, cl_kernel kernel, rayc
   if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 6, device->patch);
   if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 7, device->nets);
   if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 8, device->first);
-  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 9, device->offset);
-  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 10, device->items);
-  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 11, device->frame);
-  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 12, sizeof(int), &width);
-  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 13, sizeof(int), &height);
-  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 14, sizeof(int), &bins->tile);
-  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 15, sizeof(int), &bins->ntiles_x);
-  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 16, sizeof(int), &solver);
+  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 9, device->depth);
+  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 10, device->offset);
+  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 11, device->items);
+  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 12, device->frame);
+  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 13, sizeof(int), &width);
+  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 14, sizeof(int), &height);
+  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 15, sizeof(int), &bins->tile);
+  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 16, sizeof(int), &bins->ntiles_x);
+  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 17, sizeof(int), &solver);
   global[0] = (size_t)width;
   global[1] = (size_t)height;
   if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, global, NULL, 0, NULL, NULL);

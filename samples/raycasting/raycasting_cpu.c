@@ -26,7 +26,7 @@ int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_
   for (i = 0; i < npixels; ++i) {
     LIBXSTREAM_CPU_WORKITEM(i % width, i / width, 0, 0, 0, 1, 1);
     raycasting(image, info, scene->points, scene->patches, scene->materials, bins->domain, bins->patch, bins->nets,
-      bins->first, bins->offset, bins->items, frame, width, height, bins->tile, bins->ntiles_x, solver);
+      bins->first, bins->depth, bins->offset, bins->items, frame, width, height, bins->tile, bins->ntiles_x, solver);
   }
   return EXIT_SUCCESS;
 }

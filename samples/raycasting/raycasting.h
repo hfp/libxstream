@@ -52,6 +52,7 @@ typedef struct raycasting_bins_t {
   const int* patches; /* of the scene (borrowed): degrees of the candidates */
   float* nets; /* net of every candidate (raycasting_net) */
   int* first; /* first float of each candidate in nets, ncandidates + 1 entries */
+  float* depth; /* least view depth of each candidate (this frame), a bound of t (view direction of unit dot) */
   int* offset; /* first item of each tile, ntiles + 1 entries */
   int* items;
   int ncandidates, nitems, maxitems, ntiles_x, ntiles_y, tile;
@@ -122,7 +123,7 @@ float raycasting_cpu_solve(int solver, float h, const float e[2], const float ey
 /**
  * The kernel's certified solver on one patch over ncand candidates (raycasting_net, one after
  * another): the nearest t below tnear (negative: none; tnear negative: no bound), the
- * evaluations, the pieces visited, and the pieces left unresolved at the depth limit.
+ * evaluations, the pieces visited, and the pieces at the depth limit (not certified).
  */
 float raycasting_cpu_certified(const float eye[3], const float dir[3], float tmin, const float nets[], int pu, int pv,
   int ncand, float tnear, int* nevals, int* nodes, int* unresolved);

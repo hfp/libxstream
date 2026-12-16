@@ -4,7 +4,8 @@ Renders the NURBS surfaces of an Open Inventor (ASCII) scene by ray casting:
 one work-item per pixel intersects its ray with the surface patches. The
 surfaces become Bezier patches by knot insertion; every patch splits into
 sub-patches (candidates), which are binned into screen tiles by their projected
-control points, nearest first. A candidate is a starting point for Newton
+control points, nearest first: a candidate beyond the nearest intersection found
+so far is skipped. A candidate is a starting point for Newton
 iteration, or the domain of the certified solver (`RAYCASTING_SOLVER=1`). The
 nearest intersection is shaded (Phong). Rational surfaces are exact: the control
 points are homogeneous. The host compiles the same kernel as a reference, and
@@ -43,7 +44,10 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
   where neither certificate holds, and otherwise solved along a curve of one
   equation (monotone graph), where the other is monotone as well (Jacobian of
   one sign). Every candidate is solved, hence there is no starting point.
-- `RAYCASTING_DEFINES`: further flags to build the kernel, e.g., `-DNAME=value`.
+- `RAYCASTING_DEFINES`: further flags to build the kernel, e.g., `-DRAYCASTING_SPLITS=n`
+  (levels of subdivision, default 16; at the last level a piece is solved without
+  certificate of det J), or `-DRAYCASTING_FOLD` (a piece with a fold, i.e., det J
+  changes sign at most once along the curve, is solved instead of halved).
 - `RAYCASTING_NORMALIZE=0`: keeps the parameters of the patches. By default,
   every patch is reparametrized such that its end weights agree on average
   (weights times cu^i cv^j), which spreads the candidates of the binning

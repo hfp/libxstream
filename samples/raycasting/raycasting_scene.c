@@ -697,8 +697,11 @@ int raycasting_bins_init(
     }
     bins->nets = (float*)malloc(sizeof(float) * LIBXS_MAX(nfloats, 1));
     bins->first = (int*)malloc(sizeof(int) * (ncandidates + 1));
+    bins->depth = (float*)malloc(sizeof(float) * LIBXS_MAX(ncandidates, 1));
     bins->offset = (int*)malloc(sizeof(int) * (bins->ntiles_x * bins->ntiles_y + 1));
-    if (NULL == bins->domain || NULL == bins->patch || NULL == bins->nets || NULL == bins->first || NULL == bins->offset) {
+    if (NULL == bins->domain || NULL == bins->patch || NULL == bins->nets || NULL == bins->first || NULL == bins->depth
+        || NULL == bins->offset)
+    {
       result = EXIT_FAILURE;
     }
   }
@@ -804,6 +807,7 @@ int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int wid
     if (0 != raycasting_bounds(bins->nets + bins->first[k], n, frame, width, height, v->bounds,
                &v->depth))
     {
+      bins->depth[k] = (float)(v->depth - 1E-6 * fabs(v->depth)); /* rounded down */
       v->k = k;
       ++nvisible;
     }
@@ -845,6 +849,7 @@ void raycasting_bins_release(raycasting_bins_t* bins)
     free(bins->patch);
     free(bins->nets);
     free(bins->first);
+    free(bins->depth);
     free(bins->offset);
     free(bins->items);
     memset(bins, 0, sizeof(*bins));
