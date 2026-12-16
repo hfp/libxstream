@@ -61,6 +61,13 @@ binning on the host, which is reported as well. The last frame is written to
   and y first; the other pixels start from their neighbours' roots where these
   hit one patch, and skip the candidates then (continuation). Off by default:
   slower, and not more accurate.
+- `RAYCASTING_BVH=1`: finds the candidates of a pixel by trees of bounding
+  volumes instead of the tiles of the frame. The trees are built once (a tree
+  per version): boxes of the candidates' control points, split at the middle
+  of the largest extent of their centers (k-d tree of LIBXS) down to leaves of
+  a few candidates. A pixel visits the nodes in order and skips a subtree
+  whose box the ray misses, or enters behind the nearest root so far. Nothing
+  is binned per frame then. Harvesting uses the tiles.
 - `RAYCASTING_PIPELINE=0`: renders frame by frame instead (no double buffering).
   Checks (`RAYCASTING_CHECK`) render frame by frame anyway.
 - `RAYCASTING_VERSIONS`: versions of the kernel (default and at most 16), one

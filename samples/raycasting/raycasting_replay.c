@@ -12,6 +12,7 @@
  * the nearest intersection agrees with the reference (the same t, or none). */
 #include "raycasting.h"
 #include <libxs/libxs_timer.h>
+#include <libxs/libxs_perm.h>
 #include <string.h>
 
 /* kinds of a pixel (device against the reference): agrees, missed, false, other */
@@ -23,14 +24,6 @@
  */
 #define RAYCASTING_REPLAY_SOLVERS 6
 #define RAYCASTING_REPLAY_PLANES 8
-
-
-static int raycasting_replay_less(const void* a, const void* b);
-static int raycasting_replay_less(const void* a, const void* b)
-{
-  const int x = *(const int*)a, y = *(const int*)b;
-  return (x < y ? -1 : (x > y ? 1 : 0));
-}
 
 
 int main(int argc, char* argv[])
@@ -171,7 +164,7 @@ int main(int argc, char* argv[])
         printf(") %s/pixel=%.1f us/pixel=%.2f", units[s], work[s] / np, 1E6 * seconds[s] / np);
         if (5 == s) printf(" pieces/pixel=%.1f unresolved/pixel=%.3f", pieces / np, unresolved / np);
         if (0 < npixels) { /* distribution of the work (pieces for the certified solver) */
-          qsort(pixwork[s], npixels, sizeof(int), raycasting_replay_less);
+          libxs_sort(pixwork[s], npixels, sizeof(int), libxs_cmp_i32, NULL);
           printf(" (%s p50=%i p99=%i max=%i)", 5 == s ? "pieces" : units[s], pixwork[s][npixels / 2],
             pixwork[s][(int)(0.99 * npixels)], pixwork[s][npixels - 1]);
         }

@@ -41,6 +41,12 @@
 #define RAYCASTING_TRIM 4
 /* floats per candidate (trimming): map of (u, v) of its net, then of its patch, to knots: (a x + b) / (c x + d) each */
 #define RAYCASTING_TMAP 16
+/* floats per box: least x, y, z, then largest x, y, z */
+#define RAYCASTING_BOX 6
+/* ints per node of a tree (bounding volumes): next node after its subtree (-1: none), first and count of its items (leaf) */
+#define RAYCASTING_NODE 3
+/* candidates per leaf of a tree (at most, unless they coincide) */
+#define RAYCASTING_LEAF 4
 
 
 /* Bezier patches: control points stored row by row (u varies fastest), RAYCASTING_POINT each. */
@@ -72,6 +78,12 @@ typedef struct raycasting_bins_t {
   int* trim; /* RAYCASTING_TRIM per candidate */
   float* tmap; /* RAYCASTING_TMAP per candidate */
   int* titems; /* trim pieces of the candidates */
+  float* box; /* RAYCASTING_BOX per candidate */
+  float* bvhbox; /* RAYCASTING_BOX per node of the trees */
+  int* bvhnode; /* RAYCASTING_NODE per node, in preorder: an inner node's left child follows it */
+  int* bvhitems; /* candidates of the leaves */
+  int bvhroot[RAYCASTING_MAXVERSIONS]; /* a tree per version (-1: none) */
+  int nnodes, bvh; /* bvh: candidates by the trees instead of the tiles */
   struct {
     float* depth;
     int *bounds, *offset, *items, nitems, maxitems;

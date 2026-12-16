@@ -9,6 +9,7 @@
 ******************************************************************************/
 #include "raycasting.h"
 #include <libxs/libxs_math.h>
+#include <libxs/libxs_perm.h>
 #include <string.h>
 #include <ctype.h>
 
@@ -1263,6 +1264,125 @@ static int raycasting_trimmed(raycasting_bins_t* bins, const raycasting_scene_t*
 }
 
 
+/**
+ * Box of every candidate (its control points: positive weights), and a tree of bounding volumes per version: the
+ * candidates' centers split at the middle of their largest extent (libxs_kdtree_partition) down to leaves of at most
+ * leaf candidates. Nodes are in preorder with the node after their subtree (skip), i.e., traversed without a stack.
+ */
+static int raycasting_bvh(raycasting_bins_t* bins, int leaf);
+static int raycasting_bvh(raycasting_bins_t* bins, int leaf)
+{
+  const int n = bins->ncandidates, n1 = LIBXS_MAX(n, 1), nmax = 2 * n1;
+  double* const pts = (double*)malloc(sizeof(double) * 3 * n1);
+  int* const work = (int*)malloc(sizeof(int) * (4 * (size_t)n1 + 1));
+  libxs_kdtree_node_t* const nodes = (libxs_kdtree_node_t*)malloc(sizeof(libxs_kdtree_node_t) * nmax);
+  int *const idx = work, *const assign = work + n1, *const local = work + 2 * n1, *const start = work + 3 * n1;
+  int result = EXIT_SUCCESS, nnodes = 0, nitems = 0, c, v, i, j;
+  bins->box = (float*)malloc(sizeof(float) * RAYCASTING_BOX * n1);
+  bins->bvhbox = (float*)malloc(sizeof(float) * RAYCASTING_BOX * nmax);
+  bins->bvhnode = (int*)malloc(sizeof(int) * RAYCASTING_NODE * nmax);
+  bins->bvhitems = (int*)malloc(sizeof(int) * n1);
+  if (NULL == pts || NULL == work || NULL == nodes || NULL == bins->box || NULL == bins->bvhbox
+      || NULL == bins->bvhnode || NULL == bins->bvhitems)
+  {
+    result = EXIT_FAILURE;
+  }
+  for (c = 0; c < n && EXIT_SUCCESS == result; ++c) {
+    const int* const patch = bins->patches + RAYCASTING_PATCH * bins->patch[c];
+    const float* const net = bins->nets + bins->first[c];
+    const int m = (patch[1] + 1) * (patch[2] + 1);
+    double lo[3] = {1E30, 1E30, 1E30}, hi[3] = {-1E30, -1E30, -1E30}, pad = 0;
+    for (i = 0; i < m; ++i) {
+      for (j = 0; j < 3; ++j) {
+        const double x = net[RAYCASTING_POINT * i + j] / net[RAYCASTING_POINT * i + 3];
+        lo[j] = LIBXS_MIN(lo[j], x);
+        hi[j] = LIBXS_MAX(hi[j], x);
+        pad = LIBXS_MAX(pad, fabs(x));
+      }
+    }
+    pad = 1E-5 * (1 + pad); /* the device's rounding */
+    for (j = 0; j < 3; ++j) {
+      bins->box[RAYCASTING_BOX * c + j] = (float)(lo[j] - pad);
+      bins->box[RAYCASTING_BOX * c + 3 + j] = (float)(hi[j] + pad);
+    }
+  }
+  for (v = 0; v < bins->nversions && EXIT_SUCCESS == result; ++v) {
+    int m = 0;
+    for (c = 0; c < n; ++c) {
+      if (v == bins->version[c]) {
+        const float* const box = bins->box + RAYCASTING_BOX * c;
+        for (j = 0; j < 3; ++j) pts[3 * m + j] = 0.5 * ((double)box[j] + box[3 + j]);
+        idx[m] = m;
+        local[m++] = c;
+      }
+    }
+    bins->bvhroot[v] = -1;
+    if (0 < m) {
+      libxs_kdtree_config_t config;
+      int nleaves, nn;
+      memset(&config, 0, sizeof(config));
+      config.split = libxs_kdtree_split_middle;
+      config.nodes = nodes;
+      config.min_leaf = leaf;
+      nleaves = libxs_kdtree_partition(pts, idx, m, 3, 3, assign, &config);
+      nn = 2 * nleaves - 1;
+      memset(start, 0, sizeof(int) * (nleaves + 1)); /* candidates grouped by leaf */
+      for (i = 0; i < m; ++i) ++start[assign[i] + 1];
+      for (i = 0; i < nleaves; ++i) start[i + 1] += start[i];
+      for (i = 0; i < m; ++i) bins->bvhitems[nitems + start[assign[i]]++] = local[i];
+      for (i = nleaves; 0 < i; --i) start[i] = start[i - 1]; /* filling advanced each start to the next leaf's */
+      start[0] = 0;
+      bins->bvhnode[RAYCASTING_NODE * nnodes] = -1; /* root: nothing after it */
+      for (i = 0; i < nn; ++i) { /* preorder: a node's skip is known before its children's */
+        int* const node = bins->bvhnode + RAYCASTING_NODE * (nnodes + i);
+        if (0 <= nodes[i].dim) { /* left child next, then the right one */
+          bins->bvhnode[RAYCASTING_NODE * (nnodes + i + 1)] = nnodes + nodes[i].next;
+          bins->bvhnode[RAYCASTING_NODE * (nnodes + nodes[i].next)] = node[0];
+          node[1] = node[2] = 0;
+        }
+        else {
+          node[1] = nitems + start[nodes[i].next];
+          node[2] = start[nodes[i].next + 1] - start[nodes[i].next];
+        }
+      }
+      for (i = nn - 1; 0 <= i; --i) { /* boxes bottom-up: children follow their parent */
+        float* const box = bins->bvhbox + RAYCASTING_BOX * (nnodes + i);
+        const int* const node = bins->bvhnode + RAYCASTING_NODE * (nnodes + i);
+        if (0 <= nodes[i].dim) {
+          const float *const a = box + RAYCASTING_BOX, *const b = bins->bvhbox + RAYCASTING_BOX * (nnodes + nodes[i].next);
+          for (j = 0; j < 3; ++j) {
+            box[j] = LIBXS_MIN(a[j], b[j]);
+            box[3 + j] = LIBXS_MAX(a[3 + j], b[3 + j]);
+          }
+        }
+        else {
+          int k;
+          for (j = 0; j < 3; ++j) {
+            box[j] = 1E30f;
+            box[3 + j] = -1E30f;
+          }
+          for (k = node[1]; k < node[1] + node[2]; ++k) {
+            const float* const a = bins->box + RAYCASTING_BOX * bins->bvhitems[k];
+            for (j = 0; j < 3; ++j) {
+              box[j] = LIBXS_MIN(box[j], a[j]);
+              box[3 + j] = LIBXS_MAX(box[3 + j], a[3 + j]);
+            }
+          }
+        }
+      }
+      bins->bvhroot[v] = nnodes;
+      nnodes += nn;
+      nitems += m;
+    }
+  }
+  bins->nnodes = nnodes;
+  free(pts);
+  free(work);
+  free(nodes);
+  return result;
+}
+
+
 int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scene, int nsub, int width, int height,
   int tile, int maxversions)
 {
@@ -1332,6 +1452,7 @@ int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scen
   if (EXIT_SUCCESS == result) {
     bins->ncandidates = k;
     bins->first[0] = 0; /* also without candidates */
+    result = raycasting_bvh(bins, RAYCASTING_LEAF);
   }
   if (EXIT_SUCCESS != result) raycasting_bins_release(bins);
   return result;
@@ -1395,19 +1516,14 @@ static int raycasting_bounds(const float net[], int n, const float frame[], int 
 }
 
 
-static int raycasting_nearer(const void* a, const void* b);
-static int raycasting_nearer(const void* a, const void* b)
-{
-  const double x = ((const raycasting_onscreen_t*)a)->depth, y = ((const raycasting_onscreen_t*)b)->depth;
-  return (x < y ? -1 : (x > y ? 1 : (((const raycasting_onscreen_t*)a)->k - ((const raycasting_onscreen_t*)b)->k)));
-}
-
-
 int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int width, int height)
 {
   const int nversions = bins->nversions, nbins = bins->ntiles_x * bins->ntiles_y * nversions;
+  const size_t ncand = (size_t)LIBXS_MAX(bins->ncandidates, 1);
   raycasting_onscreen_t* const visible = (raycasting_onscreen_t*)malloc(
-    sizeof(raycasting_onscreen_t) * LIBXS_MAX(bins->ncandidates, 1));
+    (sizeof(raycasting_onscreen_t) + sizeof(double) + sizeof(int)) * ncand);
+  double* const keys = (double*)(NULL != visible ? (visible + ncand) : NULL); /* depth of the visible candidates */
+  int* const order = (int*)(NULL != keys ? (keys + ncand) : NULL); /* visible candidates front to back */
   int result = (NULL != visible ? EXIT_SUCCESS : EXIT_FAILURE), nvisible = 0, k, t, x, y;
   int* const offset = bins->offset;
   for (k = 0; k < bins->ncandidates && EXIT_SUCCESS == result; ++k) {
@@ -1424,15 +1540,17 @@ int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int wid
       b[2] = v->bounds[2] - 1;
       b[3] = v->bounds[3] + 1;
       v->k = k;
+      keys[nvisible] = v->depth;
+      order[nvisible] = nvisible;
       ++nvisible;
     }
   }
-  if (EXIT_SUCCESS == result) { /* tiles are filled front to back, a version after another */
-    qsort(visible, nvisible, sizeof(raycasting_onscreen_t), raycasting_nearer);
+  if (EXIT_SUCCESS == result) { /* tiles are filled front to back (stable: ties by candidate), a version after another */
+    libxs_sort(order, nvisible, sizeof(int), libxs_cmp_f64_idx, keys);
     memset(offset, 0, sizeof(int) * (nbins + 1));
     for (k = 0; k < nvisible; ++k) {
-      const int* const bounds = visible[k].bounds;
-      const int version = bins->version[visible[k].k];
+      const int* const bounds = visible[order[k]].bounds;
+      const int version = bins->version[visible[order[k]].k];
       for (y = bounds[2] / bins->tile; y <= bounds[3] / bins->tile; ++y) {
         for (x = bounds[0] / bins->tile; x <= bounds[1] / bins->tile; ++x) {
           ++offset[(y * bins->ntiles_x + x) * nversions + version + 1];
@@ -1445,11 +1563,12 @@ int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int wid
   }
   if (EXIT_SUCCESS == result) {
     for (k = 0; k < nvisible; ++k) {
-      const int* const bounds = visible[k].bounds;
-      const int version = bins->version[visible[k].k];
+      const raycasting_onscreen_t* const v = visible + order[k];
+      const int* const bounds = v->bounds;
+      const int version = bins->version[v->k];
       for (y = bounds[2] / bins->tile; y <= bounds[3] / bins->tile; ++y) {
         for (x = bounds[0] / bins->tile; x <= bounds[1] / bins->tile; ++x) {
-          bins->items[offset[(y * bins->ntiles_x + x) * nversions + version]++] = visible[k].k;
+          bins->items[offset[(y * bins->ntiles_x + x) * nversions + version]++] = v->k;
         }
       }
     }
@@ -1484,6 +1603,10 @@ void raycasting_bins_swap(raycasting_bins_t* bins)
 void raycasting_bins_release(raycasting_bins_t* bins)
 {
   if (NULL != bins) {
+    free(bins->box);
+    free(bins->bvhbox);
+    free(bins->bvhnode);
+    free(bins->bvhitems);
     free(bins->spare.depth);
     free(bins->spare.bounds);
     free(bins->spare.offset);
