@@ -77,13 +77,13 @@ static int raycasting_cases_write(raycasting_cases_t* cases, const raycasting_sc
     fprintf(cases->file, "\n");
     cases->written[patch] = 1;
   }
-  for (k = bins->offset[t]; k < bins->offset[t + 1]; ++k) {
+  for (k = bins->offset[t * bins->nversions]; k < bins->offset[(t + 1) * bins->nversions]; ++k) {
     if (patch == bins->patch[bins->items[k]]) ++ncand;
   }
   raycasting_cpu_ray(eye, dir, frame, x, y, width, height);
   fprintf(cases->file, "case %i %i %i %i %i %i %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %i", kind, f, x, y, patch,
     (int)dev[2], exp[0], dev[0], frame[12], frame[13], eye[0], eye[1], eye[2], dir[0], dir[1], dir[2], ncand);
-  for (k = bins->offset[t]; k < bins->offset[t + 1]; ++k) {
+  for (k = bins->offset[t * bins->nversions]; k < bins->offset[(t + 1) * bins->nversions]; ++k) {
     const int cand = bins->items[k];
     if (patch == bins->patch[cand]) {
       for (q = 0; q < RAYCASTING_DOMAIN; ++q) fprintf(cases->file, " %.9g", bins->domain[RAYCASTING_DOMAIN * cand + q]);
@@ -111,7 +111,7 @@ int raycasting_cases_harvest(raycasting_cases_t* cases, const raycasting_scene_t
     const int kind = raycasting_cases_kind(dev[0], exp[0]), x = i % width, y = i / width;
     if (0 != cases->all) { /* every patch among the tile's candidates, each once per pixel */
       const int t = (y / bins->tile) * bins->ntiles_x + x / bins->tile, stamp = f * width * height + i;
-      for (k = bins->offset[t]; k < bins->offset[t + 1] && EXIT_SUCCESS == result; ++k) {
+      for (k = bins->offset[t * bins->nversions]; k < bins->offset[(t + 1) * bins->nversions] && EXIT_SUCCESS == result; ++k) {
         const int patch = bins->patch[bins->items[k]];
         if (stamp != cases->seen[patch]) {
           cases->seen[patch] = stamp;

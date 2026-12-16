@@ -33,6 +33,8 @@
 #define RAYCASTING_NETSIZE(PU, PV) (RAYCASTING_POINT * ((PU) + 1) * ((PV) + 1) + 24 * (PU) * (PV))
 /* floats per pixel: t of the nearest intersection (negative: none), the work spent, and the patch (negative: none) */
 #define RAYCASTING_INFO 3
+/* most versions of the kernel (degrees of the candidates) per frame */
+#define RAYCASTING_MAXVERSIONS 16
 
 
 /* Bezier patches: control points stored row by row (u varies fastest), RAYCASTING_POINT each. */
@@ -53,9 +55,11 @@ typedef struct raycasting_bins_t {
   float* nets; /* net of every candidate (raycasting_net) */
   int* first; /* first float of each candidate in nets, ncandidates + 1 entries */
   float* depth; /* least view depth of each candidate (this frame), a bound of t (view direction of unit dot) */
-  int* offset; /* first item of each tile, ntiles + 1 entries */
+  int* version; /* version of each candidate */
+  int* offset; /* first item of each tile and version (tile * nversions + version), ntiles * nversions + 1 entries */
   int* items;
-  int ncandidates, nitems, maxitems, ntiles_x, ntiles_y, tile;
+  int versions[2 * RAYCASTING_MAXVERSIONS]; /* degrees of each version (zero: any, up to the scene's) */
+  int ncandidates, nitems, maxitems, ntiles_x, ntiles_y, tile, nversions;
 } raycasting_bins_t;
 
 /* Failing pixel (RAYCASTING_CHECK=2) as a case to replay: the ray, and the patch of the expected result. */
@@ -100,9 +104,13 @@ void raycasting_net(float net[], const float points[], int pu, int pv, const flo
 /* Highest degree of the patches in either direction. */
 int raycasting_scene_maxdeg(const raycasting_scene_t* scene);
 
-/* Splits every patch into nsub x nsub candidates; tiles are tile x tile pixels. */
-int raycasting_bins_init(
-  raycasting_bins_t* bins, const raycasting_scene_t* scene, int nsub, int width, int height, int tile);
+/**
+ * Splits every patch into nsub x nsub candidates; tiles are tile x tile pixels. Candidates fall
+ * into at most maxversions versions: one per pair of degrees (most candidates first), and one for
+ * any degrees if pairs remain.
+ */
+int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scene, int nsub, int width, int height,
+  int tile, int maxversions);
 /* Assigns the candidates to the tiles their projected control points cover, nearest first. */
 int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int width, int height);
 void raycasting_bins_release(raycasting_bins_t* bins);

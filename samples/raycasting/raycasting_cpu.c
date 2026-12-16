@@ -19,16 +19,34 @@ int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_
   const raycasting_bins_t* bins, const float frame[], int width, int height, int solver)
 {
   const int npixels = width * height;
-  int i;
+  float* const hit = (float*)malloc(sizeof(float) * 2 * LIBXS_MAX(npixels, 1));
+  int* const cand = (int*)malloc(sizeof(int) * LIBXS_MAX(npixels, 1));
+  const int result = ((NULL != hit && NULL != cand) ? EXIT_SUCCESS : EXIT_FAILURE);
+  int v, i;
+  for (v = 0; v < bins->nversions && EXIT_SUCCESS == result; ++v) { /* one launch per version */
 #if defined(_OPENMP)
-# pragma omp parallel for schedule(dynamic, 64)
+#   pragma omp parallel for schedule(dynamic, 64)
 #endif
-  for (i = 0; i < npixels; ++i) {
-    LIBXSTREAM_CPU_WORKITEM(i % width, i / width, 0, 0, 0, 1, 1);
-    raycasting(image, info, scene->points, scene->patches, scene->materials, bins->domain, bins->patch, bins->nets,
-      bins->first, bins->depth, bins->offset, bins->items, frame, width, height, bins->tile, bins->ntiles_x, solver);
+    for (i = 0; i < npixels; ++i) {
+      LIBXSTREAM_CPU_WORKITEM(i % width, i / width, 0, 0, 0, 1, 1);
+      raycasting(info, hit, cand, scene->points, scene->patches, bins->domain, bins->patch, bins->nets, bins->first,
+        bins->depth, bins->offset, bins->items, frame, width, height, bins->tile, bins->ntiles_x, bins->nversions, v,
+        solver);
+    }
   }
-  return EXIT_SUCCESS;
+  if (EXIT_SUCCESS == result) {
+#if defined(_OPENMP)
+#   pragma omp parallel for schedule(dynamic, 64)
+#endif
+    for (i = 0; i < npixels; ++i) {
+      LIBXSTREAM_CPU_WORKITEM(i % width, i / width, 0, 0, 0, 1, 1);
+      raycasting_shade(image, hit, cand, scene->points, scene->patches, scene->materials, bins->patch, bins->nets,
+        bins->first, frame, width, height, solver);
+    }
+  }
+  free(hit);
+  free(cand);
+  return result;
 }
 
 

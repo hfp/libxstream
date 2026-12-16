@@ -676,13 +676,49 @@ int raycasting_scene_maxdeg(const raycasting_scene_t* scene)
 }
 
 
-int raycasting_bins_init(
-  raycasting_bins_t* bins, const raycasting_scene_t* scene, int nsub, int width, int height, int tile)
+/* Versions of the kernel: a pair of degrees each (most candidates first), and any degrees if pairs remain. */
+static int raycasting_versions(raycasting_bins_t* bins, const raycasting_scene_t* scene, int maxversions)
+{
+  const int maxdeg = raycasting_scene_maxdeg(scene), npairs = (maxdeg + 1) * (maxdeg + 1);
+  int* const count = (int*)calloc(npairs, sizeof(int));
+  int result = (NULL != count ? EXIT_SUCCESS : EXIT_FAILURE), nused = 0, p, v;
+  const int nmax = LIBXS_CLMP(maxversions, 1, RAYCASTING_MAXVERSIONS);
+  for (p = 0; p < scene->npatches && EXIT_SUCCESS == result; ++p) {
+    const int* const patch = scene->patches + RAYCASTING_PATCH * p;
+    if (0 == count[patch[2] * (maxdeg + 1) + patch[1]]++) ++nused;
+  }
+  bins->nversions = 0;
+  for (v = 0; v < (nused <= nmax ? nused : (nmax - 1)) && EXIT_SUCCESS == result; ++v) { /* most patches first */
+    int best = 0;
+    for (p = 1; p < npairs; ++p) {
+      if (count[best] < count[p]) best = p;
+    }
+    bins->versions[2 * v + 0] = best % (maxdeg + 1);
+    bins->versions[2 * v + 1] = best / (maxdeg + 1);
+    count[best] = 0;
+    ++bins->nversions;
+  }
+  if (EXIT_SUCCESS == result && nmax < nused) { /* any degrees: the remaining pairs */
+    bins->versions[2 * bins->nversions + 0] = bins->versions[2 * bins->nversions + 1] = 0;
+    ++bins->nversions;
+  }
+  if (EXIT_SUCCESS == result && 0 == bins->nversions) { /* no patches */
+    bins->versions[0] = bins->versions[1] = 0;
+    bins->nversions = 1;
+  }
+  free(count);
+  return result;
+}
+
+
+int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scene, int nsub, int width, int height,
+  int tile, int maxversions)
 {
   const int ncandidates = scene->npatches * nsub * nsub;
   int result = ((NULL != bins && 0 < nsub && 0 < tile) ? EXIT_SUCCESS : EXIT_FAILURE), p, i, j, k;
   size_t nfloats = 0;
   if (NULL != bins) memset(bins, 0, sizeof(*bins));
+  if (EXIT_SUCCESS == result) result = raycasting_versions(bins, scene, maxversions);
   if (EXIT_SUCCESS == result) {
     bins->patches = scene->patches;
     bins->tile = tile;
@@ -698,9 +734,10 @@ int raycasting_bins_init(
     bins->nets = (float*)malloc(sizeof(float) * LIBXS_MAX(nfloats, 1));
     bins->first = (int*)malloc(sizeof(int) * (ncandidates + 1));
     bins->depth = (float*)malloc(sizeof(float) * LIBXS_MAX(ncandidates, 1));
-    bins->offset = (int*)malloc(sizeof(int) * (bins->ntiles_x * bins->ntiles_y + 1));
+    bins->version = (int*)malloc(sizeof(int) * LIBXS_MAX(ncandidates, 1));
+    bins->offset = (int*)malloc(sizeof(int) * (bins->ntiles_x * bins->ntiles_y * bins->nversions + 1));
     if (NULL == bins->domain || NULL == bins->patch || NULL == bins->nets || NULL == bins->first || NULL == bins->depth
-        || NULL == bins->offset)
+        || NULL == bins->version || NULL == bins->offset)
     {
       result = EXIT_FAILURE;
     }
@@ -708,6 +745,10 @@ int raycasting_bins_init(
   for (p = 0, k = 0; p < scene->npatches && EXIT_SUCCESS == result; ++p) {
     const int* const patch = scene->patches + RAYCASTING_PATCH * p;
     const int size = RAYCASTING_NETSIZE(patch[1], patch[2]);
+    int version = bins->nversions - 1; /* any degrees, unless a version has the patch's */
+    for (i = 0; i < bins->nversions; ++i) {
+      if (patch[1] == bins->versions[2 * i] && patch[2] == bins->versions[2 * i + 1]) version = i;
+    }
     for (j = 0; j < nsub; ++j) {
       for (i = 0; i < nsub; ++i, ++k) {
         float* const domain = bins->domain + RAYCASTING_DOMAIN * k;
@@ -716,6 +757,7 @@ int raycasting_bins_init(
         domain[2] = (float)j / nsub;
         domain[3] = (float)(j + 1) / nsub;
         bins->patch[k] = p;
+        bins->version[k] = version;
         if (0 == k) bins->first[0] = 0;
         bins->first[k + 1] = bins->first[k] + size;
         raycasting_net(bins->nets + bins->first[k], scene->points + RAYCASTING_POINT * patch[0], patch[1], patch[2], domain);
@@ -795,7 +837,7 @@ static int raycasting_nearer(const void* a, const void* b)
 
 int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int width, int height)
 {
-  const int ntiles = bins->ntiles_x * bins->ntiles_y;
+  const int nversions = bins->nversions, nbins = bins->ntiles_x * bins->ntiles_y * nversions;
   raycasting_onscreen_t* const visible = (raycasting_onscreen_t*)malloc(
     sizeof(raycasting_onscreen_t) * LIBXS_MAX(bins->ncandidates, 1));
   int result = (NULL != visible ? EXIT_SUCCESS : EXIT_FAILURE), nvisible = 0, k, t, x, y;
@@ -812,29 +854,33 @@ int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int wid
       ++nvisible;
     }
   }
-  if (EXIT_SUCCESS == result) { /* tiles are filled front to back */
+  if (EXIT_SUCCESS == result) { /* tiles are filled front to back, a version after another */
     qsort(visible, nvisible, sizeof(raycasting_onscreen_t), raycasting_nearer);
-    memset(offset, 0, sizeof(int) * (ntiles + 1));
+    memset(offset, 0, sizeof(int) * (nbins + 1));
     for (k = 0; k < nvisible; ++k) {
       const int* const bounds = visible[k].bounds;
+      const int version = bins->version[visible[k].k];
       for (y = bounds[2] / bins->tile; y <= bounds[3] / bins->tile; ++y) {
-        for (x = bounds[0] / bins->tile; x <= bounds[1] / bins->tile; ++x) ++offset[y * bins->ntiles_x + x + 1];
+        for (x = bounds[0] / bins->tile; x <= bounds[1] / bins->tile; ++x) {
+          ++offset[(y * bins->ntiles_x + x) * nversions + version + 1];
+        }
       }
     }
-    for (t = 0; t < ntiles; ++t) offset[t + 1] += offset[t];
-    bins->nitems = offset[ntiles];
+    for (t = 0; t < nbins; ++t) offset[t + 1] += offset[t];
+    bins->nitems = offset[nbins];
     result = raycasting_grow((void**)&bins->items, &bins->maxitems, 0, LIBXS_MAX(bins->nitems, 1), sizeof(int));
   }
   if (EXIT_SUCCESS == result) {
     for (k = 0; k < nvisible; ++k) {
       const int* const bounds = visible[k].bounds;
+      const int version = bins->version[visible[k].k];
       for (y = bounds[2] / bins->tile; y <= bounds[3] / bins->tile; ++y) {
         for (x = bounds[0] / bins->tile; x <= bounds[1] / bins->tile; ++x) {
-          bins->items[offset[y * bins->ntiles_x + x]++] = visible[k].k;
+          bins->items[offset[(y * bins->ntiles_x + x) * nversions + version]++] = visible[k].k;
         }
       }
     }
-    for (t = ntiles; 0 < t; --t) offset[t] = offset[t - 1]; /* filling advanced each offset to the next tile's */
+    for (t = nbins; 0 < t; --t) offset[t] = offset[t - 1]; /* filling advanced each offset to the next bin's */
     offset[0] = 0;
   }
   free(visible);
@@ -850,6 +896,7 @@ void raycasting_bins_release(raycasting_bins_t* bins)
     free(bins->nets);
     free(bins->first);
     free(bins->depth);
+    free(bins->version);
     free(bins->offset);
     free(bins->items);
     memset(bins, 0, sizeof(*bins));
