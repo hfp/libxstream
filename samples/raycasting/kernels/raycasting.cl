@@ -39,6 +39,13 @@
 #if !defined(RAYCASTING_NSAFE)
 # define RAYCASTING_NSAFE 40
 #endif
+/* steps to a root of an edge polynomial (Illinois), and the width of its bracket that ends them */
+#if !defined(RAYCASTING_NROOT)
+# define RAYCASTING_NROOT 12
+#endif
+#if !defined(RAYCASTING_ROOTTOL)
+# define RAYCASTING_ROOTTOL 1E-6f
+#endif
 #if (16 < RAYCASTING_SPLITS) || (22 < RAYCASTING_ISOLATE)
 # error "RAYCASTING_SPLITS or RAYCASTING_ISOLATE too large for the codes of pieces and intervals"
 #endif
@@ -366,22 +373,24 @@ inline int raycasting_onesign(const float* g, int c, int pu, int pv)
 }
 
 
-/* Range of t over a piece (positive weights: within its control points'); returns the least t. */
-inline float raycasting_trange(const float* g, int pu, int pv, float dd, float* thi)
+/**
+ * Whether t over a piece (positive weights: within its control points') may fall into (tlo, thi),
+ * where thi negative means no upper bound: f3 = t |dir|^2 W, compared without a division.
+ */
+inline int raycasting_tspan(const float* g, int pu, int pv, float dd, float tlo, float thi)
 {
-  float lo = g[2] / (g[3] * dd), hi = lo;
-  int i, j;
+  const float a = tlo * dd, b = thi * dd;
+  int i, j, above = 0, below = (0.0f > thi ? 1 : 0); /* thi negative: no upper bound */
   RAYCASTING_UNROLL(RAYCASTING_MV + 1) for (j = 0; j <= RAYCASTING_MV; ++j) {
     RAYCASTING_UNROLL(RAYCASTING_MU + 1) for (i = 0; i <= RAYCASTING_MU; ++i) {
       if (i <= pu && j <= pv) {
-        const float t = g[RAYCASTING_G(i, j) + 2] / (g[RAYCASTING_G(i, j) + 3] * dd);
-        lo = (t < lo ? t : lo);
-        hi = (t > hi ? t : hi);
+        const float f = g[RAYCASTING_G(i, j) + 2], w = g[RAYCASTING_G(i, j) + 3];
+        if (f > a * w) above = 1;
+        if (f < b * w) below = 1;
       }
     }
   }
-  *thi = hi;
-  return lo;
+  return (0 != above && 0 != below ? 1 : 0);
 }
 
 
@@ -400,32 +409,30 @@ inline int raycasting_graph(const float* g, int pu, int pv, int dirn, float* w)
     RAYCASTING_UNROLL(RAYCASTING_MU + 1) for (i = 0; i <= RAYCASTING_MU; ++i) {
       if ((0 == dirn ? (i < pu && j <= pv) : (i <= pu && j < pv)) && 0 != result) {
         const int q = RAYCASTING_G(i, j), r = (0 == dirn ? RAYCASTING_G(i + 1, j) : RAYCASTING_G(i, j + 1));
-        const float x = g[r] - g[q], y = g[r + 1] - g[q + 1], len2 = x * x + y * y;
-        if (0.0f < len2) {
-          const float s = 1.0f / (float)sqrt(len2), v0 = x * s, v1 = y * s;
-          const float av = a0 * v1 - a1 * v0, vb = v0 * b1 - v1 * b0; /* positive: v counterclockwise of a, b of v */
-          if (0 != empty) {
-            a0 = b0 = v0;
-            a1 = b1 = v1;
-            empty = 0;
-          }
-          else if (0.0f <= av && 0.0f <= vb && 0.0f < v0 * (a0 + b0) + v1 * (a1 + b1)) {} /* within the cone */
-          else if (0.0f > av && 0.0f < vb) { /* clockwise of a, and b within pi */
-            a0 = v0;
-            a1 = v1;
-          }
-          else if (0.0f < av && 0.0f > vb) { /* counterclockwise of b, and a within pi */
-            b0 = v0;
-            b1 = v1;
-          }
-          else result = 0;
+        const float v0 = g[r] - g[q], v1 = g[r + 1] - g[q + 1]; /* signs of cross products: no need of unit length */
+        const float av = a0 * v1 - a1 * v0, vb = v0 * b1 - v1 * b0; /* positive: v counterclockwise of a, b of v */
+        if (0.0f == v0 && 0.0f == v1) result = 0; /* a zero difference: not strictly monotone */
+        else if (0 != empty) {
+          a0 = b0 = v0;
+          a1 = b1 = v1;
+          empty = 0;
         }
-        else result = 0; /* a zero difference: not strictly monotone */
+        else if (0.0f <= av && 0.0f <= vb && (0.0f < a0 * b1 - a1 * b0 || 0.0f < v0 * a0 + v1 * a1)) {} /* within */
+        else if (0.0f > av && 0.0f < vb) { /* clockwise of a, and b within pi */
+          a0 = v0;
+          a1 = v1;
+        }
+        else if (0.0f < av && 0.0f > vb) { /* counterclockwise of b, and a within pi */
+          b0 = v0;
+          b1 = v1;
+        }
+        else result = 0;
       }
     }
   }
-  if (0 != result) {
-    const float x = a0 + b0, y = a1 + b1, len2 = x * x + y * y;
+  if (0 != result) { /* bisector of the unit boundaries */
+    const float la = (float)sqrt(a0 * a0 + a1 * a1), lb = (float)sqrt(b0 * b0 + b1 * b1);
+    const float x = a0 * lb + b0 * la, y = a1 * lb + b1 * la, len2 = x * x + y * y;
     if (0.0f < len2) {
       const float s = 1.0f / (float)sqrt(len2);
       w[0] = x * s;
@@ -623,17 +630,31 @@ inline int raycasting_roots(const float* c, int degree, float* out, int n)
       }
     }
     if (0 != var && n < RAYCASTING_M) {
-      if (1 == var || RAYCASTING_ISOLATE <= level) { /* bisection of the interval's polynomial */
-        float x0 = 0.0f, x1 = 1.0f, f0 = w[0], x;
-        UNROLL_FORCE(1) for (it = 0; it < 24; ++it) {
-          const float xm = 0.5f * (x0 + x1), fm = raycasting_value(w, degree, xm);
-          if (0.0f < fm * f0) {
-            x0 = xm;
-            f0 = fm;
+      if (1 == var || RAYCASTING_ISOLATE <= level) { /* Illinois (regula falsi) on the interval's polynomial */
+        float x0 = 0.0f, x1 = 1.0f, f0 = w[0], f1 = w[degree], x = 0.5f;
+        int side = 0; /* end kept last time: halves its value when kept again */
+        if (0.0f < f0 * f1) f1 = -f0; /* no sign change at the ends (several roots): bisection-like */
+        UNROLL_FORCE(1) for (it = 0; it < RAYCASTING_NROOT; ++it) { /* fixed count: an early exit was miscompiled */
+          if (RAYCASTING_ROOTTOL < x1 - x0 && 0.0f != f0 - f1) {
+            const float xs = x1 - f1 * (x1 - x0) / (f1 - f0);
+            const float xm = (x0 < xs && xs < x1) ? xs : 0.5f * (x0 + x1), fm = raycasting_value(w, degree, xm);
+            x = xm;
+            if (0.0f < fm * f0) {
+              x0 = xm;
+              f0 = fm;
+              if (1 == side) f1 *= 0.5f;
+              side = 1;
+            }
+            else if (0.0f != fm) {
+              x1 = xm;
+              f1 = fm;
+              if (-1 == side) f0 *= 0.5f;
+              side = -1;
+            }
+            else x0 = x1 = xm; /* exact root */
           }
-          else x1 = xm;
         }
-        x = a + size * 0.5f * (x0 + x1);
+        x = a + size * x;
         RAYCASTING_UNROLL(RAYCASTING_M) for (i = 0; i < RAYCASTING_M; ++i) {
           if (i == n) out[i] = x;
         }
@@ -1041,9 +1062,7 @@ inline void raycasting_certified(global const float* restrict net, raycasting_so
     int split = 0;
     ++st->nodes;
     if (0 == raycasting_onesign(g, 0, pu, pv) && 0 == raycasting_onesign(g, 1, pu, pv)) {
-      float thi;
-      const float tlo = raycasting_trange(g, pu, pv, st->dd, &thi);
-      if ((0.0f > st->t || tlo < st->t) && st->tmin < thi) {
+      if (0 != raycasting_tspan(g, pu, pv, st->dd, st->tmin, st->t)) { /* t may fall into (tmin, t) */
         float w[2];
         const int dirn = (0 != raycasting_graph(g, pu, pv, 0, w) ? 0 : (0 != raycasting_graph(g, pu, pv, 1, w) ? 1 : -1));
         if (0 <= dirn && (2 == jsign || (0 == jsign && 0 == cvalid))) { /* det J over the candidate, cut out */
@@ -1075,19 +1094,25 @@ inline void raycasting_certified(global const float* restrict net, raycasting_so
     }
     if (0 != split) { /* halves along u (even level) or v */
       const int dirn = (level & 1), m = (0 == dirn ? pu : pv);
-      float tl = 0.0f, tu = 0.0f; /* t (times W) of the control points in the lower and upper half */
+      float tl = 0.0f, tu = 0.0f, wl = 0.0f, wu = 0.0f; /* f3 and W of the control points in the lower and upper half */
       int upper, lower;
       RAYCASTING_UNROLL(RAYCASTING_MV + 1) for (j = 0; j <= RAYCASTING_MV; ++j) {
         RAYCASTING_UNROLL(RAYCASTING_MU + 1) for (i = 0; i <= RAYCASTING_MU; ++i) {
           if (i <= pu && j <= pv) {
             const int index = (0 == dirn ? i : j);
-            const float t = g[RAYCASTING_G(i, j) + 2] / g[RAYCASTING_G(i, j) + 3];
-            if (2 * index < m) tl += t;
-            if (2 * index > m) tu += t;
+            const float f = g[RAYCASTING_G(i, j) + 2], w = g[RAYCASTING_G(i, j) + 3];
+            if (2 * index < m) {
+              tl += f;
+              wl += w;
+            }
+            if (2 * index > m) {
+              tu += f;
+              wu += w;
+            }
           }
         }
       }
-      upper = (tu < tl ? 1 : 0);
+      upper = (tu * wl < tl * wu ? 1 : 0); /* nearer half first: tu / wu < tl / wl */
       lower = (0 == dirn ? (2 * (code & 255)) | (code & 0xFF00) : (code & 255) | ((2 * ((code >> 8) & 255)) << 8));
       pend |= 1 << level; /* the other half waits */
       code = (lower + (0 == dirn ? 1 : 256) * upper) | ((level + 1) << 16);
