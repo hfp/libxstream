@@ -1220,7 +1220,7 @@ inline void raycasting_domain(int code, float* dom)
  * the other half waits as a bit of its level, and is found again from the current piece's code
  * (the path of halves), then projected and cut out.
  */
-inline void raycasting_certified(global const float* restrict net, raycasting_solve_t* st)
+INLINE_FORCE void raycasting_certified(global const float* restrict net, raycasting_solve_t* st)
 {
   float g[RAYCASTING_NET];
 #if defined(RAYCASTING_FOLD)
