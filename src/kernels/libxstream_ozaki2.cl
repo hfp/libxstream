@@ -2700,14 +2700,21 @@ INLINE_FORCE void oz2g_grade_reduce(const oz2g_grade_t* restrict g, int ng, OZAK
  * Raises the certificate by one vector's totals: the largest sum rounded up (with one unit per
  * nonzero element), the smallest sum rounded down (as its complement), and the largest counts.
  * Non-negative floats order as their bits do. A vector of zeros has no product to certify.
+ * Every vector raises the same few words, so an atomic only goes where it raises one: a
+ * maximum only grows, and a stale read can cost an atomic but never lose a value.
  */
+INLINE_FORCE void oz2g_grade_raise(global int* p, int value)
+{
+  if (*(volatile global int*)p < value) atomic_max(p, value);
+}
+
 INLINE_FORCE void oz2g_grade_store(const oz2g_grade_t* restrict total, global int* restrict out)
 {
   if (0 != total->nz) {
     int t;
-    atomic_max(out, as_int(convert_float_rtp(total->s + total->nz)));
-    atomic_max(out + 1, OZAKI_GRADE_INF - as_int(convert_float_rtn(total->s)));
-    for (t = 0; t < OZAKI_GRADE_NT; ++t) atomic_max(out + 2 + t, (int)total->c[t]);
+    oz2g_grade_raise(out, as_int(convert_float_rtp(total->s + total->nz)));
+    oz2g_grade_raise(out + 1, OZAKI_GRADE_INF - as_int(convert_float_rtn(total->s)));
+    for (t = 0; t < OZAKI_GRADE_NT; ++t) oz2g_grade_raise(out + 2 + t, (int)total->c[t]);
   }
 }
 
