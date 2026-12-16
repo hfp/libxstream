@@ -40,8 +40,9 @@
 
 
 typedef struct raycasting_device_t {
-  void *points, *patches, *materials, *domain, *patch, *nets, *first, *depth, *offset, *items, *frame, *image, *info;
-  void *hit, *cand; /* state of a pixel between versions: (u, v) of its root, and its candidate */
+  void *points, *patches, *materials, *domain, *patch, *nets, *first, *depth, *bounds, *offset, *items, *frame, *image;
+  void* info;
+  void *hit, *cand; /* state of a pixel between versions: (u, v) of its root and their kind, and its candidate */
   size_t maxitems;
 } raycasting_device_t;
 
@@ -161,6 +162,9 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
     result = libxstream_mem_allocate(&device->depth, sizeof(float) * LIBXS_MAX(bins->ncandidates, 1));
   }
   if (EXIT_SUCCESS == result) {
+    result = libxstream_mem_allocate(&device->bounds, sizeof(int) * 4 * LIBXS_MAX(bins->ncandidates, 1));
+  }
+  if (EXIT_SUCCESS == result) {
     result = libxstream_mem_allocate(&device->offset, sizeof(int) * (ntiles * bins->nversions + 1));
   }
   if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->frame, sizeof(float) * RAYCASTING_FRAME);
@@ -170,7 +174,7 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
   if (EXIT_SUCCESS == result) {
     result = libxstream_mem_allocate(&device->info, sizeof(float) * RAYCASTING_INFO * npixels);
   }
-  if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->hit, sizeof(float) * 2 * npixels);
+  if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->hit, sizeof(float) * 3 * npixels);
   if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->cand, sizeof(int) * npixels);
   return result;
 }
@@ -187,6 +191,7 @@ static void raycasting_release(raycasting_device_t* device)
   if (NULL != device->nets) libxstream_mem_deallocate(device->nets);
   if (NULL != device->first) libxstream_mem_deallocate(device->first);
   if (NULL != device->depth) libxstream_mem_deallocate(device->depth);
+  if (NULL != device->bounds) libxstream_mem_deallocate(device->bounds);
   if (NULL != device->offset) libxstream_mem_deallocate(device->offset);
   if (NULL != device->items) libxstream_mem_deallocate(device->items);
   if (NULL != device->frame) libxstream_mem_deallocate(device->frame);
@@ -218,6 +223,9 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
   }
   if (EXIT_SUCCESS == result && 0 < bins->ncandidates) {
     result = libxstream_mem_copy_h2d(bins->depth, device->depth, sizeof(float) * bins->ncandidates, stream);
+    if (EXIT_SUCCESS == result) {
+      result = libxstream_mem_copy_h2d(bins->bounds, device->bounds, sizeof(int) * 4 * bins->ncandidates, stream);
+    }
   }
   if (EXIT_SUCCESS == result) {
     result = libxstream_mem_copy_h2d(bins->offset, device->offset, sizeof(int) * (nbins + 1), stream);
@@ -242,16 +250,17 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
     if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 7, device->nets);
     if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 8, device->first);
     if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 9, device->depth);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 10, device->offset);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 11, device->items);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 12, device->frame);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 13, sizeof(int), &width);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 14, sizeof(int), &height);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 15, sizeof(int), &bins->tile);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 16, sizeof(int), &bins->ntiles_x);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 17, sizeof(int), &bins->nversions);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 18, sizeof(int), &v);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 19, sizeof(int), &solver);
+    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 10, device->bounds);
+    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 11, device->offset);
+    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 12, device->items);
+    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 13, device->frame);
+    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 14, sizeof(int), &width);
+    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 15, sizeof(int), &height);
+    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 16, sizeof(int), &bins->tile);
+    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 17, sizeof(int), &bins->ntiles_x);
+    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 18, sizeof(int), &bins->nversions);
+    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 19, sizeof(int), &v);
+    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 20, sizeof(int), &solver);
     if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, global, NULL, 0, NULL, NULL);
   }
   if (EXIT_SUCCESS == result) {
@@ -268,7 +277,6 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
     if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 9, device->frame);
     if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 10, sizeof(int), &width);
     if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 11, sizeof(int), &height);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 12, sizeof(int), &solver);
     if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, global, NULL, 0, NULL, NULL);
   }
   return result;
@@ -351,7 +359,7 @@ int main(int argc, char* argv[])
   raycasting_cases_t cases;
   const raycasting_kernels_t *kernels[RAYCASTING_MAXVERSIONS], *shading = NULL;
   libxs_registry_t* registry = NULL;
-  double duration = 0, nsteps = 0, reparam[2];
+  double duration = 0, nsteps = 0, nlanes = 0, reparam[2]; /* nlanes: work of the busiest of 16 pixels */
   float frame[RAYCASTING_FRAME];
   size_t size[2];
   int result = (NULL != image ? libxstream_init() : EXIT_FAILURE), f, nrows = 0, ndiff = 0, ntimed = 0;
@@ -446,6 +454,12 @@ int main(int argc, char* argv[])
       if (EXIT_SUCCESS == result) {
         int i;
         for (i = 0; i < npixels; ++i) nsteps += info[RAYCASTING_INFO * i + 1];
+        for (i = 0; i < npixels; i += 16) { /* 16 neighbours in a row: SIMD lanes wait for the busiest */
+          float most = 0;
+          int j;
+          for (j = i; j < LIBXS_MIN(i + 16, npixels); ++j) most = LIBXS_MAX(most, info[RAYCASTING_INFO * j + 1]);
+          nlanes += 16 * most;
+        }
         raycasting_compare(counts, image, info, aux, npixels);
       }
     }
@@ -476,9 +490,10 @@ int main(int argc, char* argv[])
     printf("\n");
     if (2 <= check) { /* percentages of the surface pixels, steps per pixel of all frames */
       const double n = LIBXS_MAX(counts[3], 1);
-      printf("%s: missed=%.2f%% false=%.2f%% other=%.2f%% %s/pixel=%.1f\n", 0 == solver ? "newton" : "certified",
+      const char* const name = (0 == solver ? "newton" : (1 == solver ? "certified" : "newton+certified"));
+      printf("%s: missed=%.2f%% false=%.2f%% other=%.2f%% %s/pixel=%.1f (busiest of 16: %.1f)\n", name,
         100.0 * counts[0] / n, 100.0 * counts[1] / n, 100.0 * counts[2] / n, 0 == solver ? "steps" : "pieces",
-        nsteps / ((double)npixels * nframes));
+        nsteps / ((double)npixels * nframes), nlanes / ((double)npixels * nframes));
     }
     if (0 != harvest) printf("harvested: %i cases into %s\n", cases.ncases, env_harvest);
     if (NULL != ref && ndiff > npixels / 100) result = EXIT_FAILURE;

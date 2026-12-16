@@ -735,9 +735,10 @@ int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scen
     bins->first = (int*)malloc(sizeof(int) * (ncandidates + 1));
     bins->depth = (float*)malloc(sizeof(float) * LIBXS_MAX(ncandidates, 1));
     bins->version = (int*)malloc(sizeof(int) * LIBXS_MAX(ncandidates, 1));
+    bins->bounds = (int*)malloc(sizeof(int) * 4 * LIBXS_MAX(ncandidates, 1));
     bins->offset = (int*)malloc(sizeof(int) * (bins->ntiles_x * bins->ntiles_y * bins->nversions + 1));
     if (NULL == bins->domain || NULL == bins->patch || NULL == bins->nets || NULL == bins->first || NULL == bins->depth
-        || NULL == bins->version || NULL == bins->offset)
+        || NULL == bins->version || NULL == bins->bounds || NULL == bins->offset)
     {
       result = EXIT_FAILURE;
     }
@@ -849,7 +850,12 @@ int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int wid
     if (0 != raycasting_bounds(bins->nets + bins->first[k], n, frame, width, height, v->bounds,
                &v->depth))
     {
+      int* const b = bins->bounds + 4 * k; /* a pixel wider: the device rounds otherwise */
       bins->depth[k] = (float)(v->depth - 1E-6 * fabs(v->depth)); /* rounded down */
+      b[0] = v->bounds[0] - 1;
+      b[1] = v->bounds[1] + 1;
+      b[2] = v->bounds[2] - 1;
+      b[3] = v->bounds[3] + 1;
       v->k = k;
       ++nvisible;
     }
@@ -897,6 +903,7 @@ void raycasting_bins_release(raycasting_bins_t* bins)
     free(bins->first);
     free(bins->depth);
     free(bins->version);
+    free(bins->bounds);
     free(bins->offset);
     free(bins->items);
     memset(bins, 0, sizeof(*bins));

@@ -1133,15 +1133,17 @@ inline void raycasting_certified(global const float* restrict net, raycasting_so
 
 /**
  * Nearest root of every pixel over the candidates of one version (degrees) in its tile, nearest
- * first. The state of a pixel carries over from the version before (version > 0): t, work, and
- * patch (info), (u, v) of the root (hit), and its candidate (cand).
+ * first: by Newton (solver 0), certified (solver 1), or certified below the root Newton found
+ * (solver 2), which only proves that no root is nearer or finds it. The state of a pixel carries
+ * over from the version before (version > 0): t, work, and patch (info), (u, v) of the root and
+ * whether it is within the candidate's net (hit), and the candidate (cand).
  */
 kernel void raycasting(global float* restrict info, global float* restrict hit, global int* restrict cand,
   global const float* restrict points, global const int* restrict patches, global const float* restrict domain,
   global const int* restrict patch, global const float* restrict nets, global const int* restrict first,
-  global const float* restrict depth, global const int* restrict offset, global const int* restrict items,
-  global const float* restrict frame, int width, int height, int tile, int ntiles_x, int nversions, int version,
-  int solver)
+  global const float* restrict depth, global const int* restrict bounds, global const int* restrict offset,
+  global const int* restrict items, global const float* restrict frame, int width, int height, int tile, int ntiles_x,
+  int nversions, int version, int solver)
 {
   const int x = (int)get_global_id(0), y = (int)get_global_id(1);
   if (x < width && y < height) {
@@ -1149,21 +1151,24 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     const float tol = frame[12], tmin = frame[13];
     float eye[3], dir[3], n1[3], n2[3], d[2];
     float tbest = -1.0f, ubest = 0.0f, vbest = 0.0f, nsteps = 0.0f;
-    int k, best = -1;
+    int k, best = -1, innet = 0; /* (u, v) within the candidate's net, else of the patch */
     if (0 < version) {
       best = cand[i];
       tbest = info[3 * i + 0];
       nsteps = info[3 * i + 1];
-      ubest = hit[2 * i + 0];
-      vbest = hit[2 * i + 1];
+      ubest = hit[3 * i + 0];
+      vbest = hit[3 * i + 1];
+      innet = (0.0f != hit[3 * i + 2] ? 1 : 0);
     }
     raycasting_ray(frame, x, y, width, height, eye, dir);
     raycasting_planes(eye, dir, n1, n2, d);
-    if (0 == RAYCASTING_SOLVE(solver)) {
+    if (1 != RAYCASTING_SOLVE(solver)) { /* Newton */
       int count = 0;
       for (k = offset[t]; k < offset[t + 1]; ++k) {
         const int c = items[k];
-        if (0 > best || depth[c] <= tbest) { /* nearest first: no nearer root behind tbest */
+        if ((0 > best || depth[c] <= tbest) /* nearest first: no nearer root behind tbest */
+          && bounds[4 * c + 0] <= x && x <= bounds[4 * c + 1] && bounds[4 * c + 2] <= y && y <= bounds[4 * c + 3])
+        {
           global const int* restrict const p = patches + 4 * patch[c];
           float u = 0.5f * (domain[4 * c + 0] + domain[4 * c + 1]);
           float v = 0.5f * (domain[4 * c + 2] + domain[4 * c + 3]);
@@ -1174,18 +1179,21 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
             ubest = u;
             vbest = v;
             best = c;
+            innet = 0;
           }
         }
       }
-      nsteps += (float)count;
+      if (0 == RAYCASTING_SOLVE(solver)) nsteps += (float)count;
     }
-    else { /* (u, v) of the nearest root within its candidate */
+    if (0 != RAYCASTING_SOLVE(solver)) { /* certified: (u, v) of the nearest root within its candidate */
       raycasting_solve_t st;
       raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
       st.t = (0 <= best ? tbest : -1.0f); /* a root of a version before bounds t */
       for (k = offset[t]; k < offset[t + 1]; ++k) {
         const int c = items[k];
-        if (0 > best || depth[c] <= tbest) { /* nearest first: no nearer root behind tbest */
+        if ((0 > best || depth[c] <= tbest) /* nearest first: no nearer root behind tbest */
+          && bounds[4 * c + 0] <= x && x <= bounds[4 * c + 1] && bounds[4 * c + 2] <= y && y <= bounds[4 * c + 3])
+        {
           global const int* restrict const p = patches + 4 * patch[c];
           st.pu = RAYCASTING_DEGU(p[1]);
           st.pv = RAYCASTING_DEGV(p[2]);
@@ -1196,6 +1204,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
             ubest = st.u;
             vbest = st.v;
             best = c;
+            innet = 1;
           }
         }
       }
@@ -1204,8 +1213,9 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     info[3 * i + 0] = (0 <= best ? tbest : -1.0f);
     info[3 * i + 1] = nsteps;
     info[3 * i + 2] = (float)(0 <= best ? patch[best] : -1);
-    hit[2 * i + 0] = ubest;
-    hit[2 * i + 1] = vbest;
+    hit[3 * i + 0] = ubest;
+    hit[3 * i + 1] = vbest;
+    hit[3 * i + 2] = (float)innet;
     cand[i] = best;
   }
 }
@@ -1215,7 +1225,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
 kernel void raycasting_shade(global uchar* restrict image, global const float* restrict hit,
   global const int* restrict cand, global const float* restrict points, global const int* restrict patches,
   global const float* restrict materials, global const int* restrict patch, global const float* restrict nets,
-  global const int* restrict first, global const float* restrict frame, int width, int height, int solver)
+  global const int* restrict first, global const float* restrict frame, int width, int height)
 {
   const int x = (int)get_global_id(0), y = (int)get_global_id(1);
   if (x < width && y < height) {
@@ -1227,8 +1237,8 @@ kernel void raycasting_shade(global uchar* restrict image, global const float* r
       global const float* restrict const m = materials + 10 * p[3];
       float eye[3], dir[3], s[4], su[4], sv[4], nrm[3], light[3], hdir[3], view[3], pu[3], pv[3], diff, spec;
       raycasting_ray(frame, x, y, width, height, eye, dir);
-      bezier_patch(0 == RAYCASTING_SOLVE(solver) ? (points + 4 * p[0]) : (nets + first[best]), p[1], p[2], 4,
-        hit[2 * i + 0], hit[2 * i + 1], s, su, sv);
+      bezier_patch(0.0f == hit[3 * i + 2] ? (points + 4 * p[0]) : (nets + first[best]), p[1], p[2], 4, hit[3 * i + 0],
+        hit[3 * i + 1], s, su, sv);
       UNROLL_FORCE(3) for (c = 0; c < 3; ++c) { /* tangents of X/W, times W */
         pu[c] = su[c] - s[c] / s[3] * su[3];
         pv[c] = sv[c] - s[c] / s[3] * sv[3];

@@ -55,6 +55,7 @@ typedef struct raycasting_bins_t {
   float* nets; /* net of every candidate (raycasting_net) */
   int* first; /* first float of each candidate in nets, ncandidates + 1 entries */
   float* depth; /* least view depth of each candidate (this frame), a bound of t (view direction of unit dot) */
+  int* bounds; /* pixels each candidate may cover (this frame): x0, x1, y0, y1, inclusive */
   int* version; /* version of each candidate */
   int* offset; /* first item of each tile and version (tile * nversions + version), ntiles * nversions + 1 entries */
   int* items;
@@ -115,7 +116,7 @@ int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scen
 int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int width, int height);
 void raycasting_bins_release(raycasting_bins_t* bins);
 
-/* Renders a frame on the host with the device kernel (reference): solver 0 (Newton) or 1 (certified). */
+/* Renders a frame on the host with the device kernel (reference): solver 0 (Newton), 1 (certified), or 2 (both). */
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
   const raycasting_bins_t* bins, const float frame[], int width, int height, int solver);
 /* The kernel's ray of a pixel (host). */
