@@ -59,6 +59,10 @@ well. The last frame is written to
   found a root is solved by the certified solver only if no certificate shows
   that the candidate has one root at most, and a candidate where Newton failed
   or left it is solved as well. Exact like the certified solver.
+- `RAYCASTING_QUEUE=n`: solver 2 queues the candidates to be certified (n per
+  pixel, 2 by default) after Newton, and work-items take the next one when done
+  with the last (`RAYCASTING_PERSIST` work-items, 32768 by default). A full queue
+  falls back to solving inline; 0 always solves inline.
 - `RAYCASTING_CONTINUE=1`: Newton (solvers 0 and 2) solves the pixels of even x
   and y first; the other pixels start from their neighbours' roots where these
   hit one patch, and skip the candidates then (continuation). Off by default:

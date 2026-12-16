@@ -728,8 +728,11 @@ inline int raycasting_roots(const float* c, int degree, float* out, int n)
     }
     if (0 != var && n < RAYCASTING_M) {
       if (1 == var || RAYCASTING_ISOLATE <= level) { /* Illinois (regula falsi) on the interval's polynomial */
-        float x0 = 0.0f, x1 = 1.0f, f0 = w[0], f1 = w[degree], x = 0.5f;
+        float x0 = 0.0f, x1 = 1.0f, f0 = w[0], f1 = 0.0f, x = 0.5f;
         int side = 0; /* end kept last time: halves its value when kept again */
+        RAYCASTING_UNROLL(RAYCASTING_M + 1) for (i = 0; i <= RAYCASTING_M; ++i) { /* w[degree]: no indirect access */
+          if (i == degree) f1 = w[i];
+        }
         if (0.0f < f0 * f1) f1 = -f0; /* no sign change at the ends (several roots): bisection-like */
         UNROLL_FORCE(1) for (it = 0; it < RAYCASTING_NROOT; ++it) { /* fixed count: an early exit was miscompiled */
           if (RAYCASTING_ROOTTOL < x1 - x0 && 0.0f != f0 - f1) {
@@ -1413,7 +1416,8 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
   int height, int tile, int ntiles_x, int nversions, int version, int solver, int pass, global const float* restrict curves,
   global const int* restrict tcurve, global const int* restrict titems, global const int* restrict trim,
   global const float* restrict tmap, global const float* restrict box, global const float* restrict bvhbox,
-  global const int* restrict bvhnode, global const int* restrict bvhitems, int root)
+  global const int* restrict bvhnode, global const int* restrict bvhitems, int root, global int* restrict tasks,
+  global int* restrict counters, global int* restrict tbits, global int* restrict winner, int capacity)
 {
   const int gx = (int)get_global_id(0), gy = (int)get_global_id(1); /* pass 2: odd row, then odd x of the even row */
   const int x = (1 == pass ? (2 * gx) : (2 == pass ? (gx < width ? gx : (2 * (gx - width) + 1)) : gx));
@@ -1514,21 +1518,30 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
             innet = 0;
           }
           if (2 == RAYCASTING_SOLVE(solver)) { /* certified below the nearest root so far (exact) */
+            const int task = (0 < capacity ? atomic_inc(counters) : capacity); /* queued (raycasting_certify) */
             st.probe = (0 <= tt ? 1 : 0); /* Newton's root: is it the only one of its piece? */
             st.ku = (u - domain[4 * c + 0]) / (domain[4 * c + 1] - domain[4 * c + 0]); /* within the candidate */
             st.kv = (v - domain[4 * c + 2]) / (domain[4 * c + 3] - domain[4 * c + 2]);
-            st.t = (0 <= best ? tbest : -1.0f);
-            st.pu = RAYCASTING_DEGU(p[1]);
-            st.pv = RAYCASTING_DEGV(p[2]);
-            st.found = 0;
-            st.cand = c;
-            raycasting_certified(nets + first[c], &st);
-            if (0 != st.found) {
-              tbest = st.t;
-              ubest = st.u;
-              vbest = st.v;
-              best = c;
-              innet = 1;
+            if (task < capacity) {
+              tasks[4 * task + 0] = i;
+              tasks[4 * task + 1] = c;
+              tasks[4 * task + 2] = as_int(0 != st.probe ? st.ku : -1.0f);
+              tasks[4 * task + 3] = as_int(st.kv);
+            }
+            else { /* inline: no queue, or it is full */
+              st.t = (0 <= best ? tbest : -1.0f);
+              st.pu = RAYCASTING_DEGU(p[1]);
+              st.pv = RAYCASTING_DEGV(p[2]);
+              st.found = 0;
+              st.cand = c;
+              raycasting_certified(nets + first[c], &st);
+              if (0 != st.found) {
+                tbest = st.t;
+                ubest = st.u;
+                vbest = st.v;
+                best = c;
+                innet = 1;
+              }
             }
           }
         }
@@ -1570,6 +1583,88 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     hit[3 * i + 1] = vbest;
     hit[3 * i + 2] = (float)innet;
     cand[i] = best;
+    if (0 < capacity) { /* queued certification: the root so far bounds it, as bits of a nonnegative t */
+      tbits[i] = as_int(0 <= best ? tbest : RAYCASTING_FAR);
+      winner[i] = capacity;
+    }
+  }
+}
+
+
+/**
+ * Certified solver over the queued candidates (pixel, candidate, and Newton's root in it if any):
+ * every work-item takes the next one when done with the last (load balance). The nearest root so
+ * far of the pixel (tbits, lowered atomically) bounds it; a root goes into results (t, u, v).
+ */
+kernel void raycasting_certify(global float* restrict results, global const int* restrict tasks,
+  global int* restrict counters, global int* restrict tbits, global const int* restrict patches,
+  global const int* restrict patch, global const float* restrict nets, global const int* restrict first,
+  global const float* restrict frame, int width, int height, int capacity, global const float* restrict curves,
+  global const int* restrict tcurve, global const int* restrict titems, global const int* restrict trim,
+  global const float* restrict tmap)
+{
+  const int n = min(counters[0], capacity);
+  const float tmin = frame[13];
+  int k = atomic_inc(counters + 1);
+  while (k < n) {
+    const int i = tasks[4 * k + 0], c = tasks[4 * k + 1], x = i % width, y = i / width;
+    const float ku = as_float(tasks[4 * k + 2]), bound = as_float(tbits[i]);
+    global const int* restrict const p = patches + 4 * patch[c];
+    float eye[3], dir[3], n1[3], n2[3], d[2];
+    raycasting_solve_t st;
+    raycasting_ray(frame, x, y, width, height, eye, dir);
+    raycasting_planes(eye, dir, n1, n2, d);
+    raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
+    if (0 != RAYCASTING_TRIMMED) raycasting_solve_trim(&st, curves, tcurve, titems, trim, tmap);
+    st.probe = (0.0f <= ku ? 1 : 0);
+    st.ku = ku;
+    st.kv = as_float(tasks[4 * k + 3]);
+    st.t = (RAYCASTING_FAR > bound ? bound : -1.0f);
+    st.pu = RAYCASTING_DEGU(p[1]);
+    st.pv = RAYCASTING_DEGV(p[2]);
+    st.found = 0;
+    st.cand = c;
+    raycasting_certified(nets + first[c], &st);
+    results[3 * k + 0] = (0 != st.found ? st.t : -1.0f);
+    results[3 * k + 1] = st.u;
+    results[3 * k + 2] = st.v;
+    if (0 != st.found) atomic_min(tbits + i, as_int(st.t));
+    k = atomic_inc(counters + 1);
+  }
+}
+
+
+/* The queued root (task) a pixel keeps: the least t, and of equal ones the first task (winner, atomically). */
+kernel void raycasting_settle(global int* restrict winner, global const float* restrict results,
+  global const int* restrict tasks, global const int* restrict counters, global const int* restrict tbits, int capacity)
+{
+  const int k = (int)get_global_id(0);
+  if (k < min(counters[0], capacity)) {
+    const float t = results[3 * k];
+    const int i = tasks[4 * k];
+    if (0.0f <= t && as_int(t) == tbits[i]) atomic_min(winner + i, k);
+  }
+}
+
+
+/* Pixels whose queued root won: its t, patch, (u, v) within the candidate, and candidate; then the queue is empty again. */
+kernel void raycasting_resolve(global float* restrict info, global float* restrict hit, global int* restrict cand,
+  global int* restrict counters, global const int* restrict winner, global const float* restrict results,
+  global const int* restrict tasks, global const int* restrict patch, int npixels, int capacity)
+{
+  const int i = (int)get_global_id(0);
+  if (i < npixels) {
+    const int k = winner[i];
+    if (k < capacity) {
+      const int c = tasks[4 * k + 1];
+      info[3 * i + 0] = results[3 * k + 0];
+      info[3 * i + 2] = (float)patch[c];
+      hit[3 * i + 0] = results[3 * k + 1];
+      hit[3 * i + 1] = results[3 * k + 2];
+      hit[3 * i + 2] = 1.0f;
+      cand[i] = c;
+    }
+    if (0 == i) counters[0] = counters[1] = 0;
   }
 }
 
