@@ -43,7 +43,7 @@ static void libxstream_ozaki_cache_update(libxstream_ozaki_t* ctx, int result, c
 static int libxstream_ozaki_set_ptr_base(cl_kernel kern, cl_int* i, const void* ptr, size_t elsize, int wide);
 static int libxstream_ozaki_enqueue_preprocess(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern, void* d_src, void* d_slices,
   void* d_exp, size_t expsize, int M, int K, int ld, int trans, int k_pad, int pad, int k_chunk, int bm_pre, int bk_pre,
-  void* d_occ, void* d_cert, void* d_grade, int kmajor, int window);
+  void* d_occ, void* d_cert, void* d_grade, int kmajor, int window, int extent);
 static int libxstream_ozaki_enqueue_scale_beta(
   libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern_scale, void* d_cg, int M, int N, int ldc, double beta);
 static int libxstream_ozaki_grade_elem(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, const void* d_a, int M, int K,
@@ -956,11 +956,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
 
       if (0 == cache_hit_a && EXIT_SUCCESS == result) {
         result = libxstream_ozaki_enqueue_preprocess(ctx, stream_a, ctx->kern_preprocess_a, (char*)d_ag + a_off, d_as, d_expa_g, elem_size, M,
-          K_len, lda, ta, k_pad, m_pad, 0 /*k_chunk*/, bm_pre, bk_pre, d_occ_a, NULL, NULL, 0 /*kmajor*/, -1 /*window*/);
+          K_len, lda, ta, k_pad, m_pad, 0 /*k_chunk*/, bm_pre, bk_pre, d_occ_a, NULL, NULL, 0 /*kmajor*/, -1 /*window*/, M);
       }
       if (0 == cache_hit_b && EXIT_SUCCESS == result) {
         result = libxstream_ozaki_enqueue_preprocess(ctx, stream_b, ctx->kern_preprocess_b, (char*)d_bg + b_off, d_bs, d_expb_g, elem_size, N,
-          K_len, ldb, tb, k_pad, n_pad, 0 /*k_chunk*/, bn_pre, bk_pre, d_occ_b, NULL, NULL, 0 /*kmajor*/, -1 /*window*/);
+          K_len, ldb, tb, k_pad, n_pad, 0 /*k_chunk*/, bn_pre, bk_pre, d_occ_b, NULL, NULL, 0 /*kmajor*/, -1 /*window*/, N);
       }
 
       if (EXIT_SUCCESS == result) result = libxstream_event_record(evt_prep_a, stream_a);
@@ -1110,7 +1110,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     const int b_panel_h2d = (0 == dev && 1 < npanels && 0 == tb) ? 1 : 0;
     const int nslots = (1 < npanels) ? LIBXSTREAM_OZAKI_NSLOTS : 1;
     const int nblk_pn = LIBXS_UPDIV(n_panel, tn); /* tiles per panel (n_panel is a tn multiple) */
-    size_t as_size, bs_size, expa_size, expb_size, bs_slot, bs_used, expb_slot;
+    size_t as_size, bs_size, expa_size, expb_size, bs_slot, expb_slot;
     void *d_as = NULL, *d_bs = NULL;
     void *d_expa_g = NULL, *d_expb_g = NULL;
     void *d_ag = NULL, *d_bg = NULL, *d_cg = NULL, *d_res = NULL, *d_tz = NULL, *d_cert = NULL;
@@ -1170,7 +1170,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
     as_size = (size_t)nmoduli_max * m_pad * k_grp_pad * as_esz;
     bs_slot = (size_t)nmoduli_max * k_grp_pad * n_pad * bs_esz;
     bs_size = bs_slot * nslots;
-    bs_used = (size_t)nmoduli_g * k_grp_pad * n_pad * bs_esz;
     expa_size = (size_t)nblk_gm * tm * sizeof(cl_int); /* pad to tile boundary */
     expb_slot = (size_t)nblk_pn * tn * sizeof(cl_int);
     expb_size = expb_slot * nslots;
@@ -1270,14 +1269,12 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
           ctx, claimed, &d_bg, (size_t)ldb * (tb ? (size_t)K : (size_t)N) * elem_size, 0, r_src);
       }
     }
-    /* the planes are zeroed where the preprocessing leaves padding alone (see the fills below) */
+    /* the planes are indexed by a long and written whole by the preprocessing: no reach */
     if (EXIT_SUCCESS == result && 0 == cache_hit_a) {
-      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0,
-        libxstream_ozaki_scratch_reach(ctx, 0, m_pad > M));
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_a ? 0 : claimed, &d_as, as_size, 0, 0 /*reach*/);
     }
     if (EXIT_SUCCESS == result && 0 == cache_hit_b) {
-      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0,
-        libxstream_ozaki_scratch_reach(ctx, 0, n_pad > n_panel || 0 != N % n_panel));
+      result = libxstream_ozaki_scratch_alloc(ctx, cacheable_b ? 0 : claimed, &d_bs, bs_size, 0, 0 /*reach*/);
     }
     /**
      * Residue planes for the reconstruction: one byte per modulus and per
@@ -1360,25 +1357,23 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
       }
 
       /**
-       * Prologue: zero and preprocess A once for the whole K-group.
+       * Prologue: preprocess A once for the whole K-group.
        *
-       * The residue planes only need zeroing where preprocess_a leaves them alone, which is the
-       * row padding: it writes every byte of every plane for rows below M, padding columns
-       * included. Where M is already a tile multiple there is no padding and the memset is pure
-       * cost on the critical path, which no per-kernel accounting shows because a fill is not a
-       * kernel. Only the exponents always need it, being written for rows below M while the
-       * epilogue reads the whole tile.
+       * The residue planes need no zeroing: preprocess_a writes every byte of every plane, the
+       * padding columns and, by the lanes its launch has beyond M, the row padding as zeros. A
+       * fill of the planes was cost on the critical path which no per-kernel accounting shows,
+       * and one a runtime may refuse for a large plane. Only the exponents are zeroed, being
+       * written for rows below M while the epilogue reads the whole tile.
        */
       if (EXIT_SUCCESS == result && 0 == cache_hit_a && 0 == a_again) {
         result = libxstream_mem_zero(d_expa_g, 0, expa_size, stream_a);
-        if (EXIT_SUCCESS == result && m_pad > M) result = libxstream_mem_zero(d_as, 0, as_size, stream_a);
         if (EXIT_SUCCESS == result && NULL != d_cert) result = libxstream_mem_zero(d_cert, 0, sizeof(cl_int), stream_a);
         if (EXIT_SUCCESS == result && NULL != d_grade && 0 == pair) {
           result = libxstream_mem_zero(d_grade, 0, sizeof(grade_a), stream_a);
         }
         if (EXIT_SUCCESS == result) {
           result = libxstream_ozaki_enqueue_preprocess(ctx, stream_a, crt_var->kern_preprocess_a, (char*)d_ag + a_off, d_as, d_expa_g,
-            sizeof(cl_int), M, K_len, lda, ta, k_pad, m_pad, kc, bm_pre, bk_pre, d_tz, d_cert, d_grade, 1 /*kmajor*/, wa);
+            sizeof(cl_int), M, K_len, lda, ta, k_pad, m_pad, kc, bm_pre, bk_pre, d_tz, d_cert, d_grade, 1 /*kmajor*/, wa, m_pad);
         }
         /* Read behind the work and only waited for once the first GEMM is enqueued. */
         if (EXIT_SUCCESS == result && NULL != d_grade && 0 == pair) {
@@ -1436,15 +1431,11 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
          * implies a single panel spanning all of B (panelling and a cached B
          * are mutually exclusive), so the hit skips the work as before.
          *
-         * As on the A side, the slice needs zeroing only where preprocess_b leaves
-         * it alone: every layout stores all K_pad rows of every column below N_len,
-         * so only the column padding is untouched.
+         * As on the A side, the slice needs no zeroing: every layout stores all
+         * K_pad rows of every column below n_pad, the column padding as zeros.
          */
         if (EXIT_SUCCESS == result && 0 == cache_hit_b && 0 == b_again) {
           result = libxstream_mem_zero(d_expb_s, 0, expb_slot, stream_b);
-          if (EXIT_SUCCESS == result && n_pad > N_len) {
-            result = libxstream_mem_zero(d_bs_s, 0, bs_used, stream_b);
-          }
           if (EXIT_SUCCESS == result && NULL != d_cert) {
             result = libxstream_mem_zero(d_cert, sizeof(cl_int), sizeof(cl_int), stream_b);
           }
@@ -1456,7 +1447,7 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue(libxstream_ozaki_t* ctx, libx
               d_expb_s, sizeof(cl_int), N_len, K_len, ldb, tb, k_pad, n_pad, kc, bn_pre, bk_pre,
               (NULL != d_tz) ? ((char*)d_tz + sizeof(cl_int)) : NULL,
               (NULL != d_cert) ? ((char*)d_cert + sizeof(cl_int)) : NULL,
-              (NULL != d_grade) ? ((char*)d_grade + sizeof(grade_a)) : NULL, 0 /*kmajor*/, wb);
+              (NULL != d_grade) ? ((char*)d_grade + sizeof(grade_a)) : NULL, 0 /*kmajor*/, wb, n_pad);
           }
           if (EXIT_SUCCESS == result && NULL != d_grade && 0 == pair) {
             result = libxstream_mem_copy_d2h((char*)d_grade + sizeof(grade_a), grade_b, sizeof(grade_b), stream_b);
@@ -1768,15 +1759,16 @@ static int libxstream_ozaki_set_ptr_base(cl_kernel kern, cl_int* i, const void* 
  * mapping), 1 puts K there so a sub-group's lanes walk the contiguous axis of the slice buffer.
  * Only preprocess_a_crt_dense wants the latter, and the shape is declared per kernel via
  * reqd_work_group_size, so the two must agree. A non-negative window is the exponent window of
- * A that kernel takes (LIBXSTREAM_OZAKI_WINDOWS), which the others do not have.
+ * A that kernel takes (LIBXSTREAM_OZAKI_WINDOWS), which the others do not have. The launch
+ * covers extent rows or columns: M, or pad where the kernel also stores the padding.
  */
 static int libxstream_ozaki_enqueue_preprocess(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern, void* d_src, void* d_slices,
   void* d_exp, size_t expsize, int M, int K, int ld, int trans, int k_pad, int pad, int k_chunk, int bm_pre, int bk_pre,
-  void* d_occ, void* d_cert, void* d_grade, int kmajor, int window)
+  void* d_occ, void* d_cert, void* d_grade, int kmajor, int window, int extent)
 {
   int result = EXIT_SUCCESS;
   size_t global[2], local[2];
-  const int nblk_m_pre = LIBXS_UPDIV(M, bm_pre);
+  const int nblk_m_pre = LIBXS_UPDIV(extent, bm_pre);
   if (0 == kmajor) {
     local[0] = bm_pre;
     local[1] = bk_pre;
@@ -2402,7 +2394,8 @@ static int libxstream_ozaki_crt3m_sum(cl_kernel kern, libxstream_stream_t* strea
 /**
  * Preprocess op(X) from its interleaved complex form into the re and im residue sets
  * (preprocess_a_crt3m/preprocess_b_crt3m), in the geometry libxstream_ozaki_enqueue_preprocess uses:
- * one work-group per BM_PRE rows (A) or BN_PRE columns (B), looping over K itself.
+ * one work-group per BM_PRE rows (A) or BN_PRE columns (B), looping over K itself. The launch
+ * covers pad of them, the kernels storing the padding beyond extent as zeros.
  */
 static int libxstream_ozaki_crt3m_preprocess(libxstream_ozaki_t* ctx, libxstream_stream_t* stream, cl_kernel kern, int side,
   const void* d_z, int extent, int K, int ld, int trans, int conj, void* d_x3, size_t set_stride, void* d_exp, int K_pad,
@@ -2418,12 +2411,12 @@ static int libxstream_ozaki_crt3m_preprocess(libxstream_ozaki_t* ctx, libxstream
     local[0] = (size_t)ctx->bk_pre;
     local[1] = (size_t)bx;
     global[0] = local[0];
-    global[1] = (size_t)LIBXS_UPDIV(extent, bx) * bx;
+    global[1] = (size_t)LIBXS_UPDIV(pad, bx) * bx;
   }
   else {
     local[0] = (size_t)bx;
     local[1] = (size_t)ctx->bk_pre;
-    global[0] = (size_t)LIBXS_UPDIV(extent, bx) * bx;
+    global[0] = (size_t)LIBXS_UPDIV(pad, bx) * bx;
     global[1] = local[1];
   }
   result = libxstream_ozaki_set_ptr_base(kern, &iarg, d_z, elsize, 0 /*int*/);
@@ -2527,13 +2520,10 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx
       result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_expb, expb_size, 0,
         libxstream_ozaki_scratch_reach(ctx, sizeof(cl_int), 1));
     }
+    /* the planes are written whole by the preprocessing and the sum: no reach */
+    if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_as3, 3 * as3_set, 0, 0 /*reach*/);
     if (EXIT_SUCCESS == result) {
-      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_as3, 3 * as3_set, 0,
-        libxstream_ozaki_scratch_reach(ctx, 0, m_pad > M));
-    }
-    if (EXIT_SUCCESS == result) { /* zeroed where a panel is padded (see the fills below) */
-      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_bs3, nslots * 3 * bs3_set, 0,
-        libxstream_ozaki_scratch_reach(ctx, 0, n_pad > n_panel || 0 != N % n_panel));
+      result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_bs3, nslots * 3 * bs3_set, 0, 0 /*reach*/);
     }
     if (EXIT_SUCCESS == result) result = libxstream_ozaki_scratch_alloc(ctx, claimed, &d_res, 3 * res_set, 0, 0 /*reach*/);
 
@@ -2546,7 +2536,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx
     if (EXIT_SUCCESS == result) result = libxstream_stream_wait_event(sa, ctx->evt_prep_a);
     if (EXIT_SUCCESS == result) result = libxstream_stream_wait_event(sb, ctx->evt_prep_a);
     if (EXIT_SUCCESS == result) result = libxstream_mem_zero(d_expa, 0, expa_size, sa);
-    if (EXIT_SUCCESS == result && m_pad > M) result = libxstream_mem_zero(d_as3, 0, 2 * as3_set, sa);
     if (EXIT_SUCCESS == result) {
       result = libxstream_ozaki_crt3m_preprocess(ctx, sa, var->kern_pre3m_a, 0 /*A*/, a, M, K, lda, ta, ca, d_as3, as3_set, d_expa, KH,
         m_pad);
@@ -2569,7 +2558,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_enqueue_crt3m(libxstream_ozaki_t* ctx
       if (NULL == kset || NULL == kset->kern_reduce) result = EXIT_FAILURE;
       /* A slot is reused once the products that read it, nslots panels back, are done. */
       if (EXIT_SUCCESS == result && pj >= nslots) result = libxstream_stream_wait_event(sb, ctx->evt_slot[slot]);
-      if (EXIT_SUCCESS == result && n_pad > N_len) result = libxstream_mem_zero(d_bs3_s, 0, 2 * bs3_set, sb);
       if (EXIT_SUCCESS == result) {
         result = libxstream_ozaki_crt3m_preprocess(ctx, sb, var->kern_pre3m_b, 1 /*B*/, b_p, N_len, K, ldb, tb, cb, d_bs3_s, bs3_set,
           d_expb_p, KH, n_pad);

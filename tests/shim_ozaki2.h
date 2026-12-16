@@ -185,31 +185,35 @@ static void shim_oz2_fill(real_t z[], size_t n, int kind, unsigned int* seed)
 
 
 /**
- * The preprocessing's contract past K: every residue there is zero, which is what
- * lets the host zero only the row and column padding. The product cannot show a
- * breach on one side while the other still holds its zeros there (a residue times
- * zero is zero), so the planes are read directly, through the kernels' own
+ * The preprocessing's contract for the padding: every residue past K, and of a row from M
+ * or a column from N, is zero, which is what lets the host zero no plane at all. The
+ * product cannot show a breach on one side while the other still holds its zeros there (a
+ * residue times zero is zero), so the planes are read directly, through the kernels' own
  * indexing so that the layout is theirs.
  */
 static int shim_oz2_kpad(const char as[], const char bs[], int M, int N, int K, int k_pad, int k_chunk, int m_pad, int n_pad)
 {
-  int result = EXIT_SUCCESS, p, r, k;
+  int result = EXIT_SUCCESS, p, r, k, e;
   for (p = 0; p < NMODULI && EXIT_SUCCESS == result; ++p) {
-    for (k = K; k < k_pad && EXIT_SUCCESS == result; ++k) {
+    for (k = 0; k < k_pad && EXIT_SUCCESS == result; ++k) {
       int k0, kc;
       OZAKI_KCHUNK(k, k_chunk, k_pad, k0, kc);
-      for (r = 0; r < M && EXIT_SUCCESS == result; ++r) {
+      for (r = (K <= k ? 0 : M); r < m_pad && EXIT_SUCCESS == result; ++r) {
         const long ia = (long)k0 * m_pad * NMODULI + (long)p * m_pad * kc + OZAKI_IDX_AS(r, k - k0, kc);
-        if (0 != as[ia * OZAKI_AS_ESZ]) {
-          fprintf(stderr, "shim: ozaki2 A residue %d of row %d is not zero at k=%d >= K=%d\n", p, r, k, K);
-          result = EXIT_FAILURE;
+        for (e = 0; e < OZAKI_AS_ESZ && EXIT_SUCCESS == result; ++e) {
+          if (0 != as[ia * OZAKI_AS_ESZ + e]) {
+            fprintf(stderr, "shim: ozaki2 A residue %d of row %d is not zero at k=%d (M=%d K=%d)\n", p, r, k, M, K);
+            result = EXIT_FAILURE;
+          }
         }
       }
-      for (r = 0; r < N && EXIT_SUCCESS == result; ++r) {
+      for (r = (K <= k ? 0 : N); r < n_pad && EXIT_SUCCESS == result; ++r) {
         const long ib = (long)k0 * n_pad * NMODULI + (long)p * kc * n_pad + OZAKI_IDX_BS(k - k0, r, n_pad, kc);
-        if (0 != bs[ib * OZAKI_BS_ESZ]) {
-          fprintf(stderr, "shim: ozaki2 B residue %d of column %d is not zero at k=%d >= K=%d\n", p, r, k, K);
-          result = EXIT_FAILURE;
+        for (e = 0; e < OZAKI_BS_ESZ && EXIT_SUCCESS == result; ++e) {
+          if (0 != bs[ib * OZAKI_BS_ESZ + e]) {
+            fprintf(stderr, "shim: ozaki2 B residue %d of column %d is not zero at k=%d (N=%d K=%d)\n", p, r, k, N, K);
+            result = EXIT_FAILURE;
+          }
         }
       }
     }
@@ -549,18 +553,18 @@ static int shim_oz2_run(const shim_oz2_case_t* cs, unsigned int seed)
     shim_oz2_fill(b, nb, cs->kind, &seed);
     shim_oz2_fill(c0, nc, cs->kind, &seed);
     memcpy(c, c0, sizeof(real_t) * nc);
-    /* the host zeroes a plane only where the preprocessing leaves padding unwritten */
-    memset(as, m_pad > M ? 0 : SHIM_OZ2_POISON, nas);
-    memset(bs, n_pad > N ? 0 : SHIM_OZ2_POISON, nbs);
+    /* the host zeroes no plane: the preprocessing stores the padding with the rest */
+    memset(as, SHIM_OZ2_POISON, nas);
+    memset(bs, SHIM_OZ2_POISON, nbs);
     memset(res, SHIM_OZ2_POISON, nres);
 
     if (0 == first && 1 != cs->beta) {
       SHIM_OZ2_LAUNCH(M, N, 1, 1, 1, scale_beta(c, 0, M, N, ldc, cs->beta));
     }
-    SHIM_OZ2_LAUNCH(1, M, 1, 1, 1,
+    SHIM_OZ2_LAUNCH(1, m_pad, 1, 1, 1,
       preprocess_a_crt_dense(a, 0, M, K, lda, ta, as, 0, expa, 0, k_pad, m_pad, kc, 0 /*window*/
         SHIM_OZ2_CERT_ARGS(&cert_a) SHIM_OZ2_GRADE_ARGS(grade_a)));
-    SHIM_OZ2_LAUNCH(N, 1, 1, 1, 1,
+    SHIM_OZ2_LAUNCH(n_pad, 1, 1, 1, 1,
       preprocess_b_crt_dense(b, 0, N, K, ldb, tb, bs, 0, expb, 0, k_pad, n_pad, kc, 0 /*window*/
         SHIM_OZ2_CERT_ARGS(&cert_b) SHIM_OZ2_GRADE_ARGS(grade_b)));
     result = shim_oz2_kpad(as, bs, M, N, K, k_pad, kc, m_pad, n_pad);

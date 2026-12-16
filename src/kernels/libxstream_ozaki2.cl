@@ -316,6 +316,16 @@
     } \
   } while (0)
 #endif
+/* A run of zeros in every plane, stored as the extraction stores one but without forming it. */
+#define OZAKI_ZERO_CRT_AT(DST, SS, OFF) \
+  do { \
+    const long zoff_ = (OFF); \
+    SINT zp_; \
+    UNROLL_FORCE(NMODULI) for (zp_ = 0; zp_ < NMODULI; ++zp_) \
+    { \
+      OZAKI_CRT_STORE_RUN(DST, (long)(zp_) * (SS) + zoff_, 0, 0, 0, 0); \
+    } \
+  } while (0)
 
 /**
  * Trimmable low bits of an operand: how many low bits every aligned mantissa has to
@@ -2771,6 +2781,10 @@ INLINE_FORCE int oz2g_grade_need(float p, float s, float n, int wbits, int nmax,
  * asks. The kernels pass constants and the body is inlined, so a real operand compiles as if
  * written alone. Returns the trailing-zero minimum, and the lane's share of its row's squared
  * norm in sq (OZAKI_CERT_TRACK).
+ *
+ * The planes are written whole: the launch covers the rows below M_pad, and a lane of the
+ * padding stores zeros, which the GEMM reads with the rest of its tile. A plane therefore
+ * needs no zeroing by the host (oz2g_prep_b likewise, for the columns below N_pad).
  */
 INLINE_FORCE int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int conj,
   int M, int K, int lda, int transa, global char* restrict as, long set_stride, global int* restrict expa,
@@ -2873,6 +2887,16 @@ INLINE_FORCE int oz2g_prep_a(CONSTANT const real_t* restrict x, int npart, int c
 #if defined(OZAKI_APROBE) && (0 != ((OZAKI_APROBE) & 2))
     if (0 != sink) as[(long)row * K_pad] = (char)sink;
 #endif
+  }
+  else if (row < M_pad) { /* row padding */
+    for (part = 0; part < npart; ++part) {
+      global char* const dst = as + part * set_stride;
+      for (col = OZAKI_CRT_RUN * kk; col < K_pad; col += OZAKI_CRT_RUN * BK_PRE) {
+        int k0, kc;
+        OZAKI_KCHUNK(col, K_chunk, K_pad, k0, kc);
+        OZAKI_ZERO_CRT_AT(dst + (long)k0 * M_pad * NMODULI * OZAKI_AS_ESZ, (long)M_pad * kc, OZAKI_IDX_AS(row, col - k0, kc));
+      }
+    }
   }
   *sq = sqsum;
   return lmin;
@@ -3086,6 +3110,25 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
     if (0 != bsink) bs[(long)col] = (char)bsink;
 #endif
   }
+  else if (col < N_pad) { /* column padding */
+    int kb;
+    for (part = 0; part < npart; ++part) {
+      global char* const dst = bs + part * set_stride;
+      for (kb = kk; kb < (K_pad >> 4); kb += BK_PRE) {
+        OZAKI_CRT_BLK_DECL(blk);
+        int i, k0, kc;
+        SINT p;
+        OZAKI_KCHUNK(kb << 4, K_chunk, K_pad, k0, kc);
+        UNROLL_FORCE(16) for (i = 0; i < 16; ++i) {
+          OZAKI_CRT_BLK_SET(blk, i, 0);
+        }
+        UNROLL_FORCE(NMODULI) for (p = 0; p < NMODULI; ++p) {
+          OZAKI_CRT_BLK_STORE(blk, dst + ((long)k0 * NMODULI + (long)p * kc) * N_pad * OZAKI_BS_ESZ,
+            (kb << 4) - k0, col, N_pad, kc);
+        }
+      }
+    }
+  }
 #elif OZAKI_BS_KRUN
   /* K is contiguous here and it is also the loop axis, so a run needs no remap. */
   if (col < N) {
@@ -3140,10 +3183,21 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
     if (0 != sink) bs[(long)col * K_pad] = (char)sink;
 #endif
   }
+  else if (col < N_pad) { /* column padding */
+    for (part = 0; part < npart; ++part) {
+      global char* const dst = bs + part * set_stride;
+      for (row = OZAKI_CRT_RUN * kk; row < K_pad; row += OZAKI_CRT_RUN * BK_PRE) {
+        int k0, kc;
+        OZAKI_KCHUNK(row, K_chunk, K_pad, k0, kc);
+        OZAKI_ZERO_CRT_AT(dst + (long)k0 * N_pad * NMODULI * OZAKI_BS_ESZ, (long)kc * N_pad,
+          OZAKI_IDX_BS(row - k0, col, N_pad, kc));
+      }
+    }
+  }
 #else
   /**
-   * Every row below K_pad is stored, zeros included, so the host zeroes only the
-   * column padding. N is the contiguous axis here but it is also a launch
+   * Every row below K_pad is stored, zeros included, and a run beyond N is column
+   * padding stored as zeros. N is the contiguous axis here but it is also a launch
    * dimension, so a work-item cannot simply take four of it: the rank is remapped
    * instead, as pass 1 does, and a lane quad then covers the group's whole row.
    */
@@ -3157,32 +3211,40 @@ INLINE_FORCE int oz2g_prep_b(CONSTANT const real_t* restrict x, int npart, int c
     for (part = 0; part < npart; ++part) {
       global char* const dst = bs + part * set_stride;
       for (row = rt / nrun; row < K_pad; row += OZAKI_CRT_RUN * BK_PRE) {
-        uint_repr_t aligned[OZAKI_CRT_RUN];
-        int s1[OZAKI_CRT_RUN];
-        SINT t;
-        OZAKI_CRT_READ(t, x[npart * (long)OZAKI_IDX_B(min(row, K - 1), min(col0 + t, N - 1), ldb) + part]);
-        UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) {
-          aligned[t] = 0;
-          s1[t] = 0;
-          if (row < K && col0 + t < N) {
-            const short max_exp = (short)col_max_exp[rn + t];
-            short e1;
-            uint_repr_t m1;
-            ieee_decompose(OZAKI_CRT_ELEM(t, x[npart * (long)OZAKI_IDX_B(row, col0 + t, ldb) + part]), &s1[t], &e1, &m1);
-            if (m1 != 0) {
-              const int shift = (int)(max_exp - e1) + MANT_TRUNC - window * OZAKI_WIN_BITS;
-              aligned[t] = OZAKI_WIN(m1, shift);
-              OZAKI_TZ_TRACK(lmin, aligned[t]);
-              OZAKI_CERT_TRACK(sq[t], aligned[t]);
-              s1[t] ^= (part & conj);
+        if (col0 < N) {
+          uint_repr_t aligned[OZAKI_CRT_RUN];
+          int s1[OZAKI_CRT_RUN];
+          SINT t;
+          OZAKI_CRT_READ(t, x[npart * (long)OZAKI_IDX_B(min(row, K - 1), min(col0 + t, N - 1), ldb) + part]);
+          UNROLL_FORCE(OZAKI_CRT_RUN) for (t = 0; t < OZAKI_CRT_RUN; ++t) {
+            aligned[t] = 0;
+            s1[t] = 0;
+            if (row < K && col0 + t < N) {
+              const short max_exp = (short)col_max_exp[rn + t];
+              short e1;
+              uint_repr_t m1;
+              ieee_decompose(OZAKI_CRT_ELEM(t, x[npart * (long)OZAKI_IDX_B(row, col0 + t, ldb) + part]), &s1[t], &e1, &m1);
+              if (m1 != 0) {
+                const int shift = (int)(max_exp - e1) + MANT_TRUNC - window * OZAKI_WIN_BITS;
+                aligned[t] = OZAKI_WIN(m1, shift);
+                OZAKI_TZ_TRACK(lmin, aligned[t]);
+                OZAKI_CERT_TRACK(sq[t], aligned[t]);
+                s1[t] ^= (part & conj);
+              }
+              OZAKI_GRADE_TRACK(grade[t], aligned[t], (0 != m1) ? 1u : 0u);
             }
-            OZAKI_GRADE_TRACK(grade[t], aligned[t], (0 != m1) ? 1u : 0u);
+          }
+          { int k0, kc;
+            OZAKI_KCHUNK(row, K_chunk, K_pad, k0, kc);
+            OZAKI_EXTRACT_CRT_B(aligned, s1, dst + (long)k0 * N_pad * NMODULI * OZAKI_BS_ESZ, (long)kc * N_pad, N_pad, kc,
+              row - k0, col0);
           }
         }
-        { int k0, kc;
+        else if (col0 < N_pad) { /* column padding */
+          int k0, kc;
           OZAKI_KCHUNK(row, K_chunk, K_pad, k0, kc);
-          OZAKI_EXTRACT_CRT_B(aligned, s1, dst + (long)k0 * N_pad * NMODULI * OZAKI_BS_ESZ, (long)kc * N_pad, N_pad, kc,
-            row - k0, col0);
+          OZAKI_ZERO_CRT_AT(dst + (long)k0 * N_pad * NMODULI * OZAKI_BS_ESZ, (long)kc * N_pad,
+            OZAKI_IDX_BS(row - k0, col0, N_pad, kc));
         }
       }
     }
