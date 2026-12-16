@@ -1,6 +1,7 @@
 raycasting_kernels.h
-/*.png
 /*.cases
+/*.png
+/*.cl
 # not public: the 2006 code, models of others, and scene formats the sample does not read
 /legacy/
 /models/
