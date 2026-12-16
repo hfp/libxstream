@@ -47,8 +47,10 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
   where neither certificate holds, and otherwise solved along a curve of one
   equation (monotone graph), where the other is monotone as well (Jacobian of
   one sign). Every candidate is solved, hence there is no starting point.
-  `RAYCASTING_SOLVER=2` runs Newton, and the certified solver on a candidate
-  where Newton failed or left it.
+  `RAYCASTING_SOLVER=2` runs Newton, and checks it: a candidate where Newton
+  found a root is solved by the certified solver only if no certificate shows
+  that the candidate has one root at most, and a candidate where Newton failed
+  or left it is solved as well. Exact like the certified solver.
 - `RAYCASTING_CONTINUE=1`: Newton (solvers 0 and 2) solves the pixels of even x
   and y first; the other pixels start from their neighbours' roots where these
   hit one patch, and skip the candidates then (continuation). Off by default:

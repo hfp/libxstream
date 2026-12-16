@@ -151,7 +151,7 @@
  */
 typedef struct raycasting_solve_t {
   float n1[3], n2[3], dir[3], d[3], l[6], dd, tmin, t, u, v, dom[4];
-  int pu, pv, found, nodes, nevals, unresolved;
+  int pu, pv, found, nodes, nevals, unresolved, probe; /* probe: a candidate of one root has no other */
 } raycasting_solve_t;
 
 
@@ -1002,7 +1002,7 @@ inline void raycasting_solve_init(raycasting_solve_t* st, const float* eye, cons
   st->dd = raycasting_dot(dir, dir);
   st->tmin = tmin;
   st->t = st->u = st->v = -1.0f;
-  st->nodes = st->nevals = st->unresolved = 0;
+  st->nodes = st->nevals = st->unresolved = st->probe = 0;
 }
 
 
@@ -1082,7 +1082,8 @@ inline void raycasting_certified(global const float* restrict net, raycasting_so
         }
         if (0 <= dirn) {
           const int sign = (0 != jsign ? jsign : raycasting_detj(c, pu, pv, cbound, g, dirn, w));
-          if (0 != sign || RAYCASTING_SPLITS <= level) { /* at the depth limit: without the certificate of det J */
+          if (0 != st->probe && 0 == level && (1 == sign || -1 == sign)) {} /* at most one root: the known one */
+          else if (0 != sign || RAYCASTING_SPLITS <= level) { /* at the depth limit: without the certificate of det J */
             if (0 == sign) ++st->unresolved;
 #if defined(RAYCASTING_FOLD)
             raycasting_leaf(st, g, dirn, w, 2 == sign ? 1 : 0);
@@ -1192,8 +1193,10 @@ inline int raycasting_miss(global const float* restrict net, int pu, int pv, con
 
 /**
  * Nearest root of every pixel over the candidates of one version (degrees) in its tile, nearest
- * first: by Newton (solver 0), certified (solver 1), or Newton where certified solves a candidate
- * if Newton failed on it or left it (solver 2). Newton skips a candidate the ray misses (hull). The state of a pixel carries
+ * first: by Newton (solver 0), certified (solver 1), or Newton checked by certified (solver 2): a
+ * candidate where Newton found a root is solved only if it may hold another (no certificate of one
+ * root over the whole candidate), or else if Newton failed or left it. Newton skips a candidate
+ * the ray misses (hull). The state of a pixel carries
  * over from the version before (version > 0): t, work, and patch (info), (u, v) of the root and
  * whether it is within the candidate's net (hit), and the candidate (cand). Pass 0 solves every
  * pixel (width x height work-items), pass 1 the pixels of even x and y (half each), and pass 2 the
@@ -1279,11 +1282,10 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
             best = c;
             innet = 0;
           }
-          if (2 == RAYCASTING_SOLVE(solver) /* Newton failed, or left the candidate (which the ray may hit) */
-            && !(0 <= tt && domain[4 * c + 0] <= u && u <= domain[4 * c + 1] && domain[4 * c + 2] <= v
-                 && v <= domain[4 * c + 3]))
-          {
-            st.t = (0 <= best ? tbest : -1.0f); /* certified below the nearest root so far */
+          if (2 == RAYCASTING_SOLVE(solver)) { /* certified below the nearest root so far (exact) */
+            st.probe = ((0 <= tt && domain[4 * c + 0] <= u && u <= domain[4 * c + 1] && domain[4 * c + 2] <= v
+                          && v <= domain[4 * c + 3]) ? 1 : 0); /* Newton's root within: is it the only one? */
+            st.t = (0 <= best ? tbest : -1.0f);
             st.pu = RAYCASTING_DEGU(p[1]);
             st.pv = RAYCASTING_DEGV(p[2]);
             st.found = 0;
