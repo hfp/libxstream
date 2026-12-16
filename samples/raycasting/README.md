@@ -48,6 +48,10 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
   one sign). Every candidate is solved, hence there is no starting point.
   `RAYCASTING_SOLVER=2` runs Newton first: the certified solver then only
   proves that no root is nearer than Newton's, or finds the nearer one.
+- `RAYCASTING_CONTINUE=1`: Newton (solvers 0 and 2) solves the pixels of even x
+  and y first; the other pixels start from their neighbours' roots where these
+  hit one patch, and skip the candidates then (continuation). Off by default:
+  slower, and not more accurate.
 - `RAYCASTING_VERSIONS`: versions of the kernel (default and at most 16), one
   per pair of degrees with the most patches first, and one for any degrees if
   pairs remain (1: any degrees only).

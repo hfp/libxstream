@@ -116,9 +116,12 @@ int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scen
 int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int width, int height);
 void raycasting_bins_release(raycasting_bins_t* bins);
 
-/* Renders a frame on the host with the device kernel (reference): solver 0 (Newton), 1 (certified), or 2 (both). */
+/**
+ * Renders a frame on the host with the device kernel (reference): solver 0 (Newton), 1 (certified), or 2
+ * (both), with continuation (coarse pixels first, their roots start Newton of the others) or not.
+ */
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
-  const raycasting_bins_t* bins, const float frame[], int width, int height, int solver);
+  const raycasting_bins_t* bins, const float frame[], int width, int height, int solver, int continuation);
 /* The kernel's ray of a pixel (host). */
 void raycasting_cpu_ray(float eye[3], float dir[3], const float frame[], int x, int y, int width, int height);
 /**

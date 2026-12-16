@@ -41,7 +41,7 @@
 
 typedef struct raycasting_device_t {
   void *points, *patches, *materials, *domain, *patch, *nets, *first, *depth, *bounds, *offset, *items, *frame, *image;
-  void* info;
+  void *info, *versions;
   void *hit, *cand; /* state of a pixel between versions: (u, v) of its root and their kind, and its candidate */
   size_t maxitems;
 } raycasting_device_t;
@@ -159,6 +159,9 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
     result = raycasting_put(&device->first, bins->first, sizeof(int) * (bins->ncandidates + 1), stream);
   }
   if (EXIT_SUCCESS == result) {
+    result = raycasting_put(&device->versions, bins->version, sizeof(int) * LIBXS_MAX(bins->ncandidates, 1), stream);
+  }
+  if (EXIT_SUCCESS == result) {
     result = libxstream_mem_allocate(&device->depth, sizeof(float) * LIBXS_MAX(bins->ncandidates, 1));
   }
   if (EXIT_SUCCESS == result) {
@@ -192,6 +195,7 @@ static void raycasting_release(raycasting_device_t* device)
   if (NULL != device->first) libxstream_mem_deallocate(device->first);
   if (NULL != device->depth) libxstream_mem_deallocate(device->depth);
   if (NULL != device->bounds) libxstream_mem_deallocate(device->bounds);
+  if (NULL != device->versions) libxstream_mem_deallocate(device->versions);
   if (NULL != device->offset) libxstream_mem_deallocate(device->offset);
   if (NULL != device->items) libxstream_mem_deallocate(device->items);
   if (NULL != device->frame) libxstream_mem_deallocate(device->frame);
@@ -206,14 +210,15 @@ static void raycasting_release(raycasting_device_t* device)
 /* Copies what changes with the camera, and renders one frame into the device image: a launch per version, then shading. */
 static int raycasting_render(libxstream_stream_t* stream, const raycasting_kernels_t* const kernels[],
   const raycasting_kernels_t* shading, raycasting_device_t* device, const raycasting_bins_t* bins, const float frame[],
-  int width, int height, int solver);
+  int width, int height, int solver, int continuation);
 static int raycasting_render(libxstream_stream_t* stream, const raycasting_kernels_t* const kernels[],
   const raycasting_kernels_t* shading, raycasting_device_t* device, const raycasting_bins_t* bins, const float frame[],
-  int width, int height, int solver)
+  int width, int height, int solver, int continuation)
 {
   const size_t nbins = (size_t)bins->ntiles_x * bins->ntiles_y * bins->nversions, nitems = LIBXS_MAX(bins->nitems, 1);
   size_t global[2];
-  int result = EXIT_SUCCESS, v;
+  const int pass0 = (0 != continuation ? 1 : 0), pass1 = (0 != continuation ? 2 : 0);
+  int result = EXIT_SUCCESS, pass, v;
   if (device->maxitems < nitems) { /* grows with the number of items, never shrinks */
     if (NULL != device->items) result = libxstream_mem_deallocate(device->items);
     device->items = NULL;
@@ -238,30 +243,37 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
   }
   global[0] = (size_t)width;
   global[1] = (size_t)height;
-  for (v = 0; v < bins->nversions && EXIT_SUCCESS == result; ++v) {
-    const cl_kernel kernel = kernels[v]->solve;
-    result = libxstream_opencl_set_kernel_ptr(kernel, 0, device->info);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 1, device->hit);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 2, device->cand);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 3, device->points);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 4, device->patches);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 5, device->domain);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 6, device->patch);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 7, device->nets);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 8, device->first);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 9, device->depth);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 10, device->bounds);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 11, device->offset);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 12, device->items);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 13, device->frame);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 14, sizeof(int), &width);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 15, sizeof(int), &height);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 16, sizeof(int), &bins->tile);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 17, sizeof(int), &bins->ntiles_x);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 18, sizeof(int), &bins->nversions);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 19, sizeof(int), &v);
-    if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 20, sizeof(int), &solver);
-    if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, global, NULL, 0, NULL, NULL);
+  for (pass = pass0; pass <= pass1 && EXIT_SUCCESS == result; ++pass) { /* continuation: coarse pixels first */
+    for (v = 0; v < bins->nversions && EXIT_SUCCESS == result; ++v) {
+      const cl_kernel kernel = kernels[v]->solve;
+      size_t grid[2]; /* work-items of the pass (raycasting) */
+      grid[0] = (1 == pass ? ((size_t)width + 1) / 2 : (2 == pass ? (size_t)width + width / 2 : (size_t)width));
+      grid[1] = (0 == pass ? (size_t)height : ((size_t)height + 1) / 2);
+      result = libxstream_opencl_set_kernel_ptr(kernel, 0, device->info);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 1, device->hit);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 2, device->cand);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 3, device->points);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 4, device->patches);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 5, device->domain);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 6, device->patch);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 7, device->nets);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 8, device->first);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 9, device->depth);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 10, device->bounds);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 11, device->offset);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 12, device->items);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 13, device->versions);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 14, device->frame);
+      if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 15, sizeof(int), &width);
+      if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 16, sizeof(int), &height);
+      if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 17, sizeof(int), &bins->tile);
+      if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 18, sizeof(int), &bins->ntiles_x);
+      if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 19, sizeof(int), &bins->nversions);
+      if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 20, sizeof(int), &v);
+      if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 21, sizeof(int), &solver);
+      if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 22, sizeof(int), &pass);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, grid, NULL, 0, NULL, NULL);
+    }
   }
   if (EXIT_SUCCESS == result) {
     const cl_kernel kernel = shading->shade;
@@ -342,7 +354,9 @@ int main(int argc, char* argv[])
   const char* const env_solver = getenv("RAYCASTING_SOLVER");
   const char* const env_defines = getenv("RAYCASTING_DEFINES"); /* extra -D flags of the kernel */
   const char* const env_versions = getenv("RAYCASTING_VERSIONS");
+  const char* const env_continue = getenv("RAYCASTING_CONTINUE");
   const int solver = (NULL != env_solver ? atoi(env_solver) : 0);
+  const int continuation = (1 != solver ? (NULL != env_continue ? atoi(env_continue) : 0) : 0); /* Newton only */
   const int harvest = ((NULL != env_harvest && '\0' != *env_harvest) ? 1 : 0), up = (NULL != env_up ? atoi(env_up) : 1);
   const int check = LIBXS_MAX(NULL != env_check ? atoi(env_check) : 0, 2 * harvest); /* harvesting compares */
   const int preview = (NULL != env_preview ? atoi(env_preview)
@@ -430,7 +444,7 @@ int main(int argc, char* argv[])
     raycasting_camera(frame, &scene, 0.6 + 2 * 3.14159265358979323846 * f / nframes, up, width, height);
     result = raycasting_bins_update(&bins, frame, width, height);
     if (EXIT_SUCCESS == result) {
-      result = raycasting_render(stream, kernels, shading, &device, &bins, frame, width, height, solver);
+      result = raycasting_render(stream, kernels, shading, &device, &bins, frame, width, height, solver, continuation);
     }
     if (EXIT_SUCCESS == result) {
       result = libxstream_mem_copy_d2h(device.image, image, (size_t)RAYCASTING_RGBA * npixels, stream);
@@ -441,7 +455,7 @@ int main(int argc, char* argv[])
       ++ntimed;
     }
     if (EXIT_SUCCESS == result && NULL != ref) {
-      result = raycasting_cpu_render(ref, aux, &scene, &bins, frame, width, height, solver);
+      result = raycasting_cpu_render(ref, aux, &scene, &bins, frame, width, height, solver, continuation);
       if (EXIT_SUCCESS == result) ndiff = LIBXS_MAX(ndiff, raycasting_diff(image, ref, npixels));
     }
     if (EXIT_SUCCESS == result && 2 <= check) {

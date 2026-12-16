@@ -39,6 +39,10 @@
 #if !defined(RAYCASTING_NSAFE)
 # define RAYCASTING_NSAFE 40
 #endif
+/* continuation (pass 2): where a root of the coarse neighbours' patch continues, candidates are skipped (1) or not (0) */
+#if !defined(RAYCASTING_COHERENT)
+# define RAYCASTING_COHERENT 1
+#endif
 /* steps to a root of an edge polynomial (Illinois), and the width of its bracket that ends them */
 #if !defined(RAYCASTING_NROOT)
 # define RAYCASTING_NROOT 12
@@ -1161,16 +1165,20 @@ inline void raycasting_certified(global const float* restrict net, raycasting_so
  * first: by Newton (solver 0), certified (solver 1), or certified below the root Newton found
  * (solver 2), which only proves that no root is nearer or finds it. The state of a pixel carries
  * over from the version before (version > 0): t, work, and patch (info), (u, v) of the root and
- * whether it is within the candidate's net (hit), and the candidate (cand).
+ * whether it is within the candidate's net (hit), and the candidate (cand). Pass 0 solves every
+ * pixel (width x height work-items), pass 1 the pixels of even x and y (half each), and pass 2 the
+ * others (one and a half width, half height), where the roots of the neighbours of pass 1 continue.
  */
 kernel void raycasting(global float* restrict info, global float* restrict hit, global int* restrict cand,
   global const float* restrict points, global const int* restrict patches, global const float* restrict domain,
   global const int* restrict patch, global const float* restrict nets, global const int* restrict first,
   global const float* restrict depth, global const int* restrict bounds, global const int* restrict offset,
-  global const int* restrict items, global const float* restrict frame, int width, int height, int tile, int ntiles_x,
-  int nversions, int version, int solver)
+  global const int* restrict items, global const int* restrict versions, global const float* restrict frame, int width,
+  int height, int tile, int ntiles_x, int nversions, int version, int solver, int pass)
 {
-  const int x = (int)get_global_id(0), y = (int)get_global_id(1);
+  const int gx = (int)get_global_id(0), gy = (int)get_global_id(1); /* pass 2: odd row, then odd x of the even row */
+  const int x = (1 == pass ? (2 * gx) : (2 == pass ? (gx < width ? gx : (2 * (gx - width) + 1)) : gx));
+  const int y = (1 == pass ? (2 * gy) : (2 == pass ? (gx < width ? (2 * gy + 1) : (2 * gy)) : gy));
   if (x < width && y < height) {
     const int i = y * width + x, t = ((y / tile) * ntiles_x + x / tile) * nversions + version;
     const float tol = frame[12], tmin = frame[13];
@@ -1188,8 +1196,39 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     raycasting_ray(frame, x, y, width, height, eye, dir);
     raycasting_planes(eye, dir, n1, n2, d);
     if (1 != RAYCASTING_SOLVE(solver)) { /* Newton */
-      int count = 0;
-      for (k = offset[t]; k < offset[t + 1]; ++k) {
+      int count = 0, coherent = 0, s;
+      if (2 == pass) { /* continuation where the coarse neighbours hit one patch: Newton from their roots */
+        int same = 1, first_patch = -2;
+        UNROLL_FORCE(1) for (s = 0; s < 4; ++s) { /* neighbours within the image (background: -1) */
+          const int sx = (x & ~1) + 2 * (s & 1), sy = (y & ~1) + 2 * (s >> 1);
+          if (sx < width && sy < height) {
+            const int c = cand[sy * width + sx], q = (0 <= c ? patch[c] : -1);
+            if (-2 == first_patch) first_patch = q;
+            else if (q != first_patch) same = 0;
+          }
+        }
+        if (0 != same && 0 <= first_patch) {
+          UNROLL_FORCE(1) for (s = 0; s < 4; ++s) { /* until a root: the neighbours' patch belongs to one version */
+            const int sx = (x & ~1) + 2 * (s & 1), sy = (y & ~1) + 2 * (s >> 1), j = sy * width + sx;
+            const int c = ((0 == coherent && sx < width && sy < height) ? cand[j] : -1);
+            if (0 <= c && version == versions[c] && 0.0f == hit[3 * j + 2]) { /* a root of Newton: (u, v) of the patch */
+              global const int* restrict const p = patches + 4 * patch[c];
+              float u = hit[3 * j + 0], v = hit[3 * j + 1];
+              const float tt = raycasting_newton(points + 4 * p[0], RAYCASTING_DEGU(p[1]), RAYCASTING_DEGV(p[2]), eye,
+                dir, n1, n2, d, tol, tmin, &u, &v, &count);
+              if (0 <= tt) {
+                tbest = tt;
+                ubest = u;
+                vbest = v;
+                best = c;
+                innet = 0;
+                coherent = RAYCASTING_COHERENT; /* trusted: no candidates (0: they are visited as well) */
+              }
+            }
+          }
+        }
+      }
+      for (k = offset[t]; k < offset[t + 1] && 0 == coherent; ++k) { /* coherent: continuation trusted */
         const int c = items[k];
         if ((0 > best || depth[c] <= tbest) /* nearest first: no nearer root behind tbest */
           && bounds[4 * c + 0] <= x && x <= bounds[4 * c + 1] && bounds[4 * c + 2] <= y && y <= bounds[4 * c + 3])

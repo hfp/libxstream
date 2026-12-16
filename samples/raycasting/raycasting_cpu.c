@@ -16,22 +16,27 @@
 
 
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
-  const raycasting_bins_t* bins, const float frame[], int width, int height, int solver)
+  const raycasting_bins_t* bins, const float frame[], int width, int height, int solver, int continuation)
 {
   const int npixels = width * height;
   float* const hit = (float*)malloc(sizeof(float) * 3 * LIBXS_MAX(npixels, 1));
   int* const cand = (int*)malloc(sizeof(int) * LIBXS_MAX(npixels, 1));
   const int result = ((NULL != hit && NULL != cand) ? EXIT_SUCCESS : EXIT_FAILURE);
-  int v, i;
-  for (v = 0; v < bins->nversions && EXIT_SUCCESS == result; ++v) { /* one launch per version */
+  const int pass0 = (0 != continuation ? 1 : 0), pass1 = (0 != continuation ? 2 : 0);
+  int pass, v, i;
+  for (pass = pass0; pass <= pass1 && EXIT_SUCCESS == result; ++pass) { /* continuation: coarse pixels first */
+    const int gw = (1 == pass ? (width + 1) / 2 : (2 == pass ? width + width / 2 : width));
+    const int gh = (0 == pass ? height : (height + 1) / 2), n = gw * gh; /* work-items of the pass */
+    for (v = 0; v < bins->nversions && EXIT_SUCCESS == result; ++v) { /* one launch per version */
 #if defined(_OPENMP)
-#   pragma omp parallel for schedule(dynamic, 64)
+#     pragma omp parallel for schedule(dynamic, 64)
 #endif
-    for (i = 0; i < npixels; ++i) {
-      LIBXSTREAM_CPU_WORKITEM(i % width, i / width, 0, 0, 0, 1, 1);
-      raycasting(info, hit, cand, scene->points, scene->patches, bins->domain, bins->patch, bins->nets, bins->first,
-        bins->depth, bins->bounds, bins->offset, bins->items, frame, width, height, bins->tile, bins->ntiles_x, bins->nversions, v,
-        solver);
+      for (i = 0; i < n; ++i) {
+        LIBXSTREAM_CPU_WORKITEM(i % gw, i / gw, 0, 0, 0, 1, 1);
+        raycasting(info, hit, cand, scene->points, scene->patches, bins->domain, bins->patch, bins->nets, bins->first,
+          bins->depth, bins->bounds, bins->offset, bins->items, bins->version, frame, width, height, bins->tile,
+          bins->ntiles_x, bins->nversions, v, solver, pass);
+      }
     }
   }
   if (EXIT_SUCCESS == result) {
