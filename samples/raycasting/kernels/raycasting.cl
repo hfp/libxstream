@@ -43,6 +43,10 @@
 #if !defined(RAYCASTING_COHERENT)
 # define RAYCASTING_COHERENT 1
 #endif
+/* margin (parameters of the candidate) of a known root from the edges of a piece that it certifies */
+#if !defined(RAYCASTING_KNOWN)
+# define RAYCASTING_KNOWN 1.0E-4f
+#endif
 /* steps to a root of an edge polynomial (Illinois), and the width of its bracket that ends them */
 #if !defined(RAYCASTING_NROOT)
 # define RAYCASTING_NROOT 12
@@ -155,8 +159,6 @@
 /* coefficient i of polynomial r: along u (r: v-index and component), along v (r: u-index and component) */
 #define RAYCASTING_GU(I, R) (RAYCASTING_G(I, (R) >> 2) + ((R) & 3))
 #define RAYCASTING_GV(I, R) (RAYCASTING_G((R) >> 2, I) + ((R) & 3))
-#define RAYCASTING_DU(I, R) RAYCASTING_D(I, R)
-#define RAYCASTING_DV(I, R) RAYCASTING_D(R, I)
 #define RAYCASTING_C1(I, R) (I)
 
 /* Highest set bit of a non-zero mask below 1 << n (n at most 32). */
@@ -177,8 +179,8 @@
  * piece within the candidate, and counts the work.
  */
 typedef struct raycasting_solve_t {
-  float n1[3], n2[3], dir[3], d[3], l[6], dd, tmin, t, u, v, dom[4];
-  int pu, pv, found, nodes, nevals, unresolved, probe; /* probe: a candidate of one root has no other */
+  float n1[3], n2[3], dir[3], d[3], l[6], lnorm, dd, tmin, t, u, v, dom[4], ku, kv; /* (ku, kv): a known root */
+  int pu, pv, found, nodes, nevals, unresolved, probe; /* probe: a piece of one root at most has no other than (ku, kv) */
   global const float* curves; /* trimming (raycasting_keep) of candidate cand, none if trim is NULL */
   global const int *tcurve, *titems, *trim;
   global const float* tmap;
@@ -485,32 +487,86 @@ inline int raycasting_graph(const float* g, int pu, int pv, int dirn, float* w)
 }
 
 
+/* Binomial coefficient (constant where the degrees are). */
+inline float raycasting_binom(int n, int k)
+{
+  float result = 1.0f;
+  int i;
+  RAYCASTING_UNROLL(RAYCASTING_M) for (i = 1; i <= RAYCASTING_M; ++i) {
+    if (i <= k) result = result * (float)(n - k + i) / (float)i;
+  }
+  return result;
+}
+
+
 /**
- * Bernstein coefficients of det J over a candidate (2 pu by 2 pv, up to the factor pu pv): the
- * ray's Pluecker coordinates times the wedges of the candidate's derivatives (raycasting_net).
- * Returns a bound of the rounding errors (a few epsilon of the largest sum of magnitudes).
+ * Coefficient (a, b) of det J over a piece (degree 2 pu - 1 by 2 pv - 1): the Bernstein coefficient
+ * times C(2 pu - 1, a) C(2 pv - 1, b), from its net g: det J = l.(P_u ^ P_v) = f1_u f2_v - f1_v f2_u (Binet-Cauchy), a product of
+ * differences of the net. The sum of magnitudes goes into mag (rounding).
  */
-inline float raycasting_detjnet(global const float* restrict wedge, const raycasting_solve_t* st, int pu, int pv,
-  float* c)
+inline float raycasting_jcoef(const float* g, int pu, int pv, int a, int b, float* mag)
+{
+  float sum = 0.0f, total = 0.0f;
+  int i, j;
+  RAYCASTING_UNROLL(RAYCASTING_MV + 1) for (j = 0; j <= RAYCASTING_MV; ++j) { /* f_u at (i, j), f_v at (k, l) */
+    RAYCASTING_UNROLL(RAYCASTING_MU) for (i = 0; i < RAYCASTING_MU; ++i) {
+      const int k = a - i, l = b - j;
+      if (i < pu && j <= pv && 0 <= k && k <= pu && 0 <= l && l < pv) {
+        const float s = raycasting_binom(pu - 1, i) * raycasting_binom(pu, k) * raycasting_binom(pv, j)
+                      * raycasting_binom(pv - 1, l);
+        const float x = (g[RAYCASTING_G(i + 1, j)] - g[RAYCASTING_G(i, j)])
+                      * (g[RAYCASTING_G(k, l + 1) + 1] - g[RAYCASTING_G(k, l) + 1]);
+        const float y = (g[RAYCASTING_G(i + 1, j) + 1] - g[RAYCASTING_G(i, j) + 1])
+                      * (g[RAYCASTING_G(k, l + 1)] - g[RAYCASTING_G(k, l)]);
+        sum += s * (x - y);
+        total += s * (fabs(x) + fabs(y));
+      }
+    }
+  }
+  *mag = total;
+  return sum;
+}
+
+
+/* Sign of det J over a piece (net g): 1 or -1 where every coefficient has it beyond the rounding errors, else 0. */
+inline int raycasting_jsign(const float* g, int pu, int pv)
+{
+  const float bound = (float)(4 * pu * pv + 8) * RAYCASTING_EPS;
+  int a, b, pos = 1, neg = 1;
+  RAYCASTING_UNROLL(2 * RAYCASTING_MV) for (b = 0; b < 2 * RAYCASTING_MV; ++b) {
+    RAYCASTING_UNROLL(2 * RAYCASTING_MU) for (a = 0; a < 2 * RAYCASTING_MU; ++a) {
+      if (a < 2 * pu && b < 2 * pv) {
+        float mag;
+        const float e = raycasting_jcoef(g, pu, pv, a, b, &mag);
+        if (!(bound * mag < e)) pos = 0;
+        if (!(-bound * mag > e)) neg = 0;
+      }
+    }
+  }
+  return (0 != pos ? 1 : (0 != neg ? -1 : 0));
+}
+
+
+#if defined(RAYCASTING_FOLD)
+/* Bernstein coefficients of det J over a piece (net g) for raycasting_detj; returns a bound of their rounding errors. */
+inline float raycasting_jnet(const float* g, int pu, int pv, float* e)
 {
   float result = 0.0f;
-  int i, j, m;
-  RAYCASTING_UNROLL(2 * RAYCASTING_MV) for (j = 0; j < 2 * RAYCASTING_MV; ++j) {
-    RAYCASTING_UNROLL(2 * RAYCASTING_MU) for (i = 0; i < 2 * RAYCASTING_MU; ++i) {
-      if (i < 2 * pu && j < 2 * pv) {
-        global const float* restrict const q = wedge + 6 * (j * 2 * pu + i);
-        float sum = 0.0f, mag = 0.0f;
-        UNROLL_FORCE(6) for (m = 0; m < 6; ++m) {
-          sum += st->l[m] * q[m];
-          mag += fabs(st->l[m] * q[m]);
-        }
-        c[RAYCASTING_D(i, j)] = sum;
+  int a, b;
+  RAYCASTING_UNROLL(2 * RAYCASTING_MV) for (b = 0; b < 2 * RAYCASTING_MV; ++b) {
+    RAYCASTING_UNROLL(2 * RAYCASTING_MU) for (a = 0; a < 2 * RAYCASTING_MU; ++a) {
+      if (a < 2 * pu && b < 2 * pv) {
+        const float norm = 1.0f / (raycasting_binom(2 * pu - 1, a) * raycasting_binom(2 * pv - 1, b)); /* Bernstein */
+        float mag;
+        e[RAYCASTING_D(a, b)] = norm * raycasting_jcoef(g, pu, pv, a, b, &mag);
+        mag *= norm;
         result = (mag > result ? mag : result);
       }
     }
   }
-  return 16.0f * RAYCASTING_EPS * result;
+  return (float)(4 * pu * pv + 8) * RAYCASTING_EPS * result;
 }
+#endif
 
 
 /**
@@ -869,49 +925,12 @@ inline float raycasting_arcpoint(raycasting_solve_t* st, const float* f, int dir
 
 
 /**
- * Root on the arc of the section over [ba, bb]: mu = w_perp.g is monotone along the arc (det J
- * has one sign), and changes sign between its ends (mua at ba). Newton in b, safeguarded by the
- * bracket, with the section point a(b) solved at every step.
- */
-inline void raycasting_nested(raycasting_solve_t* st, const float* f, int dirn, const float* w, float ba, float bb,
-  float aa, float mua, float h0)
-{
-  float lo = ba, hi = bb, b = 0.5f * (ba + bb), a = aa, ra = aa, rb = b, g[2], jac[4], t = -1.0f;
-  int it, done = 0;
-  UNROLL_FORCE(1) for (it = 0; it < RAYCASTING_NSAFE; ++it) {
-    if (0 == done) {
-      float mu, ma, mb, ha, hb, dmu, bn;
-      a = raycasting_arcpoint(st, f, dirn, w, b, a, h0, g, jac, &t);
-      ra = a;
-      rb = b;
-      mu = w[0] * g[1] - w[1] * g[0];
-      ha = (0 == dirn ? w[0] * jac[0] + w[1] * jac[2] : w[0] * jac[1] + w[1] * jac[3]);
-      hb = (0 == dirn ? w[0] * jac[1] + w[1] * jac[3] : w[0] * jac[0] + w[1] * jac[2]);
-      ma = (0 == dirn ? w[0] * jac[2] - w[1] * jac[0] : w[0] * jac[3] - w[1] * jac[1]);
-      mb = (0 == dirn ? w[0] * jac[3] - w[1] * jac[1] : w[0] * jac[2] - w[1] * jac[0]);
-      if (0.0f != mu) {
-        if (0.0f < mu * mua) lo = b;
-        else hi = b;
-        dmu = (0.0f != ha ? (mb * ha - ma * hb) / ha : 0.0f); /* d(mu)/db along the arc */
-        bn = (0.0f != dmu ? b - mu / dmu : 0.5f * (lo + hi));
-        if (!(lo < bn && bn < hi)) bn = 0.5f * (lo + hi);
-        if (fabs(bn - b) < 4.0f * RAYCASTING_EPS) done = 1;
-        b = bn;
-      }
-      else done = 1;
-    }
-  }
-  raycasting_record(st, t, 0 == dirn ? ra : rb, 0 == dirn ? rb : ra);
-}
-
-
-/**
  * Root on an arc of the section over [ba, bb] where mu = w_perp.g is monotone and changes sign
  * (mua at ba, mub at bb; aa and ab are the section points). Newton in 2D from the interpolated
- * point within the bracket, else nested Newton along the arc.
+ * point within the bracket; returns zero if it leaves the bracket (the piece splits instead).
  */
-inline void raycasting_arcroot(raycasting_solve_t* st, const float* f, int dirn, const float* w, float ba, float aa,
-  float mua, float bb, float ab, float mub, float h0)
+inline int raycasting_arcroot(raycasting_solve_t* st, const float* f, int dirn, const float* w, float ba, float aa,
+  float mua, float bb, float ab, float mub)
 {
   const float frac = (0.0f != mua - mub ? mua / (mua - mub) : 0.5f);
   float a = aa + (ab - aa) * frac, b = ba + (bb - ba) * frac, g[2], jac[4], t = -1.0f;
@@ -935,7 +954,7 @@ inline void raycasting_arcroot(raycasting_solve_t* st, const float* f, int dirn,
     }
   }
   if (1 == done) raycasting_record(st, t, 0 == dirn ? a : b, 0 == dirn ? b : a);
-  else raycasting_nested(st, f, dirn, w, ba, bb, aa, mua, h0);
+  return (1 == done ? 1 : 0);
 }
 
 
@@ -978,6 +997,35 @@ inline float raycasting_turn(raycasting_solve_t* st, const float* f, int dirn, c
 
 
 /**
+ * Polynomial along an edge of a piece (net g): h = w.g (perp 0) or mu = w_perp.g (perp 1) at its
+ * control points. Edges: 0 (b = 0), 1 (a = 0), 2 (a = 1), 3 (b = 1); dirn 0: a = u and b = v, else
+ * a = v and b = u. Indexes stay constant (all edges computed, one selected): no indirect access.
+ */
+inline void raycasting_edge(const float* g, int pu, int pv, int dirn, const float* w, int edge, int perp, float* out)
+{
+  const int ru = (1 == edge || 0 == edge) ? 0 : 1, rv = ru; /* lower or upper row */
+  int x;
+  RAYCASTING_UNROLL(RAYCASTING_M + 1) for (x = 0; x <= RAYCASTING_M; ++x) {
+    float hu0 = 0.0f, hu1 = 0.0f, hv0 = 0.0f, hv1 = 0.0f; /* at (0, x), (pu, x), (x, 0), (x, pv) */
+    if (x <= pv) {
+      const float* const p = g + RAYCASTING_G(0, x);
+      const float* const q = g + RAYCASTING_G(RAYCASTING_DEGU(pu), x);
+      hu0 = (0 == perp ? w[0] * p[0] + w[1] * p[1] : w[0] * p[1] - w[1] * p[0]);
+      hu1 = (0 == perp ? w[0] * q[0] + w[1] * q[1] : w[0] * q[1] - w[1] * q[0]);
+    }
+    if (x <= pu) {
+      const float* const p = g + RAYCASTING_G(x, 0);
+      const float* const q = g + RAYCASTING_G(x, RAYCASTING_DEGV(pv));
+      hv0 = (0 == perp ? w[0] * p[0] + w[1] * p[1] : w[0] * p[1] - w[1] * p[0]);
+      hv1 = (0 == perp ? w[0] * q[0] + w[1] * q[1] : w[0] * q[1] - w[1] * q[0]);
+    }
+    if (1 == edge || 2 == edge) out[x] = (0 == dirn ? (0 == ru ? hu0 : hu1) : (0 == rv ? hv0 : hv1)); /* a = 0, 1 */
+    else out[x] = (0 == dirn ? (0 == rv ? hv0 : hv1) : (0 == ru ? hu0 : hu1)); /* b = 0, 1 */
+  }
+}
+
+
+/**
  * Certified piece: the section h = w.g = 0 is a graph a(b) (h increases in a), and det J has one
  * sign, so mu = w_perp.g is monotone along each arc of the section, and every arc holds at most one
  * root. Arcs begin and end where the section meets the edges a = 0 and a = 1 (roots of h there) or
@@ -986,64 +1034,15 @@ inline float raycasting_turn(raycasting_solve_t* st, const float* f, int dirn, c
  * splits at its zero (raycasting_turn) into two arcs of monotone mu. The ends are visited in order
  * of b (the next one is the least root beyond the previous end), and each is computed once.
  */
-inline void raycasting_leaf(raycasting_solve_t* st, const float* g, int dirn, const float* w, int fold)
+inline int raycasting_leaf(raycasting_solve_t* st, const float* g, int dirn, const float* w, int fold)
 {
   const int pu = st->pu, pv = st->pv, nb = (0 == dirn ? pv : pu), na = (0 == dirn ? pu : pv);
-  float e0[RAYCASTING_M + 1], e1[RAYCASTING_M + 1], m0[RAYCASTING_M + 1], m1[RAYCASTING_M + 1]; /* a = 0, 1 (of b) */
-  float hb0[RAYCASTING_M + 1], hb1[RAYCASTING_M + 1], mb0[RAYCASTING_M + 1], mb1[RAYCASTING_M + 1]; /* b = 0, 1 (of a) */
   float r0[RAYCASTING_M], r1[RAYCASTING_M], bp = 0.0f, ap = 0.0f, mp = 0.0f; /* the previous end: b, a, and mu */
-  int i, j, k, n0 = 0, n1 = 0, done = 0;
-  RAYCASTING_UNROLL(RAYCASTING_M + 1) for (i = 0; i <= RAYCASTING_M; ++i) {
-    e0[i] = e1[i] = m0[i] = m1[i] = hb0[i] = hb1[i] = mb0[i] = mb1[i] = 0.0f;
-  }
-  RAYCASTING_UNROLL(RAYCASTING_MV + 1) for (j = 0; j <= RAYCASTING_MV; ++j) { /* h and mu along the four edges */
-    RAYCASTING_UNROLL(RAYCASTING_MU + 1) for (i = 0; i <= RAYCASTING_MU; ++i) {
-      if (i <= pu && j <= pv) {
-        const float* const q = g + RAYCASTING_G(i, j);
-        const float h = w[0] * q[0] + w[1] * q[1], mu = w[0] * q[1] - w[1] * q[0];
-        if (0 == dirn) { /* a = u, b = v */
-          if (0 == i) {
-            e0[j] = h;
-            m0[j] = mu;
-          }
-          if (i == pu) {
-            e1[j] = h;
-            m1[j] = mu;
-          }
-          if (0 == j) {
-            hb0[i] = h;
-            mb0[i] = mu;
-          }
-          if (j == pv) {
-            hb1[i] = h;
-            mb1[i] = mu;
-          }
-        }
-        else { /* a = v, b = u */
-          if (0 == j) {
-            e0[i] = h;
-            m0[i] = mu;
-          }
-          if (j == pv) {
-            e1[i] = h;
-            m1[i] = mu;
-          }
-          if (0 == i) {
-            hb0[j] = h;
-            mb0[j] = mu;
-          }
-          if (i == pu) {
-            hb1[j] = h;
-            mb1[j] = mu;
-          }
-        }
-      }
-    }
-  }
+  int i, k, n0 = 0, n1 = 0, done = 0, result = 1;
   UNROLL_FORCE(1) for (k = 0; k < 2; ++k) { /* roots of h along the edges a = 0 and a = 1 */
     float ee[RAYCASTING_M + 1], rr[RAYCASTING_M];
     int nn;
-    RAYCASTING_UNROLL(RAYCASTING_M + 1) for (i = 0; i <= RAYCASTING_M; ++i) ee[i] = (0 == k ? e0[i] : e1[i]);
+    raycasting_edge(g, pu, pv, dirn, w, 1 + k, 0, ee);
     nn = raycasting_roots(ee, nb, rr, 0);
     RAYCASTING_UNROLL(RAYCASTING_M) for (i = 0; i < RAYCASTING_M; ++i) {
       if (0 == k) r0[i] = rr[i];
@@ -1070,23 +1069,26 @@ inline void raycasting_leaf(raycasting_solve_t* st, const float* g, int dirn, co
           }
         }
       }
-      RAYCASTING_UNROLL(RAYCASTING_M + 1) for (i = 0; i <= RAYCASTING_M; ++i) { /* the end's edge */
-        hh[i] = (0 == tc ? hb0[i] : hb1[i]);
-        mm[i] = (1 == tc ? m0[i] : (2 == tc ? m1[i] : (0 == tc ? mb0[i] : mb1[i])));
-      }
+      raycasting_edge(g, pu, pv, dirn, w, tc, 1, mm); /* the end's edge */
       if (1 == tc || 2 == tc) { /* section point and mu at the end */
         ac = (float)(tc - 1);
         x = bc;
         deg = nb;
       }
       else {
+        raycasting_edge(g, pu, pv, dirn, w, tc, 0, hh);
         ac = (0 < raycasting_roots(hh, na, rr, 0) ? rr[0] : 0.5f);
         x = ac;
         deg = na;
       }
       mc = raycasting_value(mm, deg, x);
       if (0 < k) {
-        const float bm = 0.5f * (bp + bc), h0 = raycasting_value(e0, nb, bm), h1 = raycasting_value(e1, nb, bm);
+        const float bm = 0.5f * (bp + bc);
+        float h0, h1;
+        raycasting_edge(g, pu, pv, dirn, w, 1, 0, hh);
+        h0 = raycasting_value(hh, nb, bm);
+        raycasting_edge(g, pu, pv, dirn, w, 2, 0, hh);
+        h1 = raycasting_value(hh, nb, bm);
         if (bp < bc && !(0.0f < h0 * h1)) { /* the section crosses the piece over (bp, bc) */
           float bt = bc, at = ac, mt = mc; /* a turning point of mu, if any */
           int s, np = 2;
@@ -1105,7 +1107,9 @@ inline void raycasting_leaf(raycasting_solve_t* st, const float* g, int dirn, co
             const float b0 = (0 == s ? bp : bt), a0 = (0 == s ? ap : at), u0 = (0 == s ? mp : mt);
             const float b1 = (0 == s && 3 == np ? bt : bc), a1 = (0 == s && 3 == np ? at : ac);
             const float u1 = (0 == s && 3 == np ? mt : mc);
-            if ((0 == s || 3 == np) && !(0.0f < u0 * u1)) raycasting_arcroot(st, g, dirn, w, b0, a0, u0, b1, a1, u1, h0);
+            if ((0 == s || 3 == np) && !(0.0f < u0 * u1)) {
+              if (0 == raycasting_arcroot(st, g, dirn, w, b0, a0, u0, b1, a1, u1)) result = 0;
+            }
           }
         }
       }
@@ -1115,6 +1119,7 @@ inline void raycasting_leaf(raycasting_solve_t* st, const float* g, int dirn, co
       if (3 == tc) done = 1;
     }
   }
+  return result;
 }
 
 
@@ -1140,10 +1145,13 @@ inline void raycasting_solve_init(raycasting_solve_t* st, const float* eye, cons
   st->l[3] = a[1] * b[2] - a[2] * b[1];
   st->l[4] = a[1] * b[3] - a[3] * b[1];
   st->l[5] = a[2] * b[3] - a[3] * b[2];
+  st->lnorm = sqrt(st->l[0] * st->l[0] + st->l[1] * st->l[1] + st->l[2] * st->l[2] + st->l[3] * st->l[3]
+                   + st->l[4] * st->l[4] + st->l[5] * st->l[5]);
   st->dd = raycasting_dot(dir, dir);
   st->tmin = tmin;
   st->t = st->u = st->v = -1.0f;
   st->nodes = st->nevals = st->unresolved = st->probe = st->cand = 0;
+  st->ku = st->kv = -1.0f;
   st->curves = st->tmap = 0;
   st->tcurve = st->titems = st->trim = 0;
 }
@@ -1211,10 +1219,12 @@ inline void raycasting_domain(int code, float* dom)
  */
 inline void raycasting_certified(global const float* restrict net, raycasting_solve_t* st)
 {
-  float g[RAYCASTING_NET], c[RAYCASTING_NDET];
+  float g[RAYCASTING_NET];
+#if defined(RAYCASTING_FOLD)
+  float c[RAYCASTING_NDET];
+#endif
   const int pu = st->pu, pv = st->pv;
-  float cbound = 0.0f;
-  int code = 0, pend = 0, active = 1, jsign = 2, cvalid = 0, i, j; /* jsign 2: not yet known; c: det J of the piece */
+  int code = 0, pend = 0, active = 1, jsign = 2, i, j; /* sign of det J over the candidate: 2 not yet known, 0 mixed */
   raycasting_project(net, st, pu, pv, g);
   raycasting_domain(code, st->dom);
   while (0 != active) {
@@ -1225,27 +1235,31 @@ inline void raycasting_certified(global const float* restrict net, raycasting_so
       if (0 != raycasting_tspan(g, pu, pv, st->dd, st->tmin, st->t)) { /* t may fall into (tmin, t) */
         float w[2];
         const int dirn = (0 != raycasting_graph(g, pu, pv, 0, w) ? 0 : (0 != raycasting_graph(g, pu, pv, 1, w) ? 1 : -1));
-        if (0 <= dirn && (2 == jsign || (0 == jsign && 0 == cvalid))) { /* det J over the candidate, cut out */
-          cbound = raycasting_detjnet(net + 4 * (pu + 1) * (pv + 1), st, pu, pv, c);
-          if (2 == jsign) jsign = raycasting_detj(c, pu, pv, cbound, g, -1, w); /* holds for every piece */
-          if (0 == jsign) {
-            RAYCASTING_CUT(c, RAYCASTING_DU, 2 * pu - 1, 2 * RAYCASTING_MU - 1, 2 * pv, 2 * RAYCASTING_MV,
-              st->dom[0], st->dom[1])
-            RAYCASTING_CUT(c, RAYCASTING_DV, 2 * pv - 1, 2 * RAYCASTING_MV - 1, 2 * pu, 2 * RAYCASTING_MU,
-              st->dom[2], st->dom[3])
-            cvalid = 1;
-          }
+        if (0 <= dirn && 2 == jsign) { /* sign of det J over the candidate: by the cone of its wedges if it decides */
+          global const float* restrict const cone = net + 4 * (pu + 1) * (pv + 1);
+          const float la = st->l[0] * cone[0] + st->l[1] * cone[1] + st->l[2] * cone[2] + st->l[3] * cone[3]
+                         + st->l[4] * cone[4] + st->l[5] * cone[5];
+          const float lb = st->lnorm * cone[6];
+          jsign = (lb < la ? 1 : (-lb > la ? -1 : (0 == level ? raycasting_jsign(g, pu, pv) : 0)));
         }
         if (0 <= dirn) {
-          const int sign = (0 != jsign ? jsign : raycasting_detj(c, pu, pv, cbound, g, dirn, w));
-          if (0 != st->probe && 0 == level && (1 == sign || -1 == sign)) {} /* at most one root: the known one */
-          else if (0 != sign || RAYCASTING_SPLITS <= level) { /* at the depth limit: without the certificate of det J */
-            if (0 == sign) ++st->unresolved;
 #if defined(RAYCASTING_FOLD)
-            raycasting_leaf(st, g, dirn, w, 2 == sign ? 1 : 0);
+          const int sign = (0 != jsign ? jsign : raycasting_detj(c, pu, pv, raycasting_jnet(g, pu, pv, c), g, dirn, w));
 #else
-            raycasting_leaf(st, g, dirn, w, 0);
+          const int sign = (0 != jsign ? jsign : (0 != level ? raycasting_jsign(g, pu, pv) : 0));
 #endif
+          const int known = (0 != st->probe && st->dom[0] + RAYCASTING_KNOWN < st->ku /* within, by a margin */
+                             && st->ku < st->dom[1] - RAYCASTING_KNOWN && st->dom[2] + RAYCASTING_KNOWN < st->kv
+                             && st->kv < st->dom[3] - RAYCASTING_KNOWN);
+          if (0 != known && (1 == sign || -1 == sign)) {} /* at most one root: the known one */
+          else if (0 != sign || RAYCASTING_SPLITS <= level) { /* at the depth limit: without the certificate of det J */
+#if defined(RAYCASTING_FOLD)
+            const int solved = raycasting_leaf(st, g, dirn, w, 2 == sign ? 1 : 0);
+#else
+            const int solved = raycasting_leaf(st, g, dirn, w, 0);
+#endif
+            if (0 != sign && 0 == solved && RAYCASTING_SPLITS > level) split = 1; /* an arc's Newton left its bracket */
+            else if (0 == sign || 0 == solved) ++st->unresolved;
           }
           else split = 1;
         }
@@ -1280,18 +1294,10 @@ inline void raycasting_certified(global const float* restrict net, raycasting_so
       if (0 == dirn) {
         RAYCASTING_CUT(g, RAYCASTING_GU, pu, RAYCASTING_MU, 4 * (pv + 1), 4 * (RAYCASTING_MV + 1),
           0.5f * (float)upper, 0.5f + 0.5f * (float)upper)
-        if (0 != cvalid) {
-          RAYCASTING_CUT(c, RAYCASTING_DU, 2 * pu - 1, 2 * RAYCASTING_MU - 1, 2 * pv, 2 * RAYCASTING_MV,
-            0.5f * (float)upper, 0.5f + 0.5f * (float)upper)
-        }
       }
       else {
         RAYCASTING_CUT(g, RAYCASTING_GV, pv, RAYCASTING_MV, 4 * (pu + 1), 4 * (RAYCASTING_MU + 1),
           0.5f * (float)upper, 0.5f + 0.5f * (float)upper)
-        if (0 != cvalid) {
-          RAYCASTING_CUT(c, RAYCASTING_DV, 2 * pv - 1, 2 * RAYCASTING_MV - 1, 2 * pu, 2 * RAYCASTING_MU,
-            0.5f * (float)upper, 0.5f + 0.5f * (float)upper)
-        }
       }
       raycasting_domain(code, st->dom);
     }
@@ -1310,7 +1316,6 @@ inline void raycasting_certified(global const float* restrict net, raycasting_so
       raycasting_domain(code, st->dom);
       raycasting_project(net, st, pu, pv, g);
       raycasting_piece(g, pu, pv, st->dom);
-      cvalid = 0; /* det J again when needed */
     }
     else active = 0;
   }
@@ -1509,8 +1514,9 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
             innet = 0;
           }
           if (2 == RAYCASTING_SOLVE(solver)) { /* certified below the nearest root so far (exact) */
-            st.probe = ((0 <= tt && domain[4 * c + 0] <= u && u <= domain[4 * c + 1] && domain[4 * c + 2] <= v
-                          && v <= domain[4 * c + 3]) ? 1 : 0); /* Newton's root within: is it the only one? */
+            st.probe = (0 <= tt ? 1 : 0); /* Newton's root: is it the only one of its piece? */
+            st.ku = (u - domain[4 * c + 0]) / (domain[4 * c + 1] - domain[4 * c + 0]); /* within the candidate */
+            st.kv = (v - domain[4 * c + 2]) / (domain[4 * c + 3] - domain[4 * c + 2]);
             st.t = (0 <= best ? tbest : -1.0f);
             st.pu = RAYCASTING_DEGU(p[1]);
             st.pv = RAYCASTING_DEGV(p[2]);

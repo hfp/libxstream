@@ -29,8 +29,10 @@
 #define RAYCASTING_FRAME 16
 /* floats per candidate: u0, u1, v0, v1 */
 #define RAYCASTING_DOMAIN 4
-/* floats per candidate net (raycasting_net): its control points, and the wedges of its derivatives */
-#define RAYCASTING_NETSIZE(PU, PV) (RAYCASTING_POINT * ((PU) + 1) * ((PV) + 1) + 24 * (PU) * (PV))
+/* floats per cone of wedges: axis (six components), sine of the half-angle (with a margin), padding */
+#define RAYCASTING_CONE 8
+/* floats per candidate net (raycasting_net): its control points, and the cone of the wedges of its derivatives */
+#define RAYCASTING_NETSIZE(PU, PV) (RAYCASTING_POINT * ((PU) + 1) * ((PV) + 1) + RAYCASTING_CONE)
 /* floats per pixel: t of the nearest intersection (negative: none), the work spent, and the patch (negative: none) */
 #define RAYCASTING_INFO 3
 /* most versions of the kernel (degrees of the candidates) per frame */
@@ -137,9 +139,9 @@ void raycasting_camera(float frame[], const raycasting_scene_t* scene, double an
 /**
  * Net of the candidate domain[RAYCASTING_DOMAIN] of a patch (RAYCASTING_NETSIZE floats): its control
  * points (homogeneous) normalized like a patch (weights times cu^i cv^j such that the end weights
- * agree on average), then the wedges of its derivatives P_u ^ P_v (six components, the Bernstein
- * coefficients of degree 2 pu - 1 by 2 pv - 1 up to the factor pu pv), which give det J of a ray.
- * The factors (cu, cv) go into scale unless it is NULL.
+ * agree on average), then a cone (RAYCASTING_CONE) around the wedges of its derivatives P_u ^ P_v
+ * (six components, Bernstein coefficients of degree 2 pu - 1 by 2 pv - 1): det J = l.(P_u ^ P_v) of
+ * a ray (Pluecker coordinates l) has the sign of l.a over the candidate where |l.a| > |l| sin. The factors (cu, cv) go into scale unless it is NULL.
  */
 void raycasting_net(float net[], const float points[], int pu, int pv, const float domain[], double scale[2]);
 /* Highest degree of the patches in either direction. */

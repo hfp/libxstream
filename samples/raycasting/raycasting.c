@@ -85,9 +85,13 @@ static const raycasting_kernels_t* raycasting_kernels(
         solver, key.maxdeg, trimmed, degrees, NULL != defines ? defines : "");
       if (0 >= nchars || (int)sizeof(flags) <= nchars) ok = EXIT_FAILURE;
     }
-    if (EXIT_SUCCESS == ok) {
+    if (EXIT_SUCCESS == ok) { /* Intel GPU: 128 registers per thread (twice the threads), unless LIBXSTREAM_BIGGRF */
+      const libxstream_opencl_device_t* const devinfo = &libxstream_opencl_config.device;
+      const int grf = (0 != devinfo->intel && CL_DEVICE_TYPE_GPU == devinfo->type && 0 == devinfo->biggrf)
+                    ? libxs_getenv_int("RAYCASTING_GRF", 128) : 0;
       ok = libxstream_opencl_program(0 /*source_kind*/, OPENCL_KERNELS_SOURCE_RAYCASTING, "raycasting", flags,
-        NULL /*options*/, NULL /*try*/, NULL /*try_ok*/, NULL /*exts*/, 0 /*nexts*/, &program);
+        128 == grf ? "-cl-intel-128-GRF-per-thread" : NULL, NULL /*try*/, NULL /*try_ok*/, NULL /*exts*/, 0 /*nexts*/,
+        &program);
     }
     if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting", &kernels.solve);
     if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting_shade", &kernels.shade);

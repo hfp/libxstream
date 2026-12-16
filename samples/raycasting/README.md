@@ -78,6 +78,8 @@ well. The last frame is written to
   per pair of degrees with the most patches first, and one for any degrees if
   pairs remain (1: any degrees only).
 - `RAYCASTING_DEFINES`: further flags to build the kernel, e.g., `-DRAYCASTING_SPLITS=n`
+- `RAYCASTING_GRF=0`: leaves the registers per thread to the compiler; by default, Intel GPUs build the kernel with
+  128 registers (twice the threads), unless `LIBXSTREAM_BIGGRF` asks for more
   (levels of subdivision, default 16; at the last level a piece is solved without
   certificate of det J), or `-DRAYCASTING_FOLD` (a piece with a fold, i.e., det J
   changes sign at most once along the curve, is solved instead of halved).

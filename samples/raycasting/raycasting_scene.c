@@ -1145,11 +1145,45 @@ void raycasting_net(float net[], const float points[], int pu, int pv, const flo
     }
   }
 #undef RAYCASTING_X
-  for (l = 0; l < 2 * pv; ++l) { /* Bernstein coefficients (subdivision needs them), up to the factor pu pv */
+  for (l = 0; l < 2 * pv; ++l) { /* Bernstein coefficients, up to the factor pu pv */
     for (k = 0; k < nu; ++k) {
       const double s = 1.0 / (raycasting_binom(nu - 1, k) * raycasting_binom(2 * pv - 1, l));
-      for (c = 0; c < 6; ++c) net[RAYCASTING_POINT * n + 6 * (l * nu + k) + c] = (float)(s * w[6 * (l * nu + k) + c]);
+      for (c = 0; c < 6; ++c) w[6 * (l * nu + k) + c] *= s;
     }
+  }
+  { /* cone of the coefficients: mean direction, and the largest angle to it */
+    float* const cone = net + RAYCASTING_POINT * n;
+    double a[6] = {0, 0, 0, 0, 0, 0}, qmax = 0, amag = 0, cmin = 1, sine = 2;
+    int valid = 1;
+    for (k = 0; k < 4 * pu * pv; ++k) {
+      double qq = 0;
+      for (c = 0; c < 6; ++c) qq += w[6 * k + c] * w[6 * k + c];
+      qmax = LIBXS_MAX(qmax, qq);
+    }
+    for (k = 0; k < 4 * pu * pv && 0 != valid; ++k) {
+      double qq = 0;
+      for (c = 0; c < 6; ++c) qq += w[6 * k + c] * w[6 * k + c];
+      if (1E-12 * qmax < qq) {
+        for (c = 0; c < 6; ++c) a[c] += w[6 * k + c] / sqrt(qq);
+      }
+      else valid = 0; /* a vanishing coefficient has no direction */
+    }
+    for (c = 0; c < 6; ++c) amag += a[c] * a[c];
+    if (0 != valid && 0 < amag) {
+      for (c = 0; c < 6; ++c) a[c] /= sqrt(amag);
+      for (k = 0; k < 4 * pu * pv; ++k) {
+        double qq = 0, qa = 0;
+        for (c = 0; c < 6; ++c) {
+          qq += w[6 * k + c] * w[6 * k + c];
+          qa += w[6 * k + c] * a[c];
+        }
+        cmin = LIBXS_MIN(cmin, qa / sqrt(qq));
+      }
+      if (1E-3 < cmin) sine = sqrt(LIBXS_MAX(1 - cmin * cmin, 0)) + 1E-4; /* margin: rounding of l.a and |l| */
+    }
+    for (c = 0; c < 6; ++c) cone[c] = (float)a[c];
+    cone[6] = (float)LIBXS_MIN(sine, 2);
+    cone[7] = 0;
   }
 }
 
