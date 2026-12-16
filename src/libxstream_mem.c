@@ -51,13 +51,18 @@
 # define LIBXSTREAM_MEM_STAGE_MIN (1 << 20)
 #endif
 /**
- * NVIDIA's runtime fails clEnqueueFillBuffer for a range ending at or beyond this offset of
- * a buffer, wherever the range starts; copies and writes are not affected. Such a range is
- * seeded (by a fill of at most LIBXSTREAM_MEM_FILL_SEED bytes where that still works, else
- * by LIBXSTREAM_MEM_FILL_HSEED bytes from the host) and doubled by copies inside the buffer.
+ * NVIDIA's runtime fails clEnqueueFillBuffer for a range ending at or beyond this many
+ * pattern elements into a buffer, wherever the range starts; copies and writes are not
+ * affected. Zeros therefore take the widest pattern the range is a multiple of (at most
+ * LIBXSTREAM_MEM_FILL_PMAX bytes). A range still out of reach is seeded (by a fill of at most
+ * LIBXSTREAM_MEM_FILL_SEED bytes where that works, else by LIBXSTREAM_MEM_FILL_HSEED bytes
+ * from the host) and doubled by copies inside the buffer.
  */
 #if !defined(LIBXSTREAM_MEM_FILL_NVMAX)
-# define LIBXSTREAM_MEM_FILL_NVMAX ((size_t)1 << 33)
+# define LIBXSTREAM_MEM_FILL_NVMAX ((size_t)1 << 31)
+#endif
+#if !defined(LIBXSTREAM_MEM_FILL_PMAX)
+# define LIBXSTREAM_MEM_FILL_PMAX 128
 #endif
 #if !defined(LIBXSTREAM_MEM_FILL_SEED)
 # define LIBXSTREAM_MEM_FILL_SEED ((size_t)1 << 26)
@@ -2068,7 +2073,7 @@ static int libxstream_mem_fill_copies(
   cl_event prev = NULL;
   int result;
   assert(NULL != pattern && 0 < psize && 0 == (nbytes % psize));
-  if ((offset + done) < LIBXSTREAM_MEM_FILL_NVMAX) {
+  if ((offset + done) < (psize * LIBXSTREAM_MEM_FILL_NVMAX)) {
     result = clEnqueueFillBuffer(queue, memory, pattern, psize, offset, done, 0, NULL, &prev);
   }
   else { /* beyond the reach of a fill: a short seed from the host, read before the call returns */
@@ -2111,6 +2116,8 @@ LIBXSTREAM_API int libxstream_opencl_memset(void* dev_mem, int value, size_t off
     cl_event event = NULL, *const pevent = (0 != wait || 0 != measure || 0 != track) ? &event : NULL;
     const libxstream_opencl_device_t* const devinfo = &libxstream_opencl_config.device;
     const libxstream_opencl_stream_t* str;
+    static const char zeros[LIBXSTREAM_MEM_FILL_PMAX] = {0};
+    const void* pattern = &value;
     size_t base = 0, vsize = 1;
     if (0 == LIBXS_MOD2(nbytes, 4)) vsize = 4;
     else if (0 == LIBXS_MOD2(nbytes, 2)) vsize = 2;
@@ -2137,11 +2144,16 @@ LIBXSTREAM_API int libxstream_opencl_memset(void* dev_mem, int value, size_t off
       void* memptr = NULL;
       const cl_mem memory = libxstream_mem_devbuf(dev_mem, &nbytes, &base, &memptr);
       if (NULL != memory) {
-        if (0 == devinfo->nv || (base + offset + nbytes) < LIBXSTREAM_MEM_FILL_NVMAX) {
-          result = clEnqueueFillBuffer(str->queue, memory, &value, vsize, base + offset, nbytes, 0, NULL, pevent);
+        if (0 != devinfo->nv && 0 == value) { /* zeros by the widest pattern the range is a multiple of */
+          const size_t align = (base + offset) | nbytes | LIBXSTREAM_MEM_FILL_PMAX;
+          vsize = align & (~align + 1);
+          pattern = zeros;
+        }
+        if (0 == devinfo->nv || (base + offset + nbytes) < (vsize * LIBXSTREAM_MEM_FILL_NVMAX)) {
+          result = clEnqueueFillBuffer(str->queue, memory, pattern, vsize, base + offset, nbytes, 0, NULL, pevent);
         }
         else {
-          result = libxstream_mem_fill_copies(str->queue, memory, &value, vsize, base + offset, nbytes, pevent);
+          result = libxstream_mem_fill_copies(str->queue, memory, pattern, vsize, base + offset, nbytes, pevent);
         }
         dev_mem = memptr;
       }
