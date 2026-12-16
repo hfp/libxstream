@@ -50,6 +50,24 @@
 #if !defined(RAYCASTING_ROOTTOL)
 # define RAYCASTING_ROOTTOL 1E-6f
 #endif
+/* steps to the crossing of a trim piece (Illinois); trimming (1) or none in the scene (0) */
+#if !defined(RAYCASTING_NTRIM)
+# define RAYCASTING_NTRIM 20
+#endif
+#if !defined(RAYCASTING_TRIMMED)
+# define RAYCASTING_TRIMMED 1
+#endif
+/* trim piece: degree, least and largest u, v at both ends, then (U, V, W) per control point (RAYCASTING_CURVE) */
+#if !defined(RAYCASTING_CURVE)
+# define RAYCASTING_CURVE 5
+#endif
+/* trimming per candidate: its pieces (first, count of items), its surface's pieces (first, count), and maps */
+#if !defined(RAYCASTING_TRIM)
+# define RAYCASTING_TRIM 4
+#endif
+#if !defined(RAYCASTING_TMAP)
+# define RAYCASTING_TMAP 16
+#endif
 #if (16 < RAYCASTING_SPLITS) || (22 < RAYCASTING_ISOLATE)
 # error "RAYCASTING_SPLITS or RAYCASTING_ISOLATE too large for the codes of pieces and intervals"
 #endif
@@ -152,6 +170,10 @@
 typedef struct raycasting_solve_t {
   float n1[3], n2[3], dir[3], d[3], l[6], dd, tmin, t, u, v, dom[4];
   int pu, pv, found, nodes, nevals, unresolved, probe; /* probe: a candidate of one root has no other */
+  global const float* curves; /* trimming (raycasting_keep) of candidate cand, none if trim is NULL */
+  global const int *tcurve, *titems, *trim;
+  global const float* tmap;
+  int cand;
 } raycasting_solve_t;
 
 
@@ -684,14 +706,118 @@ inline int raycasting_roots(const float* c, int degree, float* out, int n)
 }
 
 
-/* Keeps a root at (u, v) of the current piece (local parameters) if it is the nearest so far. */
+/* (U, V, W) of a trim piece of degree n at t (control points c): the Bernstein sum by Horner's scheme. */
+inline void raycasting_trimcurve(global const float* restrict c, int n, float t, float* x)
+{
+  const float s = 1.0f - t;
+  float tn = 1.0f, nck = 1.0f;
+  int i;
+  x[0] = c[0] * s;
+  x[1] = c[1] * s;
+  x[2] = c[2] * s;
+  for (i = 1; i < n; ++i) {
+    tn *= t;
+    nck = nck * (float)(n - i + 1) / (float)i;
+    x[0] = (x[0] + tn * nck * c[3 * i + 0]) * s;
+    x[1] = (x[1] + tn * nck * c[3 * i + 1]) * s;
+    x[2] = (x[2] + tn * nck * c[3 * i + 2]) * s;
+  }
+  tn *= t;
+  x[0] += tn * c[3 * n + 0];
+  x[1] += tn * c[3 * n + 1];
+  x[2] += tn * c[3 * n + 2];
+}
+
+
+/**
+ * Whether the ray from (k, l) towards +u crosses trim piece c (monotone in v, positive weights):
+ * v = l lies between both ends (half-open), and u there exceeds k (the root of V - l W).
+ */
+inline int raycasting_trimcross(global const float* restrict c, float k, float l)
+{
+  int result = 0;
+  if ((c[3] <= l) != (c[4] <= l)) {
+    if (k < c[1]) result = 1;
+    else if (k < c[2]) {
+      global const float* restrict const q = c + RAYCASTING_CURVE;
+      const int n = (int)c[0];
+      float a = 0.0f, b = 1.0f, fa = q[1] - l * q[2], fb = q[3 * n + 1] - l * q[3 * n + 2], x[3];
+      int side = 0, i;
+      UNROLL_FORCE(1) for (i = 0; i < RAYCASTING_NTRIM; ++i) { /* fixed trip count, done steps do nothing */
+        if (RAYCASTING_ROOTTOL < b - a && fa != fb) {
+          const float m = (a * fb - b * fa) / (fb - fa);
+          float fm;
+          raycasting_trimcurve(q, n, m, x);
+          fm = x[1] - l * x[2];
+          if (0.0f == fm) a = b = m;
+          else if ((0.0f < fm) == (0.0f < fa)) {
+            a = m;
+            fa = fm;
+            if (1 == side) fb *= 0.5f;
+            side = 1;
+          }
+          else {
+            b = m;
+            fb = fm;
+            if (-1 == side) fa *= 0.5f;
+            side = -1;
+          }
+        }
+      }
+      raycasting_trimcurve(q, n, 0.5f * (a + b), x);
+      result = (k * x[2] < x[0] ? 1 : 0);
+    }
+  }
+  return result;
+}
+
+
+/**
+ * Whether candidate c keeps a root at (x, y) of its net (innet), or else of its patch: mapped to the
+ * knots, an odd number of crossings with the trim pieces (those of the candidate within its domain,
+ * else those of its surface). Not trimmed, or within a domain no piece cuts: kept.
+ */
+inline int raycasting_keep(global const float* restrict curves, global const int* restrict tcurve,
+  global const int* restrict titems, global const int* restrict trim, global const float* restrict tmap,
+  global const float* restrict domain, int c, float x, float y, int innet)
+{
+  global const int* restrict const r = trim + RAYCASTING_TRIM * c;
+  int result = 1;
+  if (0 < r[3]) {
+    const int within = (0 != innet || (domain[4 * c + 0] <= x && x <= domain[4 * c + 1] && domain[4 * c + 2] <= y
+                                        && y <= domain[4 * c + 3]));
+    if (0 == within || 0 < r[1]) {
+      global const float* restrict const m = tmap + RAYCASTING_TMAP * c + (0 != innet ? 0 : 8);
+      const float k = (m[0] * x + m[1]) / (m[2] * x + m[3]), l = (m[4] * y + m[5]) / (m[6] * y + m[7]);
+      const int n = (0 != within ? r[1] : r[3]);
+      int j;
+      result = 0;
+      for (j = 0; j < n; ++j) {
+        const int piece = (0 != within ? titems[r[0] + j] : (r[2] + j));
+        result ^= raycasting_trimcross(curves + tcurve[piece], k, l);
+      }
+    }
+  }
+  return result;
+}
+
+
+/* Keeps a root at (u, v) of the current piece (local parameters) if it is the nearest so far, and not trimmed away. */
 inline void raycasting_record(raycasting_solve_t* st, float t, float u, float v)
 {
   if (st->tmin < t && (0.0f > st->t || t < st->t)) {
-    st->t = t;
-    st->u = st->dom[0] + (st->dom[1] - st->dom[0]) * u;
-    st->v = st->dom[2] + (st->dom[3] - st->dom[2]) * v;
-    st->found = 1;
+    const float su = st->dom[0] + (st->dom[1] - st->dom[0]) * u;
+    const float sv = st->dom[2] + (st->dom[3] - st->dom[2]) * v;
+#if (0 != RAYCASTING_TRIMMED)
+    if (0 == st->trim || 0 != raycasting_keep(st->curves, st->tcurve, st->titems, st->trim, st->tmap, 0, st->cand,
+                                su, sv, 1))
+#endif
+    {
+      st->t = t;
+      st->u = su;
+      st->v = sv;
+      st->found = 1;
+    }
   }
 }
 
@@ -1002,7 +1128,22 @@ inline void raycasting_solve_init(raycasting_solve_t* st, const float* eye, cons
   st->dd = raycasting_dot(dir, dir);
   st->tmin = tmin;
   st->t = st->u = st->v = -1.0f;
-  st->nodes = st->nevals = st->unresolved = st->probe = 0;
+  st->nodes = st->nevals = st->unresolved = st->probe = st->cand = 0;
+  st->curves = st->tmap = 0;
+  st->tcurve = st->titems = st->trim = 0;
+}
+
+
+/* Trimming of the certified solver: roots are kept by raycasting_keep (candidate st->cand). */
+inline void raycasting_solve_trim(raycasting_solve_t* st, global const float* restrict curves,
+  global const int* restrict tcurve, global const int* restrict titems, global const int* restrict trim,
+  global const float* restrict tmap)
+{
+  st->curves = curves;
+  st->tcurve = tcurve;
+  st->titems = titems;
+  st->trim = trim;
+  st->tmap = tmap;
 }
 
 
@@ -1196,8 +1337,8 @@ inline int raycasting_miss(global const float* restrict net, int pu, int pv, con
  * first: by Newton (solver 0), certified (solver 1), or Newton checked by certified (solver 2): a
  * candidate where Newton found a root is solved only if it may hold another (no certificate of one
  * root over the whole candidate), or else if Newton failed or left it. Newton skips a candidate
- * the ray misses (hull). The state of a pixel carries
- * over from the version before (version > 0): t, work, and patch (info), (u, v) of the root and
+ * the ray misses (hull). A root the trim curves cut away is no root (raycasting_keep). The state of
+ * a pixel carries over from the version before (version > 0): t, work, and patch (info), (u, v) of the root and
  * whether it is within the candidate's net (hit), and the candidate (cand). Pass 0 solves every
  * pixel (width x height work-items), pass 1 the pixels of even x and y (half each), and pass 2 the
  * others (one and a half width, half height), where the roots of the neighbours of pass 1 continue.
@@ -1207,7 +1348,9 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
   global const int* restrict patch, global const float* restrict nets, global const int* restrict first,
   global const float* restrict depth, global const int* restrict bounds, global const int* restrict offset,
   global const int* restrict items, global const int* restrict versions, global const float* restrict frame, int width,
-  int height, int tile, int ntiles_x, int nversions, int version, int solver, int pass)
+  int height, int tile, int ntiles_x, int nversions, int version, int solver, int pass, global const float* restrict curves,
+  global const int* restrict tcurve, global const int* restrict titems, global const int* restrict trim,
+  global const float* restrict tmap)
 {
   const int gx = (int)get_global_id(0), gy = (int)get_global_id(1); /* pass 2: odd row, then odd x of the even row */
   const int x = (1 == pass ? (2 * gx) : (2 == pass ? (gx < width ? gx : (2 * (gx - width) + 1)) : gx));
@@ -1231,7 +1374,10 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     if (1 != RAYCASTING_SOLVE(solver)) { /* Newton (solver 2: certified where it is in doubt) */
       raycasting_solve_t st;
       int count = 0, coherent = 0, s;
-      if (2 == RAYCASTING_SOLVE(solver)) raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
+      if (2 == RAYCASTING_SOLVE(solver)) {
+        raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
+        if (0 != RAYCASTING_TRIMMED) raycasting_solve_trim(&st, curves, tcurve, titems, trim, tmap);
+      }
       if (2 == pass) { /* continuation where the coarse neighbours hit one patch: Newton from their roots */
         int same = 1, first_patch = -2;
         UNROLL_FORCE(1) for (s = 0; s < 4; ++s) { /* neighbours within the image (background: -1) */
@@ -1249,8 +1395,13 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
             if (0 <= c && version == versions[c] && 0.0f == hit[3 * j + 2]) { /* a root of Newton: (u, v) of the patch */
               global const int* restrict const p = patches + 4 * patch[c];
               float u = hit[3 * j + 0], v = hit[3 * j + 1];
-              const float tt = raycasting_newton(points + 4 * p[0], RAYCASTING_DEGU(p[1]), RAYCASTING_DEGV(p[2]), eye,
+              float tt = raycasting_newton(points + 4 * p[0], RAYCASTING_DEGU(p[1]), RAYCASTING_DEGV(p[2]), eye,
                 dir, n1, n2, d, tol, tmin, &u, &v, &count);
+              if (0 != RAYCASTING_TRIMMED && 0 <= tt
+                  && 0 == raycasting_keep(curves, tcurve, titems, trim, tmap, domain, c, u, v, 0))
+              {
+                tt = -1.0f; /* trimmed away */
+              }
               if (0 <= tt) {
                 tbest = tt;
                 ubest = u;
@@ -1273,8 +1424,13 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
           global const int* restrict const p = patches + 4 * patch[c];
           float u = 0.5f * (domain[4 * c + 0] + domain[4 * c + 1]);
           float v = 0.5f * (domain[4 * c + 2] + domain[4 * c + 3]);
-          const float tt = raycasting_newton(points + 4 * p[0], RAYCASTING_DEGU(p[1]), RAYCASTING_DEGV(p[2]), eye, dir, n1,
-            n2, d, tol, tmin, &u, &v, &count);
+          float tt = raycasting_newton(points + 4 * p[0], RAYCASTING_DEGU(p[1]), RAYCASTING_DEGV(p[2]), eye, dir, n1, n2,
+            d, tol, tmin, &u, &v, &count);
+          if (0 != RAYCASTING_TRIMMED && 0 <= tt
+              && 0 == raycasting_keep(curves, tcurve, titems, trim, tmap, domain, c, u, v, 0))
+          {
+            tt = -1.0f; /* trimmed away: certified (solver 2) looks for another root */
+          }
           if (0 <= tt && (0 > best || tt < tbest)) {
             tbest = tt;
             ubest = u;
@@ -1289,6 +1445,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
             st.pu = RAYCASTING_DEGU(p[1]);
             st.pv = RAYCASTING_DEGV(p[2]);
             st.found = 0;
+            st.cand = c;
             raycasting_certified(nets + first[c], &st);
             if (0 != st.found) {
               tbest = st.t;
@@ -1305,6 +1462,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     if (1 == RAYCASTING_SOLVE(solver)) { /* certified: (u, v) of the nearest root within its candidate */
       raycasting_solve_t st;
       raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
+      if (0 != RAYCASTING_TRIMMED) raycasting_solve_trim(&st, curves, tcurve, titems, trim, tmap);
       st.t = (0 <= best ? tbest : -1.0f); /* a root of a version before bounds t */
       for (k = offset[t]; k < offset[t + 1]; ++k) {
         const int c = items[k];
@@ -1315,6 +1473,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
           st.pu = RAYCASTING_DEGU(p[1]);
           st.pv = RAYCASTING_DEGV(p[2]);
           st.found = 0;
+          st.cand = c;
           raycasting_certified(nets + first[c], &st);
           if (0 != st.found) {
             tbest = st.t;

@@ -35,6 +35,12 @@
 #define RAYCASTING_INFO 3
 /* most versions of the kernel (degrees of the candidates) per frame */
 #define RAYCASTING_MAXVERSIONS 16
+/* floats per trim piece before its control points (U, V, W): degree, least and largest u, v at both ends */
+#define RAYCASTING_CURVE 5
+/* ints per candidate (trimming): first and count of its pieces (items), first and count of its surface's pieces */
+#define RAYCASTING_TRIM 4
+/* floats per candidate (trimming): map of (u, v) of its net, then of its patch, to knots: (a x + b) / (c x + d) each */
+#define RAYCASTING_TMAP 16
 
 
 /* Bezier patches: control points stored row by row (u varies fastest), RAYCASTING_POINT each. */
@@ -42,8 +48,12 @@ typedef struct raycasting_scene_t {
   float* points;
   int* patches;
   float* materials;
-  int npoints, npatches, nmaterials;
-  int maxpoints, maxpatches, maxmaterials;
+  float* curves; /* trim pieces, monotone in v: RAYCASTING_CURVE floats, then (U, V, W) per control point */
+  int* tcurve; /* first float of every trim piece in curves, ncurves + 1 entries */
+  int* trims; /* per patch: first trim piece of its surface, and their count (zero: not trimmed) */
+  double* tmaps; /* per patch: map of its (u, v) to the knots of its surface, (a, b, c, d) per direction */
+  int npoints, npatches, nmaterials, ncurves, ncurvefloats, ntrimmed, ngaps;
+  int maxpoints, maxpatches, maxmaterials, maxcurves, maxtcurve, maxtrims, maxtmaps;
   float lo[3], hi[3];
 } raycasting_scene_t;
 
@@ -59,8 +69,11 @@ typedef struct raycasting_bins_t {
   int* version; /* version of each candidate */
   int* offset; /* first item of each tile and version (tile * nversions + version), ntiles * nversions + 1 entries */
   int* items;
+  int* trim; /* RAYCASTING_TRIM per candidate */
+  float* tmap; /* RAYCASTING_TMAP per candidate */
+  int* titems; /* trim pieces of the candidates */
   int versions[2 * RAYCASTING_MAXVERSIONS]; /* degrees of each version (zero: any, up to the scene's) */
-  int ncandidates, nitems, maxitems, ntiles_x, ntiles_y, tile, nversions;
+  int ncandidates, nitems, maxitems, ntiles_x, ntiles_y, tile, nversions, ntitems, maxtitems;
 } raycasting_bins_t;
 
 /* Failing pixel (RAYCASTING_CHECK=2) as a case to replay: the ray, and the patch of the expected result. */
@@ -87,10 +100,17 @@ typedef struct raycasting_cases_t {
  * Every patch is reparametrized by weights times reparam[0]^i reparam[1]^j (same surface),
  * or normalized instead: weights times cu^i cv^j such that the end weights agree on average.
  * With repair, a knot vector without numbers becomes clamped uniform, and a descending one
- * is mirrored; otherwise, such a surface is skipped.
+ * is mirrored; otherwise, such a surface is skipped. With trim, the profiles (NurbsProfile,
+ * LinearProfile) of a surface trim it: a point is kept if it lies within an odd number of
+ * loops (orientation is ignored); with repair, a gap within or at the end of a loop is closed
+ * by a line, otherwise, such a surface is not trimmed.
  */
-int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize, int repair);
+int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize,
+  int repair, int trim);
 void raycasting_scene_release(raycasting_scene_t* scene);
+
+/* Whether patch p keeps (u, v) of the patch: odd winding number of its trim loops (1 if not trimmed). */
+int raycasting_scene_kept(const raycasting_scene_t* scene, int p, double u, double v);
 
 /* Camera orbiting the scene: the angle (radians) turns about the up axis (0, 1, 2). */
 void raycasting_camera(float frame[], const raycasting_scene_t* scene, double angle, int up, int width, int height);
@@ -100,13 +120,16 @@ void raycasting_camera(float frame[], const raycasting_scene_t* scene, double an
  * points (homogeneous) normalized like a patch (weights times cu^i cv^j such that the end weights
  * agree on average), then the wedges of its derivatives P_u ^ P_v (six components, the Bernstein
  * coefficients of degree 2 pu - 1 by 2 pv - 1 up to the factor pu pv), which give det J of a ray.
+ * The factors (cu, cv) go into scale unless it is NULL.
  */
-void raycasting_net(float net[], const float points[], int pu, int pv, const float domain[]);
+void raycasting_net(float net[], const float points[], int pu, int pv, const float domain[], double scale[2]);
 /* Highest degree of the patches in either direction. */
 int raycasting_scene_maxdeg(const raycasting_scene_t* scene);
 
 /**
- * Splits every patch into nsub x nsub candidates; tiles are tile x tile pixels. Candidates fall
+ * Splits every patch into nsub x nsub candidates; tiles are tile x tile pixels. A candidate that its
+ * surface's trim loops cut is given the trim pieces that can matter within it, and one that they
+ * trim away entirely is dropped. Candidates fall
  * into at most maxversions versions: one per pair of degrees (most candidates first), and one for
  * any degrees if pairs remain.
  */

@@ -10,7 +10,10 @@ candidate is a starting point for Newton iteration unless its control points
 lie on one side of a plane through the ray, or the domain of the certified
 solver (`RAYCASTING_SOLVER=1`). The kernel is built for the degrees of
 the patches (versions), launched once per version, and the nearest intersection
-is shaded (Phong) by a last launch. Rational surfaces are exact: the control
+is shaded (Phong) by a last launch. Trim curves cut the surfaces: an
+intersection counts only where its parameters lie within an odd number of trim
+loops (crossings of a ray in the parameter plane), and a candidate the loops cut
+away entirely is dropped before binning. Rational surfaces are exact: the control
 points are homogeneous. The host compiles the same kernel as a reference, and
 subdivision of every patch gives the exact intersections (`RAYCASTING_CHECK`).
 
@@ -66,9 +69,12 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
   every patch is reparametrized such that its end weights agree on average
   (weights times cu^i cv^j), which spreads the candidates of the binning
   evenly over the surface.
-- `RAYCASTING_REPAIR=0`: skips a surface with an invalid knot vector. By
-  default, a knot vector without numbers (NaN) becomes clamped and uniform,
-  and a descending one is mirrored.
+- `RAYCASTING_REPAIR=0`: skips a surface with an invalid knot vector, and does
+  not trim a surface whose trim loops have gaps. By default, a knot vector
+  without numbers (NaN) becomes clamped and uniform, a descending one is
+  mirrored, and a gap of a trim loop is closed: along the boundary of the
+  domain if both ends lie on it, else by a line.
+- `RAYCASTING_TRIM=0`: ignores the trim curves.
 - `RAYCASTING_REPARAM=rho[,sigma]`: reparametrizes every patch by weights
   times rho^i sigma^j (default: 1; sigma = rho). The surfaces stay the same,
   but the parameters of their points change, hence Newton's starting points.
@@ -103,8 +109,11 @@ e.g., `0,5` (default: all). Cases of several scenes or settings can be
 concatenated into one file.
 
 Supported are `Separator`, `Coordinate3`, `Coordinate4` (positive weights),
-`Material`, `DEF`/`USE`, and `NurbsSurface` with clamped knot vectors; trimming
-curves are ignored.
+`Material`, `DEF`/`USE`, `NurbsSurface` with clamped knot vectors, and its trim
+curves: `ProfileCoordinate2`, `ProfileCoordinate3` (homogeneous, positive
+weights), `NurbsProfile` (clamped), and `LinearProfile`. The profiles of a loop
+(linkage) are chained by their ends in either direction, and the orientation of
+a loop does not matter. The replay ignores trim curves.
 
 ## Reference
 

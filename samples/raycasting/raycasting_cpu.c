@@ -35,7 +35,8 @@ int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_
         LIBXSTREAM_CPU_WORKITEM(i % gw, i / gw, 0, 0, 0, 1, 1);
         raycasting(info, hit, cand, scene->points, scene->patches, bins->domain, bins->patch, bins->nets, bins->first,
           bins->depth, bins->bounds, bins->offset, bins->items, bins->version, frame, width, height, bins->tile,
-          bins->ntiles_x, bins->nversions, v, solver, pass);
+          bins->ntiles_x, bins->nversions, v, solver, pass, scene->curves, scene->tcurve, bins->titems, bins->trim,
+          bins->tmap);
       }
     }
   }

@@ -72,12 +72,13 @@ static void raycasting_ref_setup(raycasting_ref_ray_t* ray, const float eye[3], 
 
 /**
  * Nearest intersection (t, or tbest if none is nearer) of the ray and one patch, and its
- * parameters (uv, unless NULL; kept if none is nearer); counts the nodes visited.
+ * parameters (uv, unless NULL; kept if none is nearer); counts the nodes visited. With a scene,
+ * patch p of it is trimmed (raycasting_scene_kept).
  */
 static double raycasting_ref_patch(raycasting_ref_node_t stack[], const raycasting_ref_ray_t* ray, const float points[],
-  int pu, int pv, double tbest, double uv[2], int* nodes);
+  int pu, int pv, double tbest, double uv[2], int* nodes, const raycasting_scene_t* scene, int p);
 static double raycasting_ref_patch(raycasting_ref_node_t stack[], const raycasting_ref_ray_t* ray, const float points[],
-  int pu, int pv, double tbest, double uv[2], int* nodes)
+  int pu, int pv, double tbest, double uv[2], int* nodes, const raycasting_scene_t* scene, int p)
 {
   const int n = (pu + 1) * (pv + 1), rowsize = RAYCASTING_POINT * (pu + 1);
   int top = 0, i, r;
@@ -109,7 +110,11 @@ static double raycasting_ref_patch(raycasting_ref_node_t stack[], const raycasti
     }
     else if ((fmax <= ray->tol && (thi - tlo) * sqrt(ray->dd) <= ray->tol) || RAYCASTING_REF_DEPTH <= node->depth) {
       const double t = 0.5 * (tlo + thi);
-      if (ray->tmin < t && (0 > tbest || t < tbest)) {
+      if (ray->tmin < t && (0 > tbest || t < tbest)
+          && (NULL == scene
+              || 0 != raycasting_scene_kept(scene, p, 0.5 * (node->domain[0] + node->domain[1]),
+                0.5 * (node->domain[2] + node->domain[3]))))
+      {
         tbest = t;
         if (NULL != uv) {
           uv[0] = 0.5 * (node->domain[0] + node->domain[1]);
@@ -149,7 +154,7 @@ double raycasting_ref_intersect(const float eye[3], const float dir[3], double t
   if (NULL != stack) {
     raycasting_ref_ray_t ray;
     raycasting_ref_setup(&ray, eye, dir, tol, tmin);
-    result = raycasting_ref_patch(stack, &ray, points, pu, pv, -1, uv, &count);
+    result = raycasting_ref_patch(stack, &ray, points, pu, pv, -1, uv, &count, NULL, 0);
     free(stack);
   }
   else count = -1;
@@ -187,7 +192,7 @@ int raycasting_ref_render(float info[], const raycasting_scene_t* scene, const f
       for (p = 0; p < scene->npatches; ++p) {
         const int* const patch = scene->patches + RAYCASTING_PATCH * p;
         const double t = raycasting_ref_patch(
-          stack, &ray, scene->points + RAYCASTING_POINT * patch[0], patch[1], patch[2], tbest, NULL, &nodes);
+          stack, &ray, scene->points + RAYCASTING_POINT * patch[0], patch[1], patch[2], tbest, NULL, &nodes, scene, p);
         if (t != tbest) {
           tbest = t;
           best = p;

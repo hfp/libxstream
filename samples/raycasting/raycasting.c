@@ -43,12 +43,13 @@ typedef struct raycasting_device_t {
   void *points, *patches, *materials, *domain, *patch, *nets, *first, *depth, *bounds, *offset, *items, *frame, *image;
   void *info, *versions;
   void *hit, *cand; /* state of a pixel between versions: (u, v) of its root and their kind, and its candidate */
+  void *curves, *tcurve, *titems, *trim, *tmap; /* trimming */
   size_t maxitems;
 } raycasting_device_t;
 
 /* A version of the kernel: solver, and degrees (zero: any up to maxdeg). */
 typedef struct raycasting_key_t {
-  int solver, pu, pv, maxdeg;
+  int solver, pu, pv, maxdeg, trimmed;
 } raycasting_key_t;
 
 typedef struct raycasting_kernels_t {
@@ -58,9 +59,9 @@ typedef struct raycasting_kernels_t {
 
 /* Kernels of a version, built once per key (registry): degrees pu and pv fixed, or any up to maxdeg (zero). */
 static const raycasting_kernels_t* raycasting_kernels(
-  libxs_registry_t* registry, int solver, int pu, int pv, int maxdeg, const char defines[]);
+  libxs_registry_t* registry, int solver, int pu, int pv, int maxdeg, int trimmed, const char defines[]);
 static const raycasting_kernels_t* raycasting_kernels(
-  libxs_registry_t* registry, int solver, int pu, int pv, int maxdeg, const char defines[])
+  libxs_registry_t* registry, int solver, int pu, int pv, int maxdeg, int trimmed, const char defines[])
 {
   const raycasting_kernels_t* result;
   raycasting_key_t key;
@@ -69,6 +70,7 @@ static const raycasting_kernels_t* raycasting_kernels(
   key.pu = pu;
   key.pv = pv;
   key.maxdeg = (0 < pu ? LIBXS_MAX(pu, pv) : maxdeg);
+  key.trimmed = trimmed;
   result = (const raycasting_kernels_t*)libxs_registry_get(registry, &key, sizeof(key), NULL);
   if (NULL == result) {
     raycasting_kernels_t kernels = {NULL, NULL};
@@ -77,8 +79,8 @@ static const raycasting_kernels_t* raycasting_kernels(
     int nchars = (0 < pu ? LIBXS_SNPRINTF(degrees, sizeof(degrees), "-DRAYCASTING_PU=%i -DRAYCASTING_PV=%i", pu, pv) : 0);
     int ok = ((0 <= nchars && (int)sizeof(degrees) > nchars) ? EXIT_SUCCESS : EXIT_FAILURE);
     if (EXIT_SUCCESS == ok) {
-      nchars = LIBXS_SNPRINTF(flags, sizeof(flags), "-DRAYCASTING_SOLVER=%i -DBEZIER_MAXDEG=%i %s %s", solver, key.maxdeg,
-        degrees, NULL != defines ? defines : "");
+      nchars = LIBXS_SNPRINTF(flags, sizeof(flags), "-DRAYCASTING_SOLVER=%i -DBEZIER_MAXDEG=%i -DRAYCASTING_TRIMMED=%i %s %s",
+        solver, key.maxdeg, trimmed, degrees, NULL != defines ? defines : "");
       if (0 >= nchars || (int)sizeof(flags) <= nchars) ok = EXIT_FAILURE;
     }
     if (EXIT_SUCCESS == ok) {
@@ -161,6 +163,29 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(&device->versions, bins->version, sizeof(int) * LIBXS_MAX(bins->ncandidates, 1), stream);
   }
+  if (EXIT_SUCCESS == result) { /* trimming: buffers also without trim curves (the kernel needs them) */
+    const float none = 0;
+    result = raycasting_put(&device->curves, 0 < scene->ncurves ? scene->curves : &none,
+      sizeof(float) * LIBXS_MAX(scene->ncurvefloats, 1), stream);
+  }
+  if (EXIT_SUCCESS == result) {
+    const int none = 0;
+    result = raycasting_put(&device->tcurve, 0 < scene->ncurves ? scene->tcurve : &none,
+      sizeof(int) * (0 < scene->ncurves ? scene->ncurves + 1 : 1), stream);
+  }
+  if (EXIT_SUCCESS == result) {
+    const int none = 0;
+    result = raycasting_put(&device->titems, 0 < bins->ntitems ? bins->titems : &none,
+      sizeof(int) * LIBXS_MAX(bins->ntitems, 1), stream);
+  }
+  if (EXIT_SUCCESS == result) {
+    result = raycasting_put(
+      &device->trim, bins->trim, sizeof(int) * RAYCASTING_TRIM * LIBXS_MAX(bins->ncandidates, 1), stream);
+  }
+  if (EXIT_SUCCESS == result) {
+    result = raycasting_put(
+      &device->tmap, bins->tmap, sizeof(float) * RAYCASTING_TMAP * LIBXS_MAX(bins->ncandidates, 1), stream);
+  }
   if (EXIT_SUCCESS == result) {
     result = libxstream_mem_allocate(&device->depth, sizeof(float) * LIBXS_MAX(bins->ncandidates, 1));
   }
@@ -203,6 +228,11 @@ static void raycasting_release(raycasting_device_t* device)
   if (NULL != device->info) libxstream_mem_deallocate(device->info);
   if (NULL != device->hit) libxstream_mem_deallocate(device->hit);
   if (NULL != device->cand) libxstream_mem_deallocate(device->cand);
+  if (NULL != device->curves) libxstream_mem_deallocate(device->curves);
+  if (NULL != device->tcurve) libxstream_mem_deallocate(device->tcurve);
+  if (NULL != device->titems) libxstream_mem_deallocate(device->titems);
+  if (NULL != device->trim) libxstream_mem_deallocate(device->trim);
+  if (NULL != device->tmap) libxstream_mem_deallocate(device->tmap);
   memset(device, 0, sizeof(*device));
 }
 
@@ -272,6 +302,11 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
       if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 20, sizeof(int), &v);
       if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 21, sizeof(int), &solver);
       if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 22, sizeof(int), &pass);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 23, device->curves);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 24, device->tcurve);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 25, device->titems);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 26, device->trim);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 27, device->tmap);
       if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, grid, NULL, 0, NULL, NULL);
     }
   }
@@ -351,6 +386,7 @@ int main(int argc, char* argv[])
   const char *const env_harvest = getenv("RAYCASTING_HARVEST"), *const env_all = getenv("RAYCASTING_HARVEST_ALL");
   const char* const env_normalize = getenv("RAYCASTING_NORMALIZE");
   const char* const env_repair = getenv("RAYCASTING_REPAIR");
+  const char* const env_trim = getenv("RAYCASTING_TRIM");
   const char* const env_solver = getenv("RAYCASTING_SOLVER");
   const char* const env_defines = getenv("RAYCASTING_DEFINES"); /* extra -D flags of the kernel */
   const char* const env_versions = getenv("RAYCASTING_VERSIONS");
@@ -394,7 +430,7 @@ int main(int argc, char* argv[])
   }
   if (EXIT_SUCCESS == result) {
     result = raycasting_scene_load(&scene, filename, reparam, NULL != env_normalize ? atoi(env_normalize) : 1,
-      NULL != env_repair ? atoi(env_repair) : 1);
+      NULL != env_repair ? atoi(env_repair) : 1, NULL != env_trim ? atoi(env_trim) : 1);
   }
   else memset(&scene, 0, sizeof(scene));
   if (EXIT_SUCCESS == result) {
@@ -420,11 +456,12 @@ int main(int argc, char* argv[])
     const int maxdeg = raycasting_scene_maxdeg(&scene);
     int v;
     for (v = 0; v < bins.nversions && EXIT_SUCCESS == result; ++v) {
-      kernels[v] = raycasting_kernels(registry, solver, bins.versions[2 * v], bins.versions[2 * v + 1], maxdeg, env_defines);
+      kernels[v] = raycasting_kernels(registry, solver, bins.versions[2 * v], bins.versions[2 * v + 1], maxdeg,
+        0 < scene.ncurves ? 1 : 0, env_defines);
       if (NULL == kernels[v]) result = EXIT_FAILURE;
     }
     if (EXIT_SUCCESS == result) {
-      shading = raycasting_kernels(registry, solver, 0, 0, maxdeg, env_defines);
+      shading = raycasting_kernels(registry, solver, 0, 0, maxdeg, 0 < scene.ncurves ? 1 : 0, env_defines);
       if (NULL == shading) result = EXIT_FAILURE;
     }
   }
@@ -437,6 +474,7 @@ int main(int argc, char* argv[])
       if (0 < bins.versions[2 * v]) printf(" %ix%i", bins.versions[2 * v], bins.versions[2 * v + 1]);
       else printf(" any");
     }
+    if (0 < scene.ntrimmed) printf(", %i trimmed surfaces (%i pieces)", scene.ntrimmed, scene.ncurves);
     printf("\n");
   }
   for (f = 0; f < nframes && EXIT_SUCCESS == result; ++f) {
