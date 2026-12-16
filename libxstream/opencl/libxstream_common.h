@@ -100,7 +100,8 @@
  * carries REQD_SG. On NVIDIA, SGLID needs an x-size that is a multiple of 32 and
  * SGID/NSG a (32, NSG, 1) work-group: get_local_size is not folded from the
  * required size there, so a general warp rank costs registers in every kernel.
- * NVIDIA has BCST_SG but no RMAX_SG/RMIN_SG, whose shuffles lose to the fallback.
+ * NVIDIA has BCST_SG and SHFL_SG (a lane per lane) but no RMAX_SG/RMIN_SG, whose
+ * shuffles lose to the fallback, nor RADD_SG, ALL_SG, and ANY_SG.
  */
 #if defined(INTEL) && (0 != INTEL) && defined(SG) && (0 < SG)
 # define REQD_SG REQD_SG_N(SG)
@@ -121,13 +122,18 @@
 # define SGID() get_sub_group_id()
 # define NSG() get_num_sub_groups()
 # define BCST_SG(V, I) sub_group_broadcast(V, I)
+# define SHFL_SG(V, I) intel_sub_group_shuffle(V, I)
 # define RMAX_SG(V) sub_group_reduce_max(V)
 # define RMIN_SG(V) sub_group_reduce_min(V)
+# define RADD_SG(V) sub_group_reduce_add(V)
+# define ALL_SG(P) sub_group_all(P)
+# define ANY_SG(P) sub_group_any(P)
 #elif defined(SG_EXACT)
 # define SGLID() ((uint)get_local_id(0) & 31)
 # define SGID() get_local_id(1)
 # define NSG() get_local_size(1)
 # define BCST_SG(V, I) bcst_sg_nv(V, (uint)(I))
+# define SHFL_SG(V, I) bcst_sg_nv(V, (uint)(I))
 #else
 # define SGLID() get_local_id(0)
 # define SGID() get_local_id(1)
