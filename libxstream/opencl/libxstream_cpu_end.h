@@ -47,6 +47,7 @@ LIBXS_PRAGMA_DIAG_POP()
 #undef mul_hi
 #undef fma
 #undef atomic_max
+#undef atomic_min
 #undef atomic_or
 #undef atomic_inc
 #undef atomic_cmpxchg

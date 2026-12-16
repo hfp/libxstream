@@ -230,6 +230,7 @@ LIBXS_PRAGMA_DIAG_OFF("-Wmaybe-uninitialized")
  * and not merely read-modify-write.
  */
 #define atomic_max(A, B) libxstream_cpu_atomic_max(A, B)
+#define atomic_min(A, B) libxstream_cpu_atomic_min(A, B)
 #define atomic_or(A, B) libxstream_cpu_atomic_or(A, B)
 #define atomic_inc(A) libxstream_cpu_atomic_inc(A)
 /**
@@ -438,6 +439,20 @@ static int libxstream_cpu_atomic_max(int* address, int value)
   {
     result = *address;
     if (result < value) *address = value;
+  }
+  return result;
+}
+
+
+static int libxstream_cpu_atomic_min(int* address, int value)
+{
+  int result;
+#if defined(_OPENMP)
+# pragma omp critical(libxstream_cpu_atomic)
+#endif
+  {
+    result = *address;
+    if (result > value) *address = value;
   }
   return result;
 }
