@@ -2708,6 +2708,7 @@ INLINE_FORCE void oz2g_grade_raise(global int* p, int value)
   if (*(volatile global int*)p < value) atomic_max(p, value);
 }
 
+
 INLINE_FORCE void oz2g_grade_store(const oz2g_grade_t* restrict total, global int* restrict out)
 {
   if (0 != total->nz) {
