@@ -2231,8 +2231,6 @@ LIBXSTREAM_API_INTERN int libxstream_ozaki_init(libxstream_ozaki_t* ctx, const l
     /* a block is one device allocation, hence within the bound the device reports */
     ctx->scratch.blkmax = (size_t)devinfo->size_maxalloc / LIBXSTREAM_OZAKI_SCRATCH_ALIGN
                         * LIBXSTREAM_OZAKI_SCRATCH_ALIGN;
-    /* NVIDIA's runtime fails to fill a buffer from an offset of 8 GiB on, and the queue with it */
-    ctx->scratch.fillmax = (0 != devinfo->nv) ? ((size_t)1 << 33) : 0;
     ctx->scratch.owned = 1;
   }
 
