@@ -6,8 +6,9 @@ surfaces become Bezier patches by knot insertion; every patch splits into
 sub-patches (candidates), which are binned into screen tiles by their projected
 control points, nearest first: a candidate beyond the nearest intersection found
 so far, or whose projected control points miss the pixel, is skipped. A
-candidate is a starting point for Newton iteration, or the domain of the
-certified solver (`RAYCASTING_SOLVER=1`). The kernel is built for the degrees of
+candidate is a starting point for Newton iteration unless its control points
+lie on one side of a plane through the ray, or the domain of the certified
+solver (`RAYCASTING_SOLVER=1`). The kernel is built for the degrees of
 the patches (versions), launched once per version, and the nearest intersection
 is shaded (Phong) by a last launch. Rational surfaces are exact: the control
 points are homogeneous. The host compiles the same kernel as a reference, and
@@ -46,8 +47,8 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
   where neither certificate holds, and otherwise solved along a curve of one
   equation (monotone graph), where the other is monotone as well (Jacobian of
   one sign). Every candidate is solved, hence there is no starting point.
-  `RAYCASTING_SOLVER=2` runs Newton first: the certified solver then only
-  proves that no root is nearer than Newton's, or finds the nearer one.
+  `RAYCASTING_SOLVER=2` runs Newton, and the certified solver on a candidate
+  where Newton failed or left it.
 - `RAYCASTING_CONTINUE=1`: Newton (solvers 0 and 2) solves the pixels of even x
   and y first; the other pixels start from their neighbours' roots where these
   hit one patch, and skip the candidates then (continuation). Off by default:

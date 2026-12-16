@@ -1161,9 +1161,39 @@ inline void raycasting_certified(global const float* restrict net, raycasting_so
 
 
 /**
+ * Whether a candidate's net (homogeneous control points, positive weights) misses the ray: the
+ * distances to one of its planes (times W) are of one sign over all control points (convex hull).
+ */
+inline int raycasting_miss(global const float* restrict net, int pu, int pv, const float* n1, const float* n2,
+  const float* d)
+{
+  int i, j, pos1 = 1, neg1 = 1, pos2 = 1, neg2 = 1;
+  RAYCASTING_UNROLL(RAYCASTING_MV + 1) for (j = 0; j <= RAYCASTING_MV; ++j) {
+    RAYCASTING_UNROLL(RAYCASTING_MU + 1) for (i = 0; i <= RAYCASTING_MU; ++i) {
+      if (i <= pu && j <= pv) {
+        union {
+          float4 v;
+          float s[4];
+        } x;
+        float f1, f2;
+        x.v = vload4(j * (pu + 1) + i, net);
+        f1 = n1[0] * x.s[0] + n1[1] * x.s[1] + n1[2] * x.s[2] + d[0] * x.s[3];
+        f2 = n2[0] * x.s[0] + n2[1] * x.s[1] + n2[2] * x.s[2] + d[1] * x.s[3];
+        if (!(0.0f < f1)) pos1 = 0;
+        if (!(0.0f > f1)) neg1 = 0;
+        if (!(0.0f < f2)) pos2 = 0;
+        if (!(0.0f > f2)) neg2 = 0;
+      }
+    }
+  }
+  return (0 != (pos1 | neg1 | pos2 | neg2) ? 1 : 0);
+}
+
+
+/**
  * Nearest root of every pixel over the candidates of one version (degrees) in its tile, nearest
- * first: by Newton (solver 0), certified (solver 1), or certified below the root Newton found
- * (solver 2), which only proves that no root is nearer or finds it. The state of a pixel carries
+ * first: by Newton (solver 0), certified (solver 1), or Newton where certified solves a candidate
+ * if Newton failed on it or left it (solver 2). Newton skips a candidate the ray misses (hull). The state of a pixel carries
  * over from the version before (version > 0): t, work, and patch (info), (u, v) of the root and
  * whether it is within the candidate's net (hit), and the candidate (cand). Pass 0 solves every
  * pixel (width x height work-items), pass 1 the pixels of even x and y (half each), and pass 2 the
@@ -1195,8 +1225,10 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     }
     raycasting_ray(frame, x, y, width, height, eye, dir);
     raycasting_planes(eye, dir, n1, n2, d);
-    if (1 != RAYCASTING_SOLVE(solver)) { /* Newton */
+    if (1 != RAYCASTING_SOLVE(solver)) { /* Newton (solver 2: certified where it is in doubt) */
+      raycasting_solve_t st;
       int count = 0, coherent = 0, s;
+      if (2 == RAYCASTING_SOLVE(solver)) raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
       if (2 == pass) { /* continuation where the coarse neighbours hit one patch: Newton from their roots */
         int same = 1, first_patch = -2;
         UNROLL_FORCE(1) for (s = 0; s < 4; ++s) { /* neighbours within the image (background: -1) */
@@ -1231,7 +1263,9 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
       for (k = offset[t]; k < offset[t + 1] && 0 == coherent; ++k) { /* coherent: continuation trusted */
         const int c = items[k];
         if ((0 > best || depth[c] <= tbest) /* nearest first: no nearer root behind tbest */
-          && bounds[4 * c + 0] <= x && x <= bounds[4 * c + 1] && bounds[4 * c + 2] <= y && y <= bounds[4 * c + 3])
+          && bounds[4 * c + 0] <= x && x <= bounds[4 * c + 1] && bounds[4 * c + 2] <= y && y <= bounds[4 * c + 3]
+          && 0 == raycasting_miss(nets + first[c], RAYCASTING_DEGU(patches[4 * patch[c] + 1]),
+            RAYCASTING_DEGV(patches[4 * patch[c] + 2]), n1, n2, d))
         {
           global const int* restrict const p = patches + 4 * patch[c];
           float u = 0.5f * (domain[4 * c + 0] + domain[4 * c + 1]);
@@ -1245,11 +1279,28 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
             best = c;
             innet = 0;
           }
+          if (2 == RAYCASTING_SOLVE(solver) /* Newton failed, or left the candidate (which the ray may hit) */
+            && !(0 <= tt && domain[4 * c + 0] <= u && u <= domain[4 * c + 1] && domain[4 * c + 2] <= v
+                 && v <= domain[4 * c + 3]))
+          {
+            st.t = (0 <= best ? tbest : -1.0f); /* certified below the nearest root so far */
+            st.pu = RAYCASTING_DEGU(p[1]);
+            st.pv = RAYCASTING_DEGV(p[2]);
+            st.found = 0;
+            raycasting_certified(nets + first[c], &st);
+            if (0 != st.found) {
+              tbest = st.t;
+              ubest = st.u;
+              vbest = st.v;
+              best = c;
+              innet = 1;
+            }
+          }
         }
       }
-      if (0 == RAYCASTING_SOLVE(solver)) nsteps += (float)count;
+      nsteps += (float)count + (2 == RAYCASTING_SOLVE(solver) ? (float)st.nodes : 0.0f);
     }
-    if (0 != RAYCASTING_SOLVE(solver)) { /* certified: (u, v) of the nearest root within its candidate */
+    if (1 == RAYCASTING_SOLVE(solver)) { /* certified: (u, v) of the nearest root within its candidate */
       raycasting_solve_t st;
       raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
       st.t = (0 <= best ? tbest : -1.0f); /* a root of a version before bounds t */
