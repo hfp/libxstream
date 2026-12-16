@@ -127,6 +127,25 @@ LIBXSTREAM_VEC_SET4(int4, int)
 LIBXSTREAM_VEC_SET4(uint4, unsigned int)
 LIBXSTREAM_VEC_SET4(float4, float)
 
+/**
+ * vload4 and vstore4 of floats (libxstream_cpu_begin.h maps the names): OpenCL
+ * overloads them on the pointer, which C cannot, and the kernels move floats
+ * only. Another element type would take a name of its own here.
+ */
+static float4 libxstream_vload4_float(size_t offset, const float* p)
+{
+  float4 v;
+  int i;
+  for (i = 0; i < 4; ++i) v.s[i] = p[4 * offset + i];
+  return v;
+}
+
+static void libxstream_vstore4_float(float4 v, size_t offset, float* p)
+{
+  int i;
+  for (i = 0; i < 4; ++i) p[4 * offset + i] = v.s[i];
+}
+
 LIBXS_PRAGMA_DIAG_POP()
 
 #endif

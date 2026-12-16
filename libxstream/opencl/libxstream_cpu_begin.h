@@ -245,6 +245,9 @@ LIBXS_PRAGMA_DIAG_OFF("-Wmaybe-uninitialized")
 #define min(A, B) LIBXS_MIN(A, B)
 /* The scalar form (C nonzero selects B); the host's select(2) is a system call. */
 #define select(A, B, C) ((C) ? (B) : (A))
+/* Of floats only (libxstream_vectors.h). */
+#define vload4(OFFSET, PTR) libxstream_vload4_float((size_t)(OFFSET), PTR)
+#define vstore4(V, OFFSET, PTR) libxstream_vstore4_float(V, (size_t)(OFFSET), PTR)
 
 #define get_group_id(D) ((size_t)libxstream_cpu_gid[D])
 #define get_local_id(D) ((size_t)libxstream_cpu_lid[D])

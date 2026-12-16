@@ -53,6 +53,8 @@ LIBXS_PRAGMA_DIAG_POP()
 #undef atom_cmpxchg
 #undef min
 #undef select
+#undef vload4
+#undef vstore4
 #undef CLK_LOCAL_MEM_FENCE
 #undef CLK_GLOBAL_MEM_FENCE
 #undef get_group_id
