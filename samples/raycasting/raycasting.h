@@ -29,6 +29,8 @@
 #define RAYCASTING_FRAME 16
 /* floats per candidate: u0, u1, v0, v1 */
 #define RAYCASTING_DOMAIN 4
+/* floats per candidate net (raycasting_net): its control points, and the wedges of its derivatives */
+#define RAYCASTING_NETSIZE(PU, PV) (RAYCASTING_POINT * ((PU) + 1) * ((PV) + 1) + 24 * (PU) * (PV))
 /* floats per pixel: t of the nearest intersection (negative: none), the work spent, and the patch (negative: none) */
 #define RAYCASTING_INFO 3
 
@@ -43,14 +45,16 @@ typedef struct raycasting_scene_t {
   float lo[3], hi[3];
 } raycasting_scene_t;
 
-/* Candidates (sub-patches) and their assignment to screen tiles (CSR). */
+/* Candidates (sub-patches) and their assignment to screen tiles (CSR), front to back within a tile. */
 typedef struct raycasting_bins_t {
   float* domain;
   int* patch;
-  float* hull; /* control points of every candidate, for its screen bounds */
+  const int* patches; /* of the scene (borrowed): degrees of the candidates */
+  float* nets; /* net of every candidate (raycasting_net) */
+  int* first; /* first float of each candidate in nets, ncandidates + 1 entries */
   int* offset; /* first item of each tile, ntiles + 1 entries */
   int* items;
-  int ncandidates, nitems, maxitems, nhull, ntiles_x, ntiles_y, tile;
+  int ncandidates, nitems, maxitems, ntiles_x, ntiles_y, tile;
 } raycasting_bins_t;
 
 /* Failing pixel (RAYCASTING_CHECK=2) as a case to replay: the ray, and the patch of the expected result. */
@@ -85,16 +89,26 @@ void raycasting_scene_release(raycasting_scene_t* scene);
 /* Camera orbiting the scene: the angle (radians) turns about the up axis (0, 1, 2). */
 void raycasting_camera(float frame[], const raycasting_scene_t* scene, double angle, int up, int width, int height);
 
+/**
+ * Net of the candidate domain[RAYCASTING_DOMAIN] of a patch (RAYCASTING_NETSIZE floats): its control
+ * points (homogeneous) normalized like a patch (weights times cu^i cv^j such that the end weights
+ * agree on average), then the wedges of its derivatives P_u ^ P_v (six components, the Bernstein
+ * coefficients of degree 2 pu - 1 by 2 pv - 1 up to the factor pu pv), which give det J of a ray.
+ */
+void raycasting_net(float net[], const float points[], int pu, int pv, const float domain[]);
+/* Highest degree of the patches in either direction. */
+int raycasting_scene_maxdeg(const raycasting_scene_t* scene);
+
 /* Splits every patch into nsub x nsub candidates; tiles are tile x tile pixels. */
 int raycasting_bins_init(
   raycasting_bins_t* bins, const raycasting_scene_t* scene, int nsub, int width, int height, int tile);
-/* Assigns the candidates to the tiles their projected control points cover. */
+/* Assigns the candidates to the tiles their projected control points cover, nearest first. */
 int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int width, int height);
 void raycasting_bins_release(raycasting_bins_t* bins);
 
-/* Renders a frame on the host with the device kernel (reference). */
+/* Renders a frame on the host with the device kernel (reference): solver 0 (Newton) or 1 (certified). */
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
-  const raycasting_bins_t* bins, const float frame[], int width, int height);
+  const raycasting_bins_t* bins, const float frame[], int width, int height, int solver);
 /* The kernel's ray of a pixel (host). */
 void raycasting_cpu_ray(float eye[3], float dir[3], const float frame[], int x, int y, int width, int height);
 /**
@@ -104,6 +118,14 @@ void raycasting_cpu_ray(float eye[3], float dir[3], const float frame[], int x, 
  */
 float raycasting_cpu_solve(int solver, float h, const float e[2], const float eye[3], const float dir[3], float tol,
   float tmin, const float points[], int pu, int pv, const float domain[], int ncand, int* nevals);
+
+/**
+ * The kernel's certified solver on one patch over ncand candidates (raycasting_net, one after
+ * another): the nearest t below tnear (negative: none; tnear negative: no bound), the
+ * evaluations, the pieces visited, and the pieces left unresolved at the depth limit.
+ */
+float raycasting_cpu_certified(const float eye[3], const float dir[3], float tmin, const float nets[], int pu, int pv,
+  int ncand, float tnear, int* nevals, int* nodes, int* unresolved);
 
 /* Nearest intersections by subdivision of every patch (RAYCASTING_INFO per pixel; work: nodes visited). */
 int raycasting_ref_render(float info[], const raycasting_scene_t* scene, const float frame[], int width, int height);

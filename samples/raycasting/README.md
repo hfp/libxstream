@@ -1,10 +1,11 @@
 # Ray Casting
 
 Renders the NURBS surfaces of an Open Inventor (ASCII) scene by ray casting:
-one work-item per pixel intersects its ray with the surface patches by Newton
-iteration. The surfaces become Bezier patches by knot insertion; every patch
-splits into sub-patches (candidates), each a starting point for Newton, and the
-candidates are binned into screen tiles by their projected control points. The
+one work-item per pixel intersects its ray with the surface patches. The
+surfaces become Bezier patches by knot insertion; every patch splits into
+sub-patches (candidates), which are binned into screen tiles by their projected
+control points, nearest first. A candidate is a starting point for Newton
+iteration, or the domain of the certified solver (`RAYCASTING_SOLVER=1`). The
 nearest intersection is shaded (Phong). Rational surfaces are exact: the control
 points are homogeneous. The host compiles the same kernel as a reference, and
 subdivision of every patch gives the exact intersections (`RAYCASTING_CHECK`).
@@ -36,6 +37,13 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
 - `RAYCASTING_PREVIEW`: columns of a preview printed in 24-bit color (0: none;
   default: `COLUMNS` or 80 if the output is a terminal).
 - `RAYCASTING_UP`: axis that points up, 0 (x), 1 (y, default), or 2 (z).
+- `RAYCASTING_SOLVER=1`: intersects by the certified solver instead of Newton
+  (0, default). Two planes through the ray reduce the intersection to two
+  equations. A candidate is excluded where one of them has no root, split
+  where neither certificate holds, and otherwise solved along a curve of one
+  equation (monotone graph), where the other is monotone as well (Jacobian of
+  one sign). Every candidate is solved, hence there is no starting point.
+- `RAYCASTING_DEFINES`: further flags to build the kernel, e.g., `-DNAME=value`.
 - `RAYCASTING_NORMALIZE=0`: keeps the parameters of the patches. By default,
   every patch is reparametrized such that its end weights agree on average
   (weights times cu^i cv^j), which spreads the candidates of the binning
@@ -62,17 +70,19 @@ The last frame is written to `raycasting.png`. `data/sphere.iv` and
 ## Replay
 
 ```bash
-./raycasting_replay.x [cases [h]]
+./raycasting_replay.x [cases [h [solvers]]]
 ```
 
 Replays harvested cases (default: `raycasting.cases`) on the host, without a
-device or an image: every solver intersects the ray of a case with its patch.
-Reports the cases solved per kind (missed, false, other) and the work per case
-of the kernel's Newton from the candidates it tried, of subdivision, of Newton
-from the exact parameters of the intersection, and of Branin's method (steps of
-length `h`, default 0.05) along its own plane and along the best of eight other
-planes around the ray. Cases of several scenes or settings can be concatenated
-into one file.
+device or an image: every solver intersects the ray of a pixel with the patches
+of its cases. Reports the pixels solved per kind (missed, false, other), and the
+work and time per pixel (with percentiles of the work) of: (0) the kernel's
+Newton from the candidates it tried, (1) subdivision, (2) Newton from the exact
+parameters of the intersection, (3) Branin's method (steps of length `h`,
+default 0.05) along its own plane, (4) along the best of eight other planes
+around the ray, and (5) the certified solver. `solvers` selects some of them,
+e.g., `0,5` (default: all). Cases of several scenes or settings can be
+concatenated into one file.
 
 Supported are `Separator`, `Coordinate3`, `Coordinate4` (positive weights),
 `Material`, `DEF`/`USE`, and `NurbsSurface` with clamped knot vectors; trimming

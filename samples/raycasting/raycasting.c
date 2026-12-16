@@ -35,17 +35,19 @@
 
 
 typedef struct raycasting_device_t {
-  void *points, *patches, *materials, *domain, *patch, *offset, *items, *frame, *image, *info;
+  void *points, *patches, *materials, *domain, *patch, *nets, *first, *offset, *items, *frame, *image, *info;
   size_t maxitems;
 } raycasting_device_t;
 
 
-static int raycasting_build(cl_kernel* kernel);
-static int raycasting_build(cl_kernel* kernel)
+/* Builds the kernel for patches up to the given degree (sizes its private arrays), and extra -D flags. */
+static int raycasting_build(cl_kernel* kernel, int maxdeg, const char defines[]);
+static int raycasting_build(cl_kernel* kernel, int maxdeg, const char defines[])
 {
   char flags[LIBXSTREAM_BUFFERSIZE];
   cl_program program = NULL;
-  const int nchars = LIBXS_SNPRINTF(flags, sizeof(flags), "-DBEZIER_MAXDEG=%i", RAYCASTING_MAXDEG);
+  const int nchars = LIBXS_SNPRINTF(
+    flags, sizeof(flags), "-DBEZIER_MAXDEG=%i %s", maxdeg, NULL != defines ? defines : "");
   int result = ((0 < nchars && (int)sizeof(flags) > nchars) ? EXIT_SUCCESS : EXIT_FAILURE);
   if (EXIT_SUCCESS == result) {
     result = libxstream_opencl_program(0 /*source_kind*/, OPENCL_KERNELS_SOURCE_RAYCASTING, "raycasting", flags,
@@ -91,6 +93,13 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(&device->patch, bins->patch, sizeof(int) * bins->ncandidates, stream);
   }
+  if (EXIT_SUCCESS == result) {
+    result = raycasting_put(
+      &device->nets, bins->nets, sizeof(float) * LIBXS_MAX(bins->first[bins->ncandidates], 1), stream);
+  }
+  if (EXIT_SUCCESS == result) {
+    result = raycasting_put(&device->first, bins->first, sizeof(int) * (bins->ncandidates + 1), stream);
+  }
   if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->offset, sizeof(int) * (ntiles + 1));
   if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->frame, sizeof(float) * RAYCASTING_FRAME);
   if (EXIT_SUCCESS == result) {
@@ -111,6 +120,8 @@ static void raycasting_release(raycasting_device_t* device)
   if (NULL != device->materials) libxstream_mem_deallocate(device->materials);
   if (NULL != device->domain) libxstream_mem_deallocate(device->domain);
   if (NULL != device->patch) libxstream_mem_deallocate(device->patch);
+  if (NULL != device->nets) libxstream_mem_deallocate(device->nets);
+  if (NULL != device->first) libxstream_mem_deallocate(device->first);
   if (NULL != device->offset) libxstream_mem_deallocate(device->offset);
   if (NULL != device->items) libxstream_mem_deallocate(device->items);
   if (NULL != device->frame) libxstream_mem_deallocate(device->frame);
@@ -122,9 +133,9 @@ static void raycasting_release(raycasting_device_t* device)
 
 /* Copies what changes with the camera, and renders one frame into the device image. */
 static int raycasting_render(libxstream_stream_t* stream, cl_kernel kernel, raycasting_device_t* device,
-  const raycasting_bins_t* bins, const float frame[], int width, int height);
+  const raycasting_bins_t* bins, const float frame[], int width, int height, int solver);
 static int raycasting_render(libxstream_stream_t* stream, cl_kernel kernel, raycasting_device_t* device,
-  const raycasting_bins_t* bins, const float frame[], int width, int height)
+  const raycasting_bins_t* bins, const float frame[], int width, int height, int solver)
 {
   const size_t ntiles = (size_t)bins->ntiles_x * bins->ntiles_y, nitems = LIBXS_MAX(bins->nitems, 1);
   size_t global[2];
@@ -152,13 +163,16 @@ static int raycasting_render(libxstream_stream_t* stream, cl_kernel kernel, rayc
   if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 4, device->materials);
   if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 5, device->domain);
   if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 6, device->patch);
-  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 7, device->offset);
-  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 8, device->items);
-  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 9, device->frame);
-  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 10, sizeof(int), &width);
-  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 11, sizeof(int), &height);
-  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 12, sizeof(int), &bins->tile);
-  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 13, sizeof(int), &bins->ntiles_x);
+  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 7, device->nets);
+  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 8, device->first);
+  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 9, device->offset);
+  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 10, device->items);
+  if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 11, device->frame);
+  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 12, sizeof(int), &width);
+  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 13, sizeof(int), &height);
+  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 14, sizeof(int), &bins->tile);
+  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 15, sizeof(int), &bins->ntiles_x);
+  if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 16, sizeof(int), &solver);
   global[0] = (size_t)width;
   global[1] = (size_t)height;
   if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, global, NULL, 0, NULL, NULL);
@@ -223,6 +237,9 @@ int main(int argc, char* argv[])
   const char *const env_harvest = getenv("RAYCASTING_HARVEST"), *const env_all = getenv("RAYCASTING_HARVEST_ALL");
   const char* const env_normalize = getenv("RAYCASTING_NORMALIZE");
   const char* const env_repair = getenv("RAYCASTING_REPAIR");
+  const char* const env_solver = getenv("RAYCASTING_SOLVER");
+  const char* const env_defines = getenv("RAYCASTING_DEFINES"); /* extra -D flags of the kernel */
+  const int solver = (NULL != env_solver ? atoi(env_solver) : 0);
   const int harvest = ((NULL != env_harvest && '\0' != *env_harvest) ? 1 : 0), up = (NULL != env_up ? atoi(env_up) : 1);
   const int check = LIBXS_MAX(NULL != env_check ? atoi(env_check) : 0, 2 * harvest); /* harvesting compares */
   const int preview = (NULL != env_preview ? atoi(env_preview)
@@ -274,7 +291,7 @@ int main(int argc, char* argv[])
     result = raycasting_cases_open(&cases, env_harvest, filename, reparam, NULL != env_all ? atoi(env_all) : 0);
   }
   if (EXIT_SUCCESS == result) result = libxstream_stream_create(&stream, "raycasting", LIBXSTREAM_STREAM_DEFAULT);
-  if (EXIT_SUCCESS == result) result = raycasting_build(&kernel);
+  if (EXIT_SUCCESS == result) result = raycasting_build(&kernel, raycasting_scene_maxdeg(&scene), env_defines);
   if (EXIT_SUCCESS == result) result = raycasting_upload(&device, &scene, &bins, npixels, stream);
   if (EXIT_SUCCESS == result) {
     printf("%s %s %i %i %i %i: %i patches, %i candidates\n", argv[0], filename, width, height, nframes, nsub,
@@ -284,7 +301,7 @@ int main(int argc, char* argv[])
     const libxs_timer_tick_t start = libxs_timer_tick();
     raycasting_camera(frame, &scene, 0.6 + 2 * 3.14159265358979323846 * f / nframes, up, width, height);
     result = raycasting_bins_update(&bins, frame, width, height);
-    if (EXIT_SUCCESS == result) result = raycasting_render(stream, kernel, &device, &bins, frame, width, height);
+    if (EXIT_SUCCESS == result) result = raycasting_render(stream, kernel, &device, &bins, frame, width, height, solver);
     if (EXIT_SUCCESS == result) {
       result = libxstream_mem_copy_d2h(device.image, image, (size_t)RAYCASTING_RGBA * npixels, stream);
     }
@@ -294,7 +311,7 @@ int main(int argc, char* argv[])
       ++ntimed;
     }
     if (EXIT_SUCCESS == result && NULL != ref) {
-      result = raycasting_cpu_render(ref, aux, &scene, &bins, frame, width, height);
+      result = raycasting_cpu_render(ref, aux, &scene, &bins, frame, width, height, solver);
       if (EXIT_SUCCESS == result) ndiff = LIBXS_MAX(ndiff, raycasting_diff(image, ref, npixels));
     }
     if (EXIT_SUCCESS == result && 2 <= check) {
@@ -337,8 +354,9 @@ int main(int argc, char* argv[])
     printf("\n");
     if (2 <= check) { /* percentages of the surface pixels, steps per pixel of all frames */
       const double n = LIBXS_MAX(counts[3], 1);
-      printf("newton: missed=%.2f%% false=%.2f%% other=%.2f%% steps/pixel=%.1f\n", 100.0 * counts[0] / n,
-        100.0 * counts[1] / n, 100.0 * counts[2] / n, nsteps / ((double)npixels * nframes));
+      printf("%s: missed=%.2f%% false=%.2f%% other=%.2f%% %s/pixel=%.1f\n", 0 == solver ? "newton" : "certified",
+        100.0 * counts[0] / n, 100.0 * counts[1] / n, 100.0 * counts[2] / n, 0 == solver ? "steps" : "pieces",
+        nsteps / ((double)npixels * nframes));
     }
     if (0 != harvest) printf("harvested: %i cases into %s\n", cases.ncases, env_harvest);
     if (NULL != ref && ndiff > npixels / 100) result = EXIT_FAILURE;

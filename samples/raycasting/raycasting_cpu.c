@@ -16,7 +16,7 @@
 
 
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
-  const raycasting_bins_t* bins, const float frame[], int width, int height)
+  const raycasting_bins_t* bins, const float frame[], int width, int height, int solver)
 {
   const int npixels = width * height;
   int i;
@@ -25,8 +25,8 @@ int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_
 #endif
   for (i = 0; i < npixels; ++i) {
     LIBXSTREAM_CPU_WORKITEM(i % width, i / width, 0, 0, 0, 1, 1);
-    raycasting(image, info, scene->points, scene->patches, scene->materials, bins->domain, bins->patch,
-      bins->offset, bins->items, frame, width, height, bins->tile, bins->ntiles_x);
+    raycasting(image, info, scene->points, scene->patches, scene->materials, bins->domain, bins->patch, bins->nets,
+      bins->first, bins->offset, bins->items, frame, width, height, bins->tile, bins->ntiles_x, solver);
   }
   return EXIT_SUCCESS;
 }
@@ -53,5 +53,28 @@ float raycasting_cpu_solve(int solver, float h, const float e[2], const float ey
     if (0 <= t && (0 > result || t < result)) result = t;
   }
   if (NULL != nevals) *nevals = count;
+  return result;
+}
+
+
+float raycasting_cpu_certified(const float eye[3], const float dir[3], float tmin, const float nets[], int pu, int pv,
+  int ncand, float tnear, int* nevals, int* nodes, int* unresolved)
+{
+  float n1[3], n2[3], d[2], result = -1.0f;
+  raycasting_solve_t st;
+  int k;
+  raycasting_planes(eye, dir, n1, n2, d);
+  raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
+  st.t = tnear;
+  st.pu = pu;
+  st.pv = pv;
+  for (k = 0; k < ncand; ++k) {
+    st.found = 0;
+    raycasting_certified(nets + RAYCASTING_NETSIZE(pu, pv) * k, &st);
+    if (0 != st.found) result = st.t;
+  }
+  if (NULL != nevals) *nevals = st.nevals;
+  if (NULL != nodes) *nodes = st.nodes;
+  if (NULL != unresolved) *unresolved = st.unresolved;
   return result;
 }

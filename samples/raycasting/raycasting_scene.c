@@ -63,6 +63,13 @@ typedef struct raycasting_parser_t {
 } raycasting_parser_t;
 
 
+/* Candidate on screen: its depth and pixel bounds. */
+typedef struct raycasting_onscreen_t {
+  double depth;
+  int bounds[4], k;
+} raycasting_onscreen_t;
+
+
 static int raycasting_lex(raycasting_lexer_t* lex);
 static int raycasting_lex(raycasting_lexer_t* lex)
 {
@@ -589,60 +596,143 @@ void raycasting_camera(float frame[], const raycasting_scene_t* scene, double an
 }
 
 
+/* Binomial coefficient. */
+static double raycasting_binom(int n, int k);
+static double raycasting_binom(int n, int k)
+{
+  double result = 1;
+  int i;
+  for (i = 1; i <= k; ++i) result = result * (n - k + i) / i;
+  return result;
+}
+
+
+void raycasting_net(float net[], const float points[], int pu, int pv, const float domain[])
+{
+  const int n = (pu + 1) * (pv + 1), nu = 2 * pu;
+  double x[RAYCASTING_POINT * RAYCASTING_HULL], w[24 * RAYCASTING_MAXDEG * RAYCASTING_MAXDEG];
+  double lu = 0, lv = 0, cu = 1, cv = 1;
+  int r, q, i, j, k, l, c;
+  for (q = 0; q < RAYCASTING_POINT * n; ++q) x[q] = points[q];
+  for (r = 0; r <= pv; ++r) {
+    double* const row = x + RAYCASTING_POINT * r * (pu + 1);
+    libxs_bezier_segment(row, row, pu, RAYCASTING_POINT, domain[0], domain[1]);
+  }
+  libxs_bezier_segment(x, x, pv, RAYCASTING_POINT * (pu + 1), domain[2], domain[3]); /* whole rows as points */
+#define RAYCASTING_X(I, J) (x + RAYCASTING_POINT * ((J) * (pu + 1) + (I)))
+  for (j = 0; j <= pv; ++j) lu += log(RAYCASTING_X(0, j)[3] / RAYCASTING_X(pu, j)[3]);
+  for (i = 0; i <= pu; ++i) lv += log(RAYCASTING_X(i, 0)[3] / RAYCASTING_X(i, pv)[3]);
+  if (0 < pu) cu = exp(lu / ((pv + 1) * (double)pu));
+  if (0 < pv) cv = exp(lv / ((pu + 1) * (double)pv));
+  for (j = 0; j <= pv; ++j) {
+    for (i = 0; i <= pu; ++i) {
+      const double scale = pow(cu, i) * pow(cv, j);
+      for (c = 0; c < RAYCASTING_POINT; ++c) {
+        RAYCASTING_X(i, j)[c] *= scale;
+        net[RAYCASTING_POINT * (j * (pu + 1) + i) + c] = (float)RAYCASTING_X(i, j)[c];
+      }
+    }
+  }
+  for (q = 0; q < 24 * pu * pv; ++q) w[q] = 0;
+  for (j = 0; j <= pv; ++j) { /* (P_u ^ P_v)(a, b): sum over i + k = a and j + l = b */
+    for (i = 0; i < pu; ++i) {
+      double du[RAYCASTING_POINT];
+      for (c = 0; c < RAYCASTING_POINT; ++c) du[c] = RAYCASTING_X(i + 1, j)[c] - RAYCASTING_X(i, j)[c];
+      for (l = 0; l < pv; ++l) {
+        for (k = 0; k <= pu; ++k) {
+          const double s = raycasting_binom(pu - 1, i) * raycasting_binom(pu, k) * raycasting_binom(pv, j)
+                         * raycasting_binom(pv - 1, l);
+          double dv[RAYCASTING_POINT];
+          double* const y = w + 6 * ((j + l) * nu + i + k);
+          for (c = 0; c < RAYCASTING_POINT; ++c) dv[c] = RAYCASTING_X(k, l + 1)[c] - RAYCASTING_X(k, l)[c];
+          y[0] += s * (du[0] * dv[1] - du[1] * dv[0]);
+          y[1] += s * (du[0] * dv[2] - du[2] * dv[0]);
+          y[2] += s * (du[0] * dv[3] - du[3] * dv[0]);
+          y[3] += s * (du[1] * dv[2] - du[2] * dv[1]);
+          y[4] += s * (du[1] * dv[3] - du[3] * dv[1]);
+          y[5] += s * (du[2] * dv[3] - du[3] * dv[2]);
+        }
+      }
+    }
+  }
+#undef RAYCASTING_X
+  for (l = 0; l < 2 * pv; ++l) { /* Bernstein coefficients (subdivision needs them), up to the factor pu pv */
+    for (k = 0; k < nu; ++k) {
+      const double s = 1.0 / (raycasting_binom(nu - 1, k) * raycasting_binom(2 * pv - 1, l));
+      for (c = 0; c < 6; ++c) net[RAYCASTING_POINT * n + 6 * (l * nu + k) + c] = (float)(s * w[6 * (l * nu + k) + c]);
+    }
+  }
+}
+
+
+int raycasting_scene_maxdeg(const raycasting_scene_t* scene)
+{
+  int result = 1, p;
+  for (p = 0; p < scene->npatches; ++p) {
+    const int* const patch = scene->patches + RAYCASTING_PATCH * p;
+    result = LIBXS_MAX(result, LIBXS_MAX(patch[1], patch[2]));
+  }
+  return result;
+}
+
+
 int raycasting_bins_init(
   raycasting_bins_t* bins, const raycasting_scene_t* scene, int nsub, int width, int height, int tile)
 {
   const int ncandidates = scene->npatches * nsub * nsub;
   int result = ((NULL != bins && 0 < nsub && 0 < tile) ? EXIT_SUCCESS : EXIT_FAILURE), p, i, j, k;
-  double x[RAYCASTING_POINT * RAYCASTING_HULL];
+  size_t nfloats = 0;
   if (NULL != bins) memset(bins, 0, sizeof(*bins));
   if (EXIT_SUCCESS == result) {
+    bins->patches = scene->patches;
     bins->tile = tile;
     bins->ntiles_x = (width + tile - 1) / tile;
     bins->ntiles_y = (height + tile - 1) / tile;
     bins->ncandidates = ncandidates;
-    bins->nhull = RAYCASTING_HULL * 3;
     bins->domain = (float*)malloc(sizeof(float) * RAYCASTING_DOMAIN * ncandidates);
     bins->patch = (int*)malloc(sizeof(int) * ncandidates);
-    bins->hull = (float*)malloc(sizeof(float) * bins->nhull * ncandidates);
+    for (p = 0; p < scene->npatches; ++p) {
+      nfloats += (size_t)nsub * nsub * RAYCASTING_NETSIZE(scene->patches[RAYCASTING_PATCH * p + 1],
+        scene->patches[RAYCASTING_PATCH * p + 2]);
+    }
+    bins->nets = (float*)malloc(sizeof(float) * LIBXS_MAX(nfloats, 1));
+    bins->first = (int*)malloc(sizeof(int) * (ncandidates + 1));
     bins->offset = (int*)malloc(sizeof(int) * (bins->ntiles_x * bins->ntiles_y + 1));
-    if (NULL == bins->domain || NULL == bins->patch || NULL == bins->hull || NULL == bins->offset) result = EXIT_FAILURE;
+    if (NULL == bins->domain || NULL == bins->patch || NULL == bins->nets || NULL == bins->first || NULL == bins->offset) {
+      result = EXIT_FAILURE;
+    }
   }
   for (p = 0, k = 0; p < scene->npatches && EXIT_SUCCESS == result; ++p) {
     const int* const patch = scene->patches + RAYCASTING_PATCH * p;
-    const int pu = patch[1], pv = patch[2], n = (pu + 1) * (pv + 1);
+    const int size = RAYCASTING_NETSIZE(patch[1], patch[2]);
     for (j = 0; j < nsub; ++j) {
       for (i = 0; i < nsub; ++i, ++k) {
-        const double u0 = (double)i / nsub, u1 = (double)(i + 1) / nsub;
-        const double v0 = (double)j / nsub, v1 = (double)(j + 1) / nsub;
-        float* const hull = bins->hull + (size_t)bins->nhull * k;
-        int r, q, c;
-        bins->domain[RAYCASTING_DOMAIN * k + 0] = (float)u0;
-        bins->domain[RAYCASTING_DOMAIN * k + 1] = (float)u1;
-        bins->domain[RAYCASTING_DOMAIN * k + 2] = (float)v0;
-        bins->domain[RAYCASTING_DOMAIN * k + 3] = (float)v1;
+        float* const domain = bins->domain + RAYCASTING_DOMAIN * k;
+        domain[0] = (float)i / nsub;
+        domain[1] = (float)(i + 1) / nsub;
+        domain[2] = (float)j / nsub;
+        domain[3] = (float)(j + 1) / nsub;
         bins->patch[k] = p;
-        for (q = 0; q < RAYCASTING_POINT * n; ++q) x[q] = scene->points[RAYCASTING_POINT * patch[0] + q];
-        for (r = 0; r <= pv; ++r) {
-          double* const row = x + RAYCASTING_POINT * r * (pu + 1);
-          libxs_bezier_segment(row, row, pu, RAYCASTING_POINT, u0, u1);
-        }
-        libxs_bezier_segment(x, x, pv, RAYCASTING_POINT * (pu + 1), v0, v1); /* whole rows as the points of a curve */
-        for (q = 0; q < n; ++q) { /* positive weights: the projected points bound the candidate */
-          for (c = 0; c < 3; ++c) hull[3 * q + c] = (float)(x[RAYCASTING_POINT * q + c] / x[RAYCASTING_POINT * q + 3]);
-        }
-        for (q *= 3; q < 3 * RAYCASTING_HULL; ++q) hull[q] = hull[q % 3]; /* pad lower degrees */
+        if (0 == k) bins->first[0] = 0;
+        bins->first[k + 1] = bins->first[k] + size;
+        raycasting_net(bins->nets + bins->first[k], scene->points + RAYCASTING_POINT * patch[0], patch[1], patch[2], domain);
       }
     }
   }
+  if (EXIT_SUCCESS == result) bins->first[0] = 0; /* also without candidates */
   if (EXIT_SUCCESS != result) raycasting_bins_release(bins);
   return result;
 }
 
 
-/* Pixel bounds of a candidate, or 0 if it is off-screen; behind the eye means the whole screen. */
-static int raycasting_bounds(const float hull[], int n, const float frame[], int width, int height, int bounds[4]);
-static int raycasting_bounds(const float hull[], int n, const float frame[], int width, int height, int bounds[4])
+/**
+ * Pixel bounds of a candidate (net of n homogeneous points), or 0 if it is off-screen; behind the eye
+ * means the whole screen. The depth is the least distance of a control point along the view direction.
+ */
+static int raycasting_bounds(const float net[], int n, const float frame[], int width, int height, int bounds[4],
+  double* depth);
+static int raycasting_bounds(const float net[], int n, const float frame[], int width, int height, int bounds[4],
+  double* depth)
 {
   const float* const eye = frame;
   const float* const right = frame + 3;
@@ -652,9 +742,12 @@ static int raycasting_bounds(const float hull[], int n, const float frame[], int
   const double uu = up[0] * up[0] + up[1] * up[1] + up[2] * up[2];
   double x0 = 1E30, x1 = -1E30, y0 = 1E30, y1 = -1E30;
   int result = 1, i;
+  *depth = 1E30;
   for (i = 0; i < n && 0 != result; ++i) {
-    const double qx = hull[3 * i] - eye[0], qy = hull[3 * i + 1] - eye[1], qz = hull[3 * i + 2] - eye[2];
+    const float* const q = net + RAYCASTING_POINT * i; /* positive weights: X/W bound the candidate */
+    const double qx = q[0] / q[3] - eye[0], qy = q[1] / q[3] - eye[1], qz = q[2] / q[3] - eye[2];
     const double z = qx * fwd[0] + qy * fwd[1] + qz * fwd[2];
+    *depth = LIBXS_MIN(*depth, z);
     if (z > frame[13]) {
       const double fx = (qx * right[0] + qy * right[1] + qz * right[2]) / (z * rr);
       const double fy = (qx * up[0] + qy * up[1] + qz * up[2]) / (z * uu);
@@ -677,6 +770,7 @@ static int raycasting_bounds(const float hull[], int n, const float frame[], int
     bounds[1] = width - 1;
     bounds[3] = height - 1;
     result = 1;
+    *depth = -1E30; /* first */
   }
   if (0 != result) {
     bounds[0] = LIBXS_MAX(bounds[0], 0);
@@ -688,34 +782,58 @@ static int raycasting_bounds(const float hull[], int n, const float frame[], int
 }
 
 
+static int raycasting_nearer(const void* a, const void* b);
+static int raycasting_nearer(const void* a, const void* b)
+{
+  const double x = ((const raycasting_onscreen_t*)a)->depth, y = ((const raycasting_onscreen_t*)b)->depth;
+  return (x < y ? -1 : (x > y ? 1 : (((const raycasting_onscreen_t*)a)->k - ((const raycasting_onscreen_t*)b)->k)));
+}
+
+
 int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int width, int height)
 {
   const int ntiles = bins->ntiles_x * bins->ntiles_y;
-  int result = EXIT_SUCCESS, pass, k, t, x, y, bounds[4];
+  raycasting_onscreen_t* const visible = (raycasting_onscreen_t*)malloc(
+    sizeof(raycasting_onscreen_t) * LIBXS_MAX(bins->ncandidates, 1));
+  int result = (NULL != visible ? EXIT_SUCCESS : EXIT_FAILURE), nvisible = 0, k, t, x, y;
   int* const offset = bins->offset;
-  for (pass = 0; pass < 2 && EXIT_SUCCESS == result; ++pass) {
-    if (0 == pass) memset(offset, 0, sizeof(int) * (ntiles + 1));
-    for (k = 0; k < bins->ncandidates; ++k) {
-      if (0 != raycasting_bounds(bins->hull + (size_t)bins->nhull * k, bins->nhull / 3, frame, width, height, bounds)) {
-        for (y = bounds[2] / bins->tile; y <= bounds[3] / bins->tile; ++y) {
-          for (x = bounds[0] / bins->tile; x <= bounds[1] / bins->tile; ++x) {
-            t = y * bins->ntiles_x + x;
-            if (0 == pass) ++offset[t + 1];
-            else bins->items[offset[t]++] = k;
-          }
+  for (k = 0; k < bins->ncandidates && EXIT_SUCCESS == result; ++k) {
+    raycasting_onscreen_t* const v = visible + nvisible;
+    const int* const patch = bins->patches + RAYCASTING_PATCH * bins->patch[k];
+    const int n = (patch[1] + 1) * (patch[2] + 1);
+    if (0 != raycasting_bounds(bins->nets + bins->first[k], n, frame, width, height, v->bounds,
+               &v->depth))
+    {
+      v->k = k;
+      ++nvisible;
+    }
+  }
+  if (EXIT_SUCCESS == result) { /* tiles are filled front to back */
+    qsort(visible, nvisible, sizeof(raycasting_onscreen_t), raycasting_nearer);
+    memset(offset, 0, sizeof(int) * (ntiles + 1));
+    for (k = 0; k < nvisible; ++k) {
+      const int* const bounds = visible[k].bounds;
+      for (y = bounds[2] / bins->tile; y <= bounds[3] / bins->tile; ++y) {
+        for (x = bounds[0] / bins->tile; x <= bounds[1] / bins->tile; ++x) ++offset[y * bins->ntiles_x + x + 1];
+      }
+    }
+    for (t = 0; t < ntiles; ++t) offset[t + 1] += offset[t];
+    bins->nitems = offset[ntiles];
+    result = raycasting_grow((void**)&bins->items, &bins->maxitems, 0, LIBXS_MAX(bins->nitems, 1), sizeof(int));
+  }
+  if (EXIT_SUCCESS == result) {
+    for (k = 0; k < nvisible; ++k) {
+      const int* const bounds = visible[k].bounds;
+      for (y = bounds[2] / bins->tile; y <= bounds[3] / bins->tile; ++y) {
+        for (x = bounds[0] / bins->tile; x <= bounds[1] / bins->tile; ++x) {
+          bins->items[offset[y * bins->ntiles_x + x]++] = visible[k].k;
         }
       }
     }
-    if (0 == pass) {
-      for (t = 0; t < ntiles; ++t) offset[t + 1] += offset[t];
-      bins->nitems = offset[ntiles];
-      result = raycasting_grow((void**)&bins->items, &bins->maxitems, 0, LIBXS_MAX(bins->nitems, 1), sizeof(int));
-    }
-    else { /* filling advanced each offset to the next tile's: shift back */
-      for (t = ntiles; 0 < t; --t) offset[t] = offset[t - 1];
-      offset[0] = 0;
-    }
+    for (t = ntiles; 0 < t; --t) offset[t] = offset[t - 1]; /* filling advanced each offset to the next tile's */
+    offset[0] = 0;
   }
+  free(visible);
   return result;
 }
 
@@ -725,7 +843,8 @@ void raycasting_bins_release(raycasting_bins_t* bins)
   if (NULL != bins) {
     free(bins->domain);
     free(bins->patch);
-    free(bins->hull);
+    free(bins->nets);
+    free(bins->first);
     free(bins->offset);
     free(bins->items);
     memset(bins, 0, sizeof(*bins));
