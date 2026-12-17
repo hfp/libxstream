@@ -164,7 +164,8 @@ concatenated into one file.
 
 Supported are `Separator`, `Coordinate3`, `Coordinate4` (positive weights),
 `Material`, `DEF`/`USE`, transforms (`Rotation`, `RotationXYZ`, `Translation`,
-`Scale`, `Transform`, `MatrixTransform`, and `TransformSeparator`),
+`Scale`, `Transform`, `MatrixTransform`, and `TransformSeparator`), the shapes
+`Sphere`, `Cube`, `Cylinder`, and `Cone` (exact patches, `parts` included),
 `NurbsSurface` with clamped knot vectors, and its trim
 curves: `ProfileCoordinate2`, `ProfileCoordinate3` (homogeneous, positive
 weights), `NurbsProfile` (clamped), and `LinearProfile`. The profiles of a loop

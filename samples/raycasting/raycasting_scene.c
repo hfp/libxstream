@@ -18,6 +18,9 @@
 #define RAYCASTING_NAMES 64
 /* knots closer than this (relative to the parameter range) are merged */
 #define RAYCASTING_KNOTTOL 1E-9
+/* sqrt(1/2), and sqrt(2) / 4 (exact shapes) */
+#define RAYCASTING_C 0.70710678118654752440
+#define RAYCASTING_A 0.35355339059327376220
 /* largest number of control points of a candidate (sub-patch) */
 #define RAYCASTING_HULL ((RAYCASTING_MAXDEG + 1) * (RAYCASTING_MAXDEG + 1))
 /* highest degree of a trim curve */
@@ -43,6 +46,7 @@ typedef enum raycasting_node_t {
   raycasting_node_pcoord3,
   raycasting_node_profile,
   raycasting_node_xseparator, /* TransformSeparator: scopes the transform only */
+  raycasting_node_shape, /* Sphere, Cube, Cylinder, or Cone (exact patches) */
   raycasting_node_xform /* Rotation, RotationXYZ, Translation, Scale, Transform, or MatrixTransform */
 } raycasting_node_t;
 
@@ -96,6 +100,8 @@ typedef struct raycasting_parser_t {
   int trim, repaired, ntrimskip; /* repaired: the knots of the current surface */
   int nskip, nweights; /* surfaces skipped, and patches skipped (weights) */
   int *surface, maxsurface, nsurfaces; /* surface of every patch (palette) */
+  double sfields[3]; /* of a shape: radius (or width), height, depth */
+  int shape, parts; /* shape: 'S'phere, 'C'ube, c'Y'linder, co'N'e; parts: sides (1), top (2), bottom (4) */
 } raycasting_parser_t;
 
 
@@ -1079,6 +1085,179 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
 }
 
 
+/* Product of two scalar Bernstein patches of degrees pu and pv (u fastest): degrees 2 pu and 2 pv. */
+static void raycasting_bmul(double out[], const double a[], const double b[], int pu, int pv);
+static void raycasting_bmul(double out[], const double a[], const double b[], int pu, int pv)
+{
+  const int nu = 2 * pu + 1;
+  int i, j, k, l;
+  for (i = 0; i < nu * (2 * pv + 1); ++i) out[i] = 0;
+  for (j = 0; j <= pv; ++j) {
+    for (l = 0; l <= pv; ++l) {
+      const double fv = raycasting_choose(pv, j) * raycasting_choose(pv, l) / raycasting_choose(2 * pv, j + l);
+      for (i = 0; i <= pu; ++i) {
+        for (k = 0; k <= pu; ++k) {
+          const double fu = raycasting_choose(pu, i) * raycasting_choose(pu, k) / raycasting_choose(2 * pu, i + k);
+          out[(j + l) * nu + i + k] += fu * fv * a[j * (pu + 1) + i] * b[l * (pu + 1) + k];
+        }
+      }
+    }
+  }
+}
+
+
+/* Patch of a shape (homogeneous net, u fastest): transformed, then appended or lowered. */
+static int raycasting_place(raycasting_parser_t* parser, raycasting_scene_t* scene, double net[], int pu, int pv);
+static int raycasting_place(raycasting_parser_t* parser, raycasting_scene_t* scene, double net[], int pu, int pv)
+{
+  const double* const m = parser->xform;
+  const double box[4] = {0, 1, 0, 1};
+  const int trim[2] = {0, 0}, n = (pu + 1) * (pv + 1);
+  double lo[3], hi[3], extent;
+  int result, i, c;
+  for (i = 0; i < n; ++i) { /* (A x w + t w, w), and the extent */
+    double* const p = net + RAYCASTING_POINT * i;
+    double q[3];
+    for (c = 0; c < 3; ++c) q[c] = m[4 * c + 0] * p[0] + m[4 * c + 1] * p[1] + m[4 * c + 2] * p[2] + m[4 * c + 3] * p[3];
+    for (c = 0; c < 3; ++c) {
+      p[c] = q[c];
+      lo[c] = (0 == i ? q[c] / p[3] : LIBXS_MIN(lo[c], q[c] / p[3]));
+      hi[c] = (0 == i ? q[c] / p[3] : LIBXS_MAX(hi[c], q[c] / p[3]));
+    }
+  }
+  extent = sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2]));
+  if (!(0 < extent)) extent = 1;
+  if (parser->maxdeg >= pu && parser->maxdeg >= pv) {
+    result = raycasting_append(scene, net, pu + 1, pu, pv, 0, 0, parser->material, parser->reparam, parser->normalize,
+      parser->elevate, parser->maxdeg, box, trim, &parser->nweights);
+  }
+  else result = raycasting_lower(parser, scene, net, pu, pv, box, trim, parser->tolerance * extent, extent, 0);
+  return result;
+}
+
+
+/**
+ * Patches of a disk (radius r) in the plane, homogeneous (x w, y w, w): an inner square (k = 0, degrees 1 and 1),
+ * and a ring of four pieces (k = 1..4, degrees 2 and 1) between the square and quarter circles. None of them
+ * collapses an edge. Returns the degree in u.
+ */
+static int raycasting_disk(double net[], int k, double r);
+static int raycasting_disk(double net[], int k, double r)
+{
+  /* unit radius: square of half-width a = sqrt(2) / 4, quarter circle (c = sqrt(1/2)), homogeneous */
+  const double square[] = {-RAYCASTING_A, -RAYCASTING_A, 1, RAYCASTING_A, -RAYCASTING_A, 1, -RAYCASTING_A, RAYCASTING_A, 1,
+    RAYCASTING_A, RAYCASTING_A, 1};
+  const double ring[] = {RAYCASTING_A, -RAYCASTING_A, 1, 0.25, 0, RAYCASTING_C, RAYCASTING_A, RAYCASTING_A, 1, RAYCASTING_C,
+    -RAYCASTING_C, 1, 1, 0, RAYCASTING_C, RAYCASTING_C, RAYCASTING_C, 1};
+  const double ck = cos(0.5 * M_PI * (k - 1)), sk = sin(0.5 * M_PI * (k - 1));
+  const double* const src = (0 == k ? square : ring);
+  int i;
+  for (i = 0; i < (0 == k ? 4 : 6); ++i) { /* scaled by r, and rotated by (k - 1) quarter turns */
+    net[3 * i + 0] = r * (ck * src[3 * i + 0] - sk * src[3 * i + 1]);
+    net[3 * i + 1] = r * (sk * src[3 * i + 0] + ck * src[3 * i + 1]);
+    net[3 * i + 2] = src[3 * i + 2];
+  }
+  return (0 == k ? 1 : 2);
+}
+
+
+/**
+ * Sphere, Cube, Cylinder, or Cone as exact patches (Inventor: centered, axis y). A sphere maps the patches of
+ * a disk onto either hemisphere (inverse stereographic projection: degrees doubled), which keeps every edge.
+ * Only the apex of a cone collapses an edge (a point of the surface itself).
+ */
+static int raycasting_shape(raycasting_parser_t* parser, raycasting_scene_t* scene);
+static int raycasting_shape(raycasting_parser_t* parser, raycasting_scene_t* scene)
+{
+  const double r = parser->sfields[0], h = 0.5 * parser->sfields[1];
+  const int first = scene->npatches;
+  double net[RAYCASTING_POINT * 5 * 3], disk[3 * 3 * 2], f[3][3 * 2], g[5][5 * 3];
+  int result = EXIT_SUCCESS, k, i, j, s;
+  if ('C' == parser->shape) { /* six bilinear faces */
+    double e[3];
+    e[0] = 0.5 * parser->sfields[0];
+    e[1] = h;
+    e[2] = 0.5 * parser->sfields[2];
+    for (k = 0; k < 6 && EXIT_SUCCESS == result; ++k) {
+      const int axis = k / 2, a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+      for (j = 0; j < 2; ++j) {
+        for (i = 0; i < 2; ++i) {
+          double* const p = net + RAYCASTING_POINT * (2 * j + i);
+          p[axis] = (0 == k % 2 ? -e[axis] : e[axis]);
+          p[a1] = (0 == i ? -e[a1] : e[a1]);
+          p[a2] = (0 == j ? -e[a2] : e[a2]);
+          p[3] = 1;
+        }
+      }
+      result = raycasting_place(parser, scene, net, 1, 1);
+    }
+  }
+  else if ('S' == parser->shape) { /* (2 S W, 2 T W, W^2 - S^2 - T^2, W^2 + S^2 + T^2) of a disk (S, T, W) */
+    for (s = 0; s < 2; ++s) {
+      for (k = 0; k < 5 && EXIT_SUCCESS == result; ++k) {
+        const int du = raycasting_disk(disk, k, 1), nd = (du + 1) * 2, nh = (2 * du + 1) * 3;
+        for (i = 0; i < nd; ++i) {
+          for (j = 0; j < 3; ++j) f[j][i] = disk[3 * i + j];
+        }
+        raycasting_bmul(g[0], f[0], f[2], du, 1); /* S W */
+        raycasting_bmul(g[1], f[1], f[2], du, 1); /* T W */
+        raycasting_bmul(g[2], f[2], f[2], du, 1); /* W^2 */
+        raycasting_bmul(g[3], f[0], f[0], du, 1); /* S^2 */
+        raycasting_bmul(g[4], f[1], f[1], du, 1); /* T^2 */
+        for (i = 0; i < nh; ++i) {
+          double* const p = net + RAYCASTING_POINT * i;
+          p[0] = 2 * r * g[0][i];
+          p[1] = (0 == s ? 1 : -1) * r * (g[2][i] - g[3][i] - g[4][i]); /* hemisphere of y */
+          p[2] = 2 * r * g[1][i];
+          p[3] = g[2][i] + g[3][i] + g[4][i];
+        }
+        result = raycasting_place(parser, scene, net, 2 * du, 2);
+      }
+    }
+  }
+  else { /* cylinder or cone: sides (four quarters), and caps (disks) */
+    const double top = ('N' == parser->shape ? 0 : r);
+    const double arc[] = {RAYCASTING_C, -RAYCASTING_C, 1, 1, 0, RAYCASTING_C, RAYCASTING_C, RAYCASTING_C, 1}; /* (x w, z w, w) */
+    for (k = 0; k < 4 && EXIT_SUCCESS == result && 0 != (1 & parser->parts); ++k) {
+      const double ck = cos(0.5 * M_PI * k), sk = sin(0.5 * M_PI * k);
+      for (j = 0; j < 2; ++j) { /* bottom (v = 0), then top; a cone's top collapses to its apex */
+        const double scale = (0 == j ? r : top);
+        for (i = 0; i < 3; ++i) {
+          double* const p = net + RAYCASTING_POINT * (3 * j + i);
+          const double x = arc[3 * i + 0] * scale, z = arc[3 * i + 1] * scale, w = arc[3 * i + 2];
+          p[0] = ck * x - sk * z;
+          p[1] = (0 == j ? -h : h) * w;
+          p[2] = sk * x + ck * z;
+          p[3] = w;
+        }
+      }
+      result = raycasting_place(parser, scene, net, 2, 1);
+    }
+    for (s = 0; s < 2; ++s) { /* bottom, top */
+      if ((0 == s ? 0 != (4 & parser->parts) : (0 != (2 & parser->parts) && 'Y' == parser->shape))) {
+        for (k = 0; k < 5 && EXIT_SUCCESS == result; ++k) {
+          const int du = raycasting_disk(disk, k, r);
+          for (i = 0; i < (du + 1) * 2; ++i) {
+            double* const p = net + RAYCASTING_POINT * i;
+            p[0] = disk[3 * i + 0];
+            p[1] = (0 == s ? -h : h) * disk[3 * i + 2];
+            p[2] = disk[3 * i + 1];
+            p[3] = disk[3 * i + 2];
+          }
+          result = raycasting_place(parser, scene, net, du, 1);
+        }
+      }
+    }
+  }
+  if (EXIT_SUCCESS == result && first < scene->npatches) { /* one more surface */
+    result = raycasting_grow((void**)&parser->surface, &parser->maxsurface, first, scene->npatches - first, sizeof(int));
+    for (i = first; i < scene->npatches && EXIT_SUCCESS == result; ++i) parser->surface[i] = parser->nsurfaces;
+    ++parser->nsurfaces;
+  }
+  return result;
+}
+
+
 static int raycasting_field(raycasting_parser_t* parser, raycasting_scene_t* scene, raycasting_node_t kind, const char name[]);
 static int raycasting_field(raycasting_parser_t* parser, raycasting_scene_t* scene, raycasting_node_t kind, const char name[])
 {
@@ -1156,6 +1335,31 @@ static int raycasting_field(raycasting_parser_t* parser, raycasting_scene_t* sce
     if (0 == strcmp("axis", name)) { /* RotationXYZ: X, Y, or Z */
       if ('w' == raycasting_lex(&parser->lex)) f->axis = LIBXS_CLMP(toupper((unsigned char)parser->lex.token[0]) - 'X', 0, 2);
       else result = EXIT_FAILURE;
+    }
+  }
+  else if (raycasting_node_shape == kind) {
+    if (0 == strcmp("parts", name)) { /* e.g., ALL, SIDES, or (SIDES | TOP) */
+      const char* const token = parser->lex.token;
+      int next = raycasting_lex(&parser->lex), list = ('w' == next && '(' == token[0]);
+      parser->parts = 0;
+      while ('w' == next) {
+        if (NULL != strstr(token, "SIDES")) parser->parts |= 1;
+        if (NULL != strstr(token, "TOP")) parser->parts |= 2;
+        if (NULL != strstr(token, "BOTTOM")) parser->parts |= 4;
+        if (NULL != strstr(token, "ALL")) parser->parts |= 7;
+        next = ((0 != list && NULL == strchr(token, ')')) ? raycasting_lex(&parser->lex) : 0);
+      }
+      if (0 != list && 0 != next) result = EXIT_FAILURE;
+    }
+    else {
+      const char* const fields[] = {"radius", "bottomRadius", "width", "height", "depth"};
+      const int slot[] = {0, 0, 0, 1, 2};
+      for (i = 0; i < 5; ++i) {
+        if (0 == strcmp(fields[i], name)) {
+          result = raycasting_values(parser, 1, NULL);
+          if (EXIT_SUCCESS == result) parser->sfields[slot[i]] = parser->values.data[0];
+        }
+      }
     }
   }
   else if (raycasting_node_material == kind) {
@@ -1278,6 +1482,15 @@ static int raycasting_node(raycasting_parser_t* parser, raycasting_scene_t* scen
       parser->pinvalid = 0;
       parser->plinear = ('L' == name[0]);
     }
+    else if (0 == strcmp("Sphere", name) || 0 == strcmp("Cube", name) || 0 == strcmp("Cylinder", name)
+             || 0 == strcmp("Cone", name))
+    { /* Inventor's defaults: radius 1, width, height, and depth 2, all parts */
+      frame->kind = raycasting_node_shape;
+      parser->shape = ('S' == name[0] ? 'S' : ('u' == name[1] ? 'C' : ('y' == name[1] ? 'Y' : 'N')));
+      parser->sfields[0] = ('C' == parser->shape ? 2 : 1);
+      parser->sfields[1] = parser->sfields[2] = 2;
+      parser->parts = 7;
+    }
     else if (0 == strcmp("Coordinate3", name)) frame->kind = raycasting_node_coord3;
     else if (0 == strcmp("Coordinate4", name)) frame->kind = raycasting_node_coord4;
     else if (0 == strcmp("NurbsSurface", name)) {
@@ -1303,6 +1516,7 @@ static int raycasting_close(raycasting_parser_t* parser, raycasting_scene_t* sce
   if (EXIT_SUCCESS == result) {
     const raycasting_frame_t* const frame = parser->stack + --parser->depth;
     if (raycasting_node_nurbs == frame->kind) result = raycasting_nurbs(parser, scene, parser->reparam);
+    else if (raycasting_node_shape == frame->kind) result = raycasting_shape(parser, scene);
     else if (raycasting_node_profile == frame->kind) result = raycasting_profile(parser);
     else if (raycasting_node_xform == frame->kind) raycasting_xform_node(parser);
     else if (raycasting_node_xseparator == frame->kind) memcpy(parser->xform, frame->xform, sizeof(parser->xform));
