@@ -202,14 +202,14 @@ jobs:
         echo "LIBXSROOT=${{ github.workspace }}/../libxs" >> $GITHUB_ENV
 
     # Shared libraries: the OpenCL loader loads the forwarding ICD, which loads
-    # libxstream.so.1, and the server is the executable beside it.
+    # libxstream.so.<major>, and the server is the executable beside it.
     - name: Build LIBXS
       run: cd ${LIBXSROOT} && make -j $(nproc) STATIC=0 FORTRAN=0
 
     - name: Build LIBXSTREAM
       run: |
         make -j $(nproc) STATIC=0
-        test -x lib/libxstream_mpsd && test -f lib/libxstream_icd.so.1
+        test -x lib/libxstream_mpsd && test -f lib/libxstream_icd.so.$(cut -d. -f1 version.txt)
         echo "LD_LIBRARY_PATH=${{ github.workspace }}/lib:${LIBXSROOT}/lib" >> $GITHUB_ENV
 
     - name: Test SMM sample
@@ -262,8 +262,9 @@ jobs:
 
     - name: Verify Debian packages
       run: |
-        dpkg-deb -c ../libxstream0_*.deb
+        dpkg-deb -c ../libxstream2_*.deb
         dpkg-deb -c ../libxstream-dev_*.deb
+        dpkg-deb -c ../libxstream-mps_*.deb
 
     - name: Collect packages
       run: cp ../*.deb .

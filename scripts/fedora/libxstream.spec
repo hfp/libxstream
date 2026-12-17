@@ -1,19 +1,19 @@
 %bcond tests 1
 
-%global soversion 1
+%global soversion 2
 
 Name:           libxstream
-Version:        0.0.0
+Version:        2.0.0
 Release:        %autorelease
 Summary:        OpenCL-accelerated tensor operations built on LIBXS
 
 License:        BSD-3-Clause
 URL:            https://github.com/hfp/libxstream
-Source0:        https://github.com/hfp/libxstream/releases/download/%{version}/%{name}-%{version}.tar.gz
+Source0:        https://github.com/hfp/libxstream/archive/%{version}/%{name}-%{version}.tar.gz
 
 BuildRequires:  gcc
 BuildRequires:  cmake
-BuildRequires:  libxs-devel
+BuildRequires:  libxs-devel >= 2.0
 BuildRequires:  ocl-icd-devel
 BuildRequires:  opencl-headers
 %if %{with tests}
@@ -30,7 +30,7 @@ targets GPU offload via a portable OpenCL backend.
 %package devel
 Summary:        Development files for %{name}
 Requires:       %{name}%{?_isa} = %{version}-%{release}
-Requires:       libxs-devel%{?_isa}
+Requires:       libxs-devel%{?_isa} >= 2.0
 Requires:       ocl-icd-devel%{?_isa}
 
 %description devel

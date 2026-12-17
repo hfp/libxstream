@@ -579,6 +579,8 @@ endif
 	@$(CP) -v  $(INCDIR)/$(PROJECT)_version.h $(PREFIX)/$(PINCDIR)
 	@$(CP) -v  $(INCDIR)/$(PROJECT).h $(PREFIX)/$(PINCDIR)
 	@$(CP) -va $(INCDIR)/*.mod* $(PREFIX)/$(PINCDIR) 2>/dev/null || true
+	@$(MKDIR) -p $(PREFIX)/$(PINCDIR)/opencl
+	@$(CP) -v  $(ROOTINC)/opencl/*.h $(PREFIX)/$(PINCDIR)/opencl
 	@echo
 ifneq (0,$(HEADER_ONLY))
 	@echo "$(PROJUPP) installing header-only..."

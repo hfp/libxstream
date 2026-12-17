@@ -241,6 +241,24 @@ libxstream_syrk_destroy(ctx);        /* after every plan that uses it */
 
 Where the [device BLAS](#device-blas) serves the device, a panel is a SYRK of its diagonal block and a GEMM of the rest, with weights applied as A\*diag(sqrt(d)) (`dgmm`). SYR2K, a negative weight, or `LIBXSTREAM_SYRK_BLAS=0` take the own kernel (`src/kernels/libxstream_syrk.cl`), which is built once per process for every plan's shape (transposition, weights, and leading dimensions are hard-coded) and computes a panel through local memory in blocks of 64x64 (16x16 work-items with 4x4 elements each, contiguous and read as vectors in single precision; Intel: SIMD16 with 128 registers), staged by 16-byte loads; in single precision on Intel with 2D block reads (`cl_intel_subgroup_2d_block_io`), sub-groups read 8 steps of k of their rows at once (`trans='N'` by plain and `trans='T'` by transposing reads, with a pitch of 16 bytes, else as before; in double precision only with `trans='T'` if built with `-DLIBXSTREAM_SYRK_KV=2`); and splits k into slices for about four work-groups per compute unit (summed in a fixed order, at least 1024 deep); the host merges the panel's triangle into C. A panel the device cannot compute (e.g., no fp64) is declined, and LIBXS computes it on the host. `libxstream_syrk_backend` tells what computed the panels, and the [SYRK sample](samples/libxstream_syrk.md) is its benchmark.
 
+## Kernel-Side Includes
+
+The headers in [`libxstream/opencl`](https://github.com/hfp/libxstream/tree/main/libxstream/opencl) are for kernel sources: the library's own kernels and those of the samples include them, and so can an application's kernels. A kernel includes them as `#include <opencl/libxstream_common.h>`, with `libxstream` (installed: `include/libxstream`) on the include path. `scripts/tool_opencl.sh` resolves such includes (`-I`) when it embeds a kernel into a header, hence the built program needs no include path. Each header states its macros and functions in its comments.
+
+| Header | Provides |
+|---|---|
+| `libxstream_common.h` | Token pasting (`CAT`), `MIN`/`MAX`/`DIVUP`, loop unrolling (`UNROLL`, `UNROLL_FORCE`, `UNROLL_OUTER`, `UNROLL_AUTO`), `INLINE_FORCE`, IEEE helpers (`EXP2I`, `AS_UINT`), BF16 and FP16 conversion and rounding, and work-group and sub-group attributes and collectives (`REQD_WG`, `REQD_SG`, `SGID`/`SGLID`/`NSG`, `BCST_SG`/`BCST_WG`, `SHFL_SG`, `RADD_SG`, `RMIN_SG`/`RMAX_SG`, `ALL_SG`/`ANY_SG`) |
+| `libxstream_vectors.h` | Vector types where a compiler has none, and whole-vector operations that work on the device and on the host (`VEC_ZERO`, `VEC_ADD`, `VEC_SET4`) |
+| `libxstream_atomics.h` | Floating-point atomic add on global memory, native or emulated (`cmpxchg`, `xchg`); selected by the flags of `libxstream_opencl_flags_atomics` |
+| `libxstream_bezier.h` | Bezier curves and patches as LIBXS keeps them (`libxs_bezier_eval`): Bernstein basis and patch evaluation, with loops guarded by the degree up to `BEZIER_MAXDEG` |
+| `libxstream_pack.h` | Decoding of integer streams written by `libxs_vpack` at level 1 |
+| `libxstream_ozaki.h` | BF16 splitting and DPAS building blocks of the Ozaki kernels |
+| `libxstream_cpu_begin.h`, `libxstream_cpu_end.h` | Translation of a kernel into host C (see below) |
+
+### Kernels on the Host
+
+A host source can compile a kernel as C: include `libxstream_cpu_begin.h` after every other header, then the kernel source, then `libxstream_cpu_end.h`. The bracket maps OpenCL C's address spaces, built-ins, vector types, and atomics to C, and retires them afterward. A launcher states the grid once (`LIBXSTREAM_CPU_GRID`) and calls the kernel per work-item after publishing its indexes (`LIBXSTREAM_CPU_WORKITEM`). This serves as a host reference or a fallback without a device: the stencil sample's `OCL=0` build and the raycasting sample's host reference use it.
+
 ## OpenCL-MPS
 
 Several processes can share one context per device through a server process; see [OpenCL-MPS](libxstream_mps.md).

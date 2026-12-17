@@ -74,13 +74,10 @@ LIBXSTREAM_API int c_dbcsr_acc_get_ndevices(int* ndevices)
 }
 
 
+/* no timer: DBCSR calls this with every other ACC call, e.g., while polling events */
 LIBXSTREAM_API int c_dbcsr_acc_set_active_device(int device_id)
 {
-  int result;
-  LIBXSTREAM_PROFILE_BEGIN(acc_set_active_device);
-  result = libxstream_device_set_active(device_id);
-  LIBXSTREAM_PROFILE_END;
-  return result;
+  return libxstream_device_set_active(device_id);
 }
 
 
@@ -186,13 +183,10 @@ LIBXSTREAM_API int c_dbcsr_acc_event_record(void* event, void* stream)
 }
 
 
+/* no timer: polled */
 LIBXSTREAM_API int c_dbcsr_acc_event_query(void* event, c_dbcsr_acc_bool_t* has_occurred)
 {
-  int result;
-  LIBXSTREAM_PROFILE_BEGIN(acc_event_query);
-  result = libxstream_event_query((libxstream_event_t*)event, has_occurred);
-  LIBXSTREAM_PROFILE_END;
-  return result;
+  return libxstream_event_query((libxstream_event_t*)event, has_occurred);
 }
 
 
