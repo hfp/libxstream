@@ -134,8 +134,12 @@ typedef struct raycasting_cases_t {
 
 
 /**
- * Reads the NURBS surfaces of an Open Inventor (ASCII) file as Bezier patches, with the transforms
- * (Rotation, RotationXYZ, Translation, Scale, Transform, MatrixTransform) applied to their points.
+ * Reads the surfaces of an Open Inventor (ASCII) file as Bezier patches: NURBS surfaces (also indexed),
+ * shapes (Sphere, Cube, Cylinder, Cone), and meshes (degrees 1 and 1: a convex quad as is, otherwise
+ * triangles, an edge collapsed), with the transforms (Rotation, RotationXYZ, Translation, Scale, Transform,
+ * MatrixTransform, ResetTransform, Units) applied to their points. A USE reads the node its DEF names
+ * again, a File node reads another file (relative), Switch and LOD read one child, and Array and
+ * MultipleCopy read their children for every copy.
  * Every patch is reparametrized by weights times reparam[0]^i reparam[1]^j (same surface),
  * or normalized instead: weights times cu^i cv^j such that the end weights agree on average.
  * With repair, a knot vector without numbers becomes clamped uniform, and a descending one
@@ -171,7 +175,7 @@ void raycasting_net(float net[], const float points[], int pu, int pv, const flo
 int raycasting_scene_maxdeg(const raycasting_scene_t* scene);
 
 /**
- * Splits every patch into nsub x nsub candidates; tiles are tile x tile pixels. A candidate that its
+ * Splits every patch into nsub x nsub candidates (one if its degrees are 1 and 1); tiles are tile x tile pixels. A candidate that its
  * surface's trim loops cut is given the trim pieces that can matter within it, and one that they
  * trim away entirely is dropped. Candidates fall
  * into at most maxversions versions: one per pair of degrees (most candidates first), and one for

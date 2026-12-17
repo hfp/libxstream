@@ -1,6 +1,6 @@
 # Ray Casting
 
-Renders the NURBS surfaces of an Open Inventor (ASCII) scene by ray casting:
+Renders the surfaces of an Open Inventor (ASCII) scene by ray casting:
 one work-item per pixel intersects its ray with the surface patches. The
 surfaces become Bezier patches by knot insertion; every patch splits into
 sub-patches (candidates), which a tree of bounding volumes (boxes of their
@@ -168,18 +168,25 @@ around the ray, and (5) the certified solver. `solvers` selects some of them,
 e.g., `0,5` (default: all). Cases of several scenes or settings can be
 concatenated into one file.
 
-Supported are `Separator`, `Coordinate3`, `Coordinate4` (positive weights),
-`Material`, `DEF`/`USE`, transforms (`Rotation`, `RotationXYZ`, `Translation`,
-`Scale`, `Transform`, `MatrixTransform`, and `TransformSeparator`), the shapes
+Supported are `Separator`, `Group`, `Switch`, `LOD` (its first child),
+`Array`, `MultipleCopy`, `File` (relative to the file that names it),
+`DEF`/`USE` (the node is read again), `Coordinate3`, `Coordinate4` (positive
+weights), `VertexProperty` (its vertices), `Material`, `BaseColor`, `Units`,
+transforms (`Rotation`, `RotationXYZ`, `Translation`, `Scale`, `Transform`,
+`MatrixTransform`, `ResetTransform`, and `TransformSeparator`), the shapes
 `Sphere`, `Cube`, `Cylinder`, and `Cone` (exact patches, `parts` included; a
 sphere's are of degree 4, i.e., lowered unless `RAYCASTING_MAXDEG` is 4 or more),
-`NurbsSurface` (knot vectors clamped or not), and its trim
-curves: `ProfileCoordinate2`, `ProfileCoordinate3` (homogeneous, positive
-weights), `NurbsProfile`, and `LinearProfile`. The profiles of a loop
-(linkage) are chained by their ends in either direction, and the orientation of
-a loop does not matter. A ledger accounts for every surface of the file (read,
-lowered, skipped, or without patches), and names the shape nodes not read,
-e.g., meshes or curves. The replay ignores trim curves.
+meshes (`FaceSet`, `IndexedFaceSet`, `TriangleStripSet`,
+`IndexedTriangleStripSet`, and `QuadMesh`: a convex quad is a bilinear patch,
+other polygons become triangles), `NurbsSurface` and `IndexedNurbsSurface`
+(knot vectors clamped or not), and their trim curves: `ProfileCoordinate2`,
+`ProfileCoordinate3` (homogeneous, positive weights), `NurbsProfile`, and
+`LinearProfile`. The profiles of a loop (linkage) are chained by their ends in
+either direction, and the orientation of a loop does not matter. A ledger
+accounts for every surface of the file (read, lowered, skipped, or without
+patches), and names the shape nodes not read, e.g., curves or text. Binary
+Open Inventor can be converted, e.g., by `ivcat` of the Inventor clients. The
+replay ignores trim curves.
 
 ## Reference
 

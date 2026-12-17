@@ -1,0 +1,96 @@
+#Inventor V2.1 ascii
+
+# Scene graph and meshes (test): Group, Switch, LOD, Array, MultipleCopy, File,
+# DEF/USE, Units, ResetTransform, BaseColor, VertexProperty, the meshes, and
+# IndexedNurbsSurface.
+Separator {
+  DEF Tiles Separator { # a convex quad (bilinear), and a concave polygon (triangles)
+    BaseColor { rgb 0.8 0.3 0.2 }
+    Coordinate3 { point [ 0 0 0, 1 0 0, 1 1 0, 0 1 0, 1.5 0 0, 3 0 0, 3 1.5 0, 2.25 0.6 0.2, 1.5 1.5 0 ] }
+    IndexedFaceSet { coordIndex [ 0, 1, 2, 3, -1, 4, 5, 6, 7, 8, -1 ] }
+  }
+  Switch { # the second child
+    whichChild 1
+    Cube { }
+    Separator {
+      Translation { translation 0 2 0 }
+      USE Tiles
+    }
+  }
+  LOD { # the first child (finest)
+    range [ 10 ]
+    Separator {
+      Translation { translation 5 0.5 0 }
+      Sphere { radius 0.6 }
+    }
+    Cube { }
+  }
+  Separator {
+    Translation { translation 0 -2.5 0 }
+    BaseColor { rgb 0.2 0.6 0.3 }
+    Array {
+      numElements1 3
+      numElements2 2
+      separation1 1.2 0 0
+      separation2 0 1.2 0
+      origin FIRST
+      Cone { bottomRadius 0.4 height 0.8 }
+    }
+  }
+  Separator {
+    Translation { translation 5 -2.5 0 }
+    MultipleCopy {
+      matrix [ 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1,
+               0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 1.2 0 1 ]
+      Cylinder { radius 0.4 height 0.8 }
+    }
+  }
+  Separator {
+    Translation { translation -3 0 0 }
+    BaseColor { rgb 0.3 0.4 0.8 }
+    TriangleStripSet { # a planar pair (one quad), then a bent pair (two triangles)
+      vertexProperty VertexProperty { vertex [ 0 0 0, 0 1 0, 1 0 0, 1 1 0, 2 0 0.4, 2 1 0 ] }
+      numVertices [ 6 ]
+    }
+    Coordinate3 { point [ 0 2 0, 0 3 0, 1 2 0.3, 1 3 0, 2 2 0 ] }
+    IndexedTriangleStripSet { coordIndex [ 0, 1, 2, 3, 4, -1 ] }
+    Coordinate3 { point [ 0 -2 0, 1 -2 0.3, 2 -2 0, 0 -1 0.3, 1 -1 0.6, 2 -1 0.3, 0 0 0, 1 0 0.3, 2 0 0 ] }
+    QuadMesh {
+      verticesPerRow 3
+      verticesPerColumn 3
+    }
+    FaceSet { # a pyramid of four triangles
+      vertexProperty VertexProperty {
+        vertex [ 0 4 0, 1 4 0, 0.5 4.5 0.8, 1 4 0, 1 5 0, 0.5 4.5 0.8, 1 5 0, 0 5 0, 0.5 4.5 0.8, 0 5 0, 0 4 0,
+                 0.5 4.5 0.8 ]
+      }
+      numVertices [ 3, 3, 3, 3 ]
+    }
+  }
+  Separator {
+    Translation { translation 9 0 0 }
+    Units { units CENTIMETERS } # 100 units are one meter
+    Cube { width 100 height 100 depth 100 }
+  }
+  Separator {
+    Translation { translation 100 100 100 }
+    ResetTransform { }
+    Translation { translation 9 2 0 }
+    Cube { width 0.6 height 0.6 depth 0.6 }
+  }
+  Separator {
+    Translation { translation 5 2 0 }
+    File { name "scenegraph_part.iv" }
+  }
+  Separator {
+    Translation { translation 9 -2.5 0 }
+    Coordinate3 { point [ 1 1 0, 0 0 0, 1 0 0.5, 0 1 0.5 ] }
+    IndexedNurbsSurface {
+      numUControlPoints 2
+      numVControlPoints 2
+      coordIndex [ 1, 2, 3, 0 ]
+      uKnotVector [ 0, 0, 1, 1 ]
+      vKnotVector [ 0, 0, 1, 1 ]
+    }
+  }
+}

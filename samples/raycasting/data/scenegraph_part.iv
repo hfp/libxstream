@@ -1,0 +1,12 @@
+#Inventor V2.1 ascii
+
+# Part of scenegraph.iv (File node): a group of two tiles, one named and used again.
+Group {
+  BaseColor { rgb 0.7 0.6 0.2 }
+  DEF Tile IndexedFaceSet {
+    vertexProperty VertexProperty { vertex [ 0 0 0, 1 0 0, 1 1 0, 0 1 0 ] }
+    coordIndex [ 0, 1, 2, 3, -1 ]
+  }
+  Translation { translation 0 0 0.5 }
+  USE Tile
+}
