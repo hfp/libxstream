@@ -46,8 +46,9 @@ well. The last frame is written to
 - `RAYCASTING_PNG`: file name of the image, where `%i` (any `printf` format)
   writes every frame (empty: no image).
 - `RAYCASTING_PREVIEW`: columns of a preview printed in 24-bit color (0: none;
-  default: `COLUMNS` or 80 if the output is a terminal). `LIBXS_TERM=sixel`
-  shows it at full resolution where the terminal supports Sixel graphics.
+  default: `COLUMNS` or 80 if the output is a terminal). Where the terminal
+  reports Sixel graphics, the preview shows at full resolution instead
+  (`LIBXS_TERM=rgb24`: colored cells).
 - `RAYCASTING_VIDEO`: writes every frame as raw RGBA to a file or named pipe,
   or to the standard output (`-`), for a video player, e.g.:
 

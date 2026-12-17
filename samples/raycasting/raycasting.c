@@ -583,6 +583,7 @@ static int raycasting_show(const unsigned char image[], const size_t size[2], in
     memset(&term, 0, sizeof(term));
     term.columns = preview;
     term.rewind = *nrows;
+    term.mode = LIBXS_TERM_AUTO; /* Sixel where the terminal reports it */
     *nrows = libxs_term_write(stdout, size, NULL, RAYCASTING_RGBA, LIBXS_DATATYPE_U8, image, &term);
     if (0 > *nrows) result = EXIT_FAILURE;
   }
