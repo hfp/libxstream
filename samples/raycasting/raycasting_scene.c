@@ -17,8 +17,6 @@
 
 #define RAYCASTING_TOKEN 256
 #define RAYCASTING_DEPTH 64
-/* polygon of a mesh: vertices kept on the stack (more: allocated) */
-#define RAYCASTING_FACET 64
 /* triangle of a mesh is degenerate if its area is below this (relative to its longest edge squared) */
 #define RAYCASTING_SLIVER 1E-12
 /* quad of two triangles of a strip is planar if its fourth point is this close to the others' plane (relative) */
@@ -46,6 +44,8 @@
 #define RAYCASTING_NSHAPES 9
 /* units of Open Inventor (raycasting_units) */
 #define RAYCASTING_NUNITS 14
+/* bindings of materials and normals (raycasting_bindings): OVERALL (0) to PER_VERTEX_INDEXED (6), DEFAULT (7) */
+#define RAYCASTING_NBINDINGS 8
 
 
 typedef enum raycasting_node_t {
@@ -70,7 +70,10 @@ typedef enum raycasting_node_t {
   raycasting_node_units, /* Units */
   raycasting_node_basecolor, /* BaseColor: diffuse color of the material */
   raycasting_node_vprop, /* VertexProperty: its vertices are the coordinates */
-  raycasting_node_mesh /* FaceSet, IndexedFaceSet, TriangleStripSet, IndexedTriangleStripSet, or QuadMesh */
+  raycasting_node_mesh, /* FaceSet, IndexedFaceSet, TriangleStripSet, IndexedTriangleStripSet, or QuadMesh */
+  raycasting_node_normal, /* Normal */
+  raycasting_node_mbinding, /* MaterialBinding */
+  raycasting_node_nbinding /* NormalBinding */
 } raycasting_node_t;
 
 typedef struct raycasting_lexer_t {
@@ -107,6 +110,7 @@ typedef struct raycasting_frame_t {
   int pc_start, pc_count, nprof, pfirst, nprofiles; /* profile state (restored at the end of a Separator) */
   int which, nchild; /* Switch: whichChild; children seen */
   int count[3], origin, copy, mstart, nmatrix; /* Array: elements, origin; copy; MultipleCopy: matrices */
+  int nmat, nrm_start, nrm_count, mbind, nbind; /* appearance (restored at the end of a Separator) */
 } raycasting_frame_t;
 
 typedef struct raycasting_array_t {
@@ -127,7 +131,13 @@ typedef struct raycasting_parser_t {
   char filename[RAYCASTING_TOKEN]; /* of a File node */
   int depth, nmarks, nsources, maxsources, nuse, ninclude, binary, coord_start, coord_count, material, switchval, nu, nv;
   int indexed, mesh, mstart, mrows, mcols, reset, nfacets, ndegenerate, ninvalid; /* meshes (and IndexedNurbsSurface) */
-  int *facet, maxfacet; /* vertices of a polygon beyond RAYCASTING_FACET */
+  int *facet, maxfacet; /* ear clipping of a polygon: its vertices, and their neighbors */
+  int *run, maxrun, nrun; /* vertices of a polygon or strip: coordinates, normals, and materials (bound per vertex) */
+  raycasting_array_t normals, nindex, cindex; /* of Normal or VertexProperty; normalIndex, materialIndex */
+  int nmat, mreplay; /* materials of the current node (consecutive), and whether it is read again (no change) */
+  int nrm_start, nrm_count, mbind, nbind; /* normals, and bindings of materials and normals (raycasting_bindings) */
+  int mbe, nbe, face, part; /* bindings in effect for the mesh (normals: -1 if none), its current face and part */
+  int *corner, maxcorner, ncorner; /* corner attributes of every patch (scene->attribs), or -1 */
   const double* reparam;
   int elevate; /* degrees raised to 1, 3, 7, or 15, up to maxdeg (fewer versions of the kernel) */
   int maxdeg, nlower, lowered; /* higher degrees lowered to maxdeg (surfaces counted; lowered: the current one) */
@@ -168,6 +178,9 @@ static const char* const raycasting_unitnames[RAYCASTING_NUNITS] = {"METERS", "C
   "NAUTICAL_MILES"};
 static const double raycasting_unitsize[RAYCASTING_NUNITS] = {1, 1E-2, 1E-3, 1E-6, 1E-6, 1E-9, 1E-10, 1E3, 0.3048,
   0.0254, 0.0254 / 72, 0.9144, 1609.344, 1852};
+
+static const char* const raycasting_bindings[RAYCASTING_NBINDINGS] = {"OVERALL", "PER_PART", "PER_PART_INDEXED",
+  "PER_FACE", "PER_FACE_INDEXED", "PER_VERTEX", "PER_VERTEX_INDEXED", "DEFAULT"};
 
 
 static int raycasting_lex(raycasting_lexer_t* lex);
@@ -294,6 +307,7 @@ static int raycasting_material(raycasting_scene_t* scene)
     m[3] = m[4] = m[5] = 0.8f;
     m[6] = m[7] = m[8] = 0.0f;
     m[9] = 0.2f;
+    m[10] = m[11] = m[12] = m[13] = 0.0f; /* emissive color, transparency */
     result = scene->nmaterials++;
   }
   else result = -1;
@@ -1354,15 +1368,143 @@ static void raycasting_vertex(const raycasting_parser_t* parser, int k, double p
 }
 
 
-/* Patch of a triangle (degrees 1 and 1, the edge v = 1 collapsed to c), unless its area is negligible (noted unless strip). */
+/* Corner attributes of the patches so far: -1 (none) up to n patches. */
+static int raycasting_fill(raycasting_parser_t* parser, int n);
+static int raycasting_fill(raycasting_parser_t* parser, int n)
+{
+  int result = EXIT_SUCCESS;
+  if (parser->ncorner < n) {
+    result = raycasting_grow((void**)&parser->corner, &parser->maxcorner, parser->ncorner, n - parser->ncorner, sizeof(int));
+    for (; parser->ncorner < n && EXIT_SUCCESS == result; ++parser->ncorner) parser->corner[parser->ncorner] = -1;
+  }
+  return result;
+}
+
+
+/* Corner attributes (RAYCASTING_CORNERS floats) of a patch. */
+static int raycasting_corners(raycasting_parser_t* parser, raycasting_scene_t* scene, int patch, const float attribs[]);
+static int raycasting_corners(raycasting_parser_t* parser, raycasting_scene_t* scene, int patch, const float attribs[])
+{
+  int result = raycasting_grow(
+    (void**)&scene->attribs, &scene->maxattribs, scene->nattribs, RAYCASTING_CORNERS, sizeof(float));
+  if (EXIT_SUCCESS == result) result = raycasting_fill(parser, patch + 1);
+  if (EXIT_SUCCESS == result) {
+    memcpy(scene->attribs + scene->nattribs, attribs, sizeof(float) * RAYCASTING_CORNERS);
+    parser->corner[patch] = scene->nattribs;
+    scene->nattribs += RAYCASTING_CORNERS;
+  }
+  return result;
+}
+
+
+/**
+ * Index of the value bound (raycasting_bindings) at a vertex of the mesh: j in its index array, the pos-th vertex
+ * (indexed meshes), or coordinate k; or of the current face or part. own: indices of the binding (or none given).
+ */
+static int raycasting_bound(const raycasting_parser_t* parser, int binding, const raycasting_array_t* own, int j, int pos,
+  int k);
+static int raycasting_bound(const raycasting_parser_t* parser, int binding, const raycasting_array_t* own, int j, int pos,
+  int k)
+{
+  const int indexed = ('I' == parser->mesh || 'S' == parser->mesh);
+  const int given = (0 < own->size && !(1 == own->size && 0 > own->data[0])); /* [-1]: as the coordinates */
+  int result = -1;
+  if (0 == binding) result = 0;
+  else if (1 <= binding && 4 >= binding) {
+    const int at = (3 > binding ? parser->part : parser->face);
+    result = ((2 == binding || 4 == binding) && 0 != given) ? (at < own->size ? (int)own->data[at] : -1) : at;
+  }
+  else if (5 == binding) result = (0 != indexed ? pos : k);
+  else if (6 == binding) {
+    if (0 == indexed) result = k;
+    else if (0 != given) result = (j < own->size ? (int)own->data[j] : -1);
+    else result = (j < parser->mindex.size ? (int)parser->mindex.data[j] : -1);
+  }
+  return result;
+}
+
+
+/* Normal at of the normals, transformed as the points are (inverse transpose, orientation kept): zero if none. */
+static int raycasting_normal(const raycasting_parser_t* parser, int at, double normal[3]);
+static int raycasting_normal(const raycasting_parser_t* parser, int at, double normal[3])
+{
+  const double* const m = parser->xform;
+  const double* const n = parser->normals.data + 3 * ((size_t)parser->nrm_start + at);
+  double cof[9], det, len = 0;
+  int r;
+  for (r = 0; r < 3; ++r) { /* cofactors: cross product of the other two rows of A */
+    const double* const a = m + 4 * ((r + 1) % 3);
+    const double* const b = m + 4 * ((r + 2) % 3);
+    cof[3 * r + 0] = a[1] * b[2] - a[2] * b[1];
+    cof[3 * r + 1] = a[2] * b[0] - a[0] * b[2];
+    cof[3 * r + 2] = a[0] * b[1] - a[1] * b[0];
+  }
+  det = m[0] * cof[0] + m[1] * cof[1] + m[2] * cof[2];
+  for (r = 0; r < 3; ++r) {
+    normal[r] = (0 > det ? -1.0 : 1.0) * (cof[3 * r + 0] * n[0] + cof[3 * r + 1] * n[1] + cof[3 * r + 2] * n[2]);
+    len += normal[r] * normal[r];
+  }
+  len = sqrt(len);
+  for (r = 0; r < 3 && 0 < len; ++r) normal[r] /= len;
+  return (0 < len);
+}
+
+
+/**
+ * Patch of degrees 1 and 1 (net) whose corners are vertices of the run (positions, net order): its material
+ * and the attributes of its corners (normals, and colors bound per vertex) as bound.
+ */
+static int raycasting_emit(raycasting_parser_t* parser, raycasting_scene_t* scene, double net[], const int corner[4]);
+static int raycasting_emit(raycasting_parser_t* parser, raycasting_scene_t* scene, double net[], const int corner[4])
+{
+  const int* const vn = parser->run + parser->nrun;
+  const int* const vm = vn + parser->nrun;
+  const int material = parser->material, first = scene->npatches, mb = parser->mbe, nb = parser->nbe;
+  int result, k = -1, i, c;
+  if (1 <= mb && 4 >= mb) k = raycasting_bound(parser, mb, &parser->cindex, 0, 0, 0);
+  else if (5 <= mb) k = vm[corner[0]];
+  if (0 <= k) parser->material = material + LIBXS_MIN(k, parser->nmat - 1);
+  result = raycasting_place(parser, scene, net, 1, 1);
+  parser->material = material;
+  if (EXIT_SUCCESS == result && first < scene->npatches && (0 <= nb || 5 <= mb)) {
+    float attribs[RAYCASTING_CORNERS];
+    int normals = (0 <= nb);
+    memset(attribs, 0, sizeof(attribs));
+    for (i = 0; i < 4; ++i) {
+      if (0 != normals) {
+        const int at = (5 <= nb ? vn[corner[i]] : raycasting_bound(parser, nb, &parser->nindex, 0, 0, 0));
+        double normal[3];
+        normals = (0 <= at && at < parser->nrm_count && 0 != raycasting_normal(parser, at, normal));
+        for (c = 0; c < 3 && 0 != normals; ++c) attribs[2 + 3 * i + c] = (float)normal[c];
+      }
+      if (5 <= mb) {
+        const int m = material + LIBXS_CLMP(vm[corner[i]], 0, parser->nmat - 1);
+        for (c = 0; c < 3; ++c) attribs[14 + 3 * i + c] = scene->materials[RAYCASTING_MATERIAL * m + 3 + c];
+      }
+    }
+    attribs[0] = (float)normals;
+    attribs[1] = (5 <= mb ? 1.0f : 0.0f);
+    if (0 != normals || 5 <= mb) result = raycasting_corners(parser, scene, first, attribs);
+  }
+  return result;
+}
+
+
+/**
+ * Patch of a triangle (degrees 1 and 1, the edge v = 1 collapsed to c) of vertices of the run (positions),
+ * unless its area is negligible (noted unless strip).
+ */
 static int raycasting_triangle(raycasting_parser_t* parser, raycasting_scene_t* scene, int a, int b, int c, int strip);
 static int raycasting_triangle(raycasting_parser_t* parser, raycasting_scene_t* scene, int a, int b, int c, int strip)
 {
   double net[4 * RAYCASTING_POINT], x[3][3], e[2][3], n[3], area, edge = 0;
-  int result = EXIT_SUCCESS, i, k;
-  raycasting_vertex(parser, a, net + 0 * RAYCASTING_POINT, x[0]);
-  raycasting_vertex(parser, b, net + 1 * RAYCASTING_POINT, x[1]);
-  raycasting_vertex(parser, c, net + 2 * RAYCASTING_POINT, x[2]);
+  int result = EXIT_SUCCESS, corner[4], i, k;
+  corner[0] = a;
+  corner[1] = b;
+  corner[2] = corner[3] = c;
+  raycasting_vertex(parser, parser->run[a], net + 0 * RAYCASTING_POINT, x[0]);
+  raycasting_vertex(parser, parser->run[b], net + 1 * RAYCASTING_POINT, x[1]);
+  raycasting_vertex(parser, parser->run[c], net + 2 * RAYCASTING_POINT, x[2]);
   memcpy(net + 3 * RAYCASTING_POINT, net + 2 * RAYCASTING_POINT, sizeof(double) * RAYCASTING_POINT);
   for (i = 0; i < 2; ++i) {
     for (k = 0; k < 3; ++k) e[i][k] = x[i + 1][k] - x[0][k];
@@ -1377,7 +1519,7 @@ static int raycasting_triangle(raycasting_parser_t* parser, raycasting_scene_t* 
     edge = LIBXS_MAX(edge, d);
   }
   if (RAYCASTING_SLIVER * edge < area && 0 < net[3] && 0 < net[RAYCASTING_POINT + 3] && 0 < net[2 * RAYCASTING_POINT + 3]) {
-    result = raycasting_place(parser, scene, net, 1, 1);
+    result = raycasting_emit(parser, scene, net, corner);
   }
   else if (0 == strip) ++parser->ndegenerate; /* strips join by repeated vertices */
   return result;
@@ -1428,18 +1570,19 @@ static int raycasting_convex(const double x[12])
 }
 
 
-/* Patch of a convex quad a, b, c, d (degrees 1 and 1): corners in order. */
+/* Patch of a convex quad a, b, c, d (degrees 1 and 1) of vertices of the run (positions): corners in order. */
 static int raycasting_quad(raycasting_parser_t* parser, raycasting_scene_t* scene, int a, int b, int c, int d);
 static int raycasting_quad(raycasting_parser_t* parser, raycasting_scene_t* scene, int a, int b, int c, int d)
 {
   double net[4 * RAYCASTING_POINT], x[3];
-  int result = EXIT_SUCCESS;
-  raycasting_vertex(parser, a, net + 0 * RAYCASTING_POINT, x);
-  raycasting_vertex(parser, b, net + 1 * RAYCASTING_POINT, x);
-  raycasting_vertex(parser, d, net + 2 * RAYCASTING_POINT, x);
-  raycasting_vertex(parser, c, net + 3 * RAYCASTING_POINT, x);
+  int result = EXIT_SUCCESS, corner[4], i;
+  corner[0] = a;
+  corner[1] = b;
+  corner[2] = d;
+  corner[3] = c;
+  for (i = 0; i < 4; ++i) raycasting_vertex(parser, parser->run[corner[i]], net + i * RAYCASTING_POINT, x);
   if (0 < net[3] && 0 < net[RAYCASTING_POINT + 3] && 0 < net[2 * RAYCASTING_POINT + 3] && 0 < net[3 * RAYCASTING_POINT + 3]) {
-    result = raycasting_place(parser, scene, net, 1, 1);
+    result = raycasting_emit(parser, scene, net, corner);
   }
   else ++parser->ndegenerate;
   return result;
@@ -1447,11 +1590,11 @@ static int raycasting_quad(raycasting_parser_t* parser, raycasting_scene_t* scen
 
 
 /**
- * Patches of a polygon (n vertices v of the coordinates): repeated points dropped, a convex quad as is,
+ * Patches of a polygon (the n vertices of the run), one face: repeated points dropped, a convex quad as is,
  * otherwise triangles by ear clipping in the plane of its normal (a fan if no ear remains).
  */
-static int raycasting_facet(raycasting_parser_t* parser, raycasting_scene_t* scene, const int v[], int n);
-static int raycasting_facet(raycasting_parser_t* parser, raycasting_scene_t* scene, const int v[], int n)
+static int raycasting_facet(raycasting_parser_t* parser, raycasting_scene_t* scene, int n);
+static int raycasting_facet(raycasting_parser_t* parser, raycasting_scene_t* scene, int n)
 {
   double p[RAYCASTING_POINT], *x = NULL;
   int result = raycasting_grow((void**)&parser->work.data, &parser->work.capacity, 0, 3 * n, sizeof(double));
@@ -1465,8 +1608,8 @@ static int raycasting_facet(raycasting_parser_t* parser, raycasting_scene_t* sce
     next = w + n;
     prev = next + n;
     for (i = 0; i < n; ++i) { /* points in space, consecutive repetitions dropped */
-      raycasting_vertex(parser, v[i], p, x + 3 * m);
-      if (0 == m || 0 != memcmp(x + 3 * m, x + 3 * (m - 1), sizeof(double) * 3)) w[m++] = v[i];
+      raycasting_vertex(parser, parser->run[i], p, x + 3 * m);
+      if (0 == m || 0 != memcmp(x + 3 * m, x + 3 * (m - 1), sizeof(double) * 3)) w[m++] = i;
     }
     while (1 < m && 0 == memcmp(x + 3 * (m - 1), x, sizeof(double) * 3)) --m;
     ++parser->nfacets;
@@ -1509,22 +1652,28 @@ static int raycasting_facet(raycasting_parser_t* parser, raycasting_scene_t* sce
       result = raycasting_triangle(parser, scene, w[at], w[i], w[next[i]], 0);
     }
   }
+  ++parser->face;
   return result;
 }
 
 
-/* Patches of a triangle strip (n vertices v): two triangles as one quad if planar and convex, otherwise triangles. */
-static int raycasting_strip(raycasting_parser_t* parser, raycasting_scene_t* scene, const int v[], int n);
-static int raycasting_strip(raycasting_parser_t* parser, raycasting_scene_t* scene, const int v[], int n)
+/**
+ * Patches of a triangle strip (the n vertices of the run), a face per triangle: two triangles as one quad if
+ * planar and convex (and not bound per face), otherwise triangles.
+ */
+static int raycasting_strip(raycasting_parser_t* parser, raycasting_scene_t* scene, int n);
+static int raycasting_strip(raycasting_parser_t* parser, raycasting_scene_t* scene, int n)
 {
+  const int face = parser->face, perface = (3 == parser->mbe || 4 == parser->mbe || 3 == parser->nbe || 4 == parser->nbe);
   int result = EXIT_SUCCESS, i = 0;
   while (i + 2 < n && EXIT_SUCCESS == result) {
     int quad = 0;
-    if (i + 3 < n) { /* a, b, d, c of the strip a, b, c, d */
+    parser->face = face + i;
+    if (i + 3 < n && 0 == perface) { /* a, b, d, c of the strip a, b, c, d */
       const int order[4] = {0, 1, 3, 2};
       double p[RAYCASTING_POINT], x[12], e[3][3], normal[3], len = 0, dist = 0, diag = 0;
       int k, c;
-      for (k = 0; k < 4; ++k) raycasting_vertex(parser, v[i + order[k]], p, x + 3 * k);
+      for (k = 0; k < 4; ++k) raycasting_vertex(parser, parser->run[i + order[k]], p, x + 3 * k);
       for (k = 0; k < 3; ++k) {
         for (c = 0; c < 3; ++c) e[k][c] = x[3 * (k + 1) + c] - x[c];
       }
@@ -1539,38 +1688,45 @@ static int raycasting_strip(raycasting_parser_t* parser, raycasting_scene_t* sce
       quad = (0 < len && fabs(dist) <= RAYCASTING_PLANAR * sqrt(len * diag) && 0 != raycasting_convex(x));
     }
     if (0 != quad) {
-      result = raycasting_quad(parser, scene, v[i], v[i + 1], v[i + 3], v[i + 2]);
+      result = raycasting_quad(parser, scene, i, i + 1, i + 3, i + 2);
       i += 2;
     }
     else {
-      result = raycasting_triangle(parser, scene, v[i], v[i + 1], v[i + 2], 1);
+      result = raycasting_triangle(parser, scene, i, i + 1, i + 2, 1);
       ++i;
     }
   }
+  parser->face = face + LIBXS_MAX(n - 2, 0);
   return result;
 }
 
 
-/* Polygon or strip of n vertices: the indices given (index), or consecutive ones from start. */
+/**
+ * Polygon or strip of n vertices: the indices given (index, at j of the index array, pos vertices before it),
+ * or consecutive ones from start. The run keeps their coordinates, and their normals and materials as bound.
+ */
 static int raycasting_run(raycasting_parser_t* parser, raycasting_scene_t* scene, const double index[], int start, int n,
-  int strip);
+  int strip, int j, int pos);
 static int raycasting_run(raycasting_parser_t* parser, raycasting_scene_t* scene, const double index[], int start, int n,
-  int strip)
+  int strip, int j, int pos)
 {
-  int local[RAYCASTING_FACET], *v = local, result = EXIT_SUCCESS, valid = (0 < n), i;
-  if (RAYCASTING_FACET < n) {
-    v = (int*)malloc(sizeof(int) * n);
-    if (NULL == v) result = EXIT_FAILURE;
-  }
+  int result = raycasting_grow((void**)&parser->run, &parser->maxrun, 0, 3 * LIBXS_MAX(n, 1), sizeof(int));
+  int valid = (0 < n), i;
   for (i = 0; i < n && 0 != valid && EXIT_SUCCESS == result; ++i) {
-    v[i] = (NULL != index ? (int)index[i] : start + i);
-    valid = (0 <= v[i] && v[i] < parser->coord_count);
+    int* const v = parser->run + i;
+    v[0] = (NULL != index ? (int)index[i] : start + i);
+    valid = (0 <= v[0] && v[0] < parser->coord_count);
+    v[n] = raycasting_bound(parser, parser->nbe, &parser->nindex, j + i, pos + i, v[0]);
+    v[2 * n] = raycasting_bound(parser, parser->mbe, &parser->cindex, j + i, pos + i, v[0]);
   }
   if (EXIT_SUCCESS == result && 0 != valid) {
-    result = (0 != strip ? raycasting_strip(parser, scene, v, n) : raycasting_facet(parser, scene, v, n));
+    parser->nrun = n;
+    result = (0 != strip ? raycasting_strip(parser, scene, n) : raycasting_facet(parser, scene, n));
   }
-  else if (EXIT_SUCCESS == result && 0 < n) ++parser->ninvalid;
-  if (local != v) free(v);
+  else if (EXIT_SUCCESS == result && 0 < n) {
+    parser->face += (0 != strip ? LIBXS_MAX(n - 2, 0) : 1);
+    ++parser->ninvalid;
+  }
   return result;
 }
 
@@ -1580,34 +1736,41 @@ static int raycasting_mesh(raycasting_parser_t* parser, raycasting_scene_t* scen
 static int raycasting_mesh(raycasting_parser_t* parser, raycasting_scene_t* scene)
 {
   const double* const index = parser->mindex.data;
-  const int first = scene->npatches, nindex = parser->mindex.size;
+  const int first = scene->npatches, nindex = parser->mindex.size, indexed = ('I' == parser->mesh || 'S' == parser->mesh);
   int result = EXIT_SUCCESS, i, j;
   parser->lowered = 0;
-  if ('I' == parser->mesh || 'S' == parser->mesh) { /* runs of indices, each ended by -1 */
+  parser->mbe = ((7 == parser->mbind || 1 >= parser->nmat) ? 0 : parser->mbind); /* DEFAULT: OVERALL */
+  parser->nbe = (0 >= parser->nrm_count ? -1 : (7 == parser->nbind ? (0 != indexed ? 6 : 5) : parser->nbind));
+  if (0 != indexed) { /* runs of indices, each ended by -1 */
+    int pos = 0;
     for (i = 0; i < nindex && EXIT_SUCCESS == result; i = j + 1) {
       for (j = i; j < nindex && 0 <= index[j]; ++j);
-      result = raycasting_run(parser, scene, index + i, 0, j - i, 'S' == parser->mesh);
+      result = raycasting_run(parser, scene, index + i, 0, j - i, 'S' == parser->mesh, i, pos);
+      pos += j - i;
+      ++parser->part;
     }
   }
   else if ('F' == parser->mesh || 'T' == parser->mesh) { /* numVertices of each run (-1: the rest) from startIndex */
     int start = parser->mstart;
     for (i = 0; i < LIBXS_MAX(nindex, 1) && EXIT_SUCCESS == result; ++i) {
       const int n = ((0 < nindex && 0 <= index[i]) ? (int)index[i] : parser->coord_count - start);
-      result = raycasting_run(parser, scene, NULL, start, n, 'T' == parser->mesh);
+      result = raycasting_run(parser, scene, NULL, start, n, 'T' == parser->mesh, 0, 0);
       start += n;
+      ++parser->part;
     }
   }
-  else { /* QuadMesh: verticesPerColumn rows of verticesPerRow vertices from startIndex */
+  else { /* QuadMesh: verticesPerColumn rows of verticesPerRow vertices from startIndex, a part per row */
     const int s = parser->mstart, nr = parser->mrows, nc = parser->mcols;
     if (0 <= s && s + nr * nc <= parser->coord_count) {
       for (j = 0; j + 1 < nr && EXIT_SUCCESS == result; ++j) {
+        parser->part = j;
         for (i = 0; i + 1 < nc && EXIT_SUCCESS == result; ++i) {
-          int v[4];
+          double v[4];
           v[0] = s + j * nc + i;
           v[1] = v[0] + 1;
           v[2] = v[0] + nc + 1;
           v[3] = v[0] + nc;
-          result = raycasting_facet(parser, scene, v, 4);
+          result = raycasting_run(parser, scene, v, 0, 4, 0, 0, 0);
         }
       }
     }
@@ -1862,6 +2025,11 @@ static void raycasting_save(const raycasting_parser_t* parser, raycasting_frame_
   frame->nprof = parser->nprof;
   frame->pfirst = parser->pfirst;
   frame->nprofiles = parser->profiles.size;
+  frame->nmat = parser->nmat;
+  frame->nrm_start = parser->nrm_start;
+  frame->nrm_count = parser->nrm_count;
+  frame->mbind = parser->mbind;
+  frame->nbind = parser->nbind;
 }
 
 
@@ -1879,6 +2047,11 @@ static void raycasting_restore(raycasting_parser_t* parser, const raycasting_fra
   parser->nprof = frame->nprof; /* profiles of the Separator are gone */
   parser->pfirst = frame->pfirst;
   parser->profiles.size = frame->nprofiles;
+  parser->nmat = frame->nmat;
+  parser->nrm_start = frame->nrm_start;
+  parser->nrm_count = frame->nrm_count;
+  parser->mbind = frame->mbind;
+  parser->nbind = frame->nbind;
 }
 
 
@@ -1976,6 +2149,102 @@ static int raycasting_bits(raycasting_parser_t* parser, const char* const words[
     next = ((0 != list && NULL == strchr(token, ')')) ? raycasting_lex(&parser->lex) : 0);
   }
   if (0 != list && 0 != next) result = EXIT_FAILURE;
+  return result;
+}
+
+
+/**
+ * Values of a field of the current material node (width floats each, at slot of its records): more values make
+ * more materials (consecutive, copies of the last), fewer repeat their last. Read again (USE): only counted.
+ */
+static int raycasting_mvalues(raycasting_parser_t* parser, raycasting_scene_t* scene, int slot, int width);
+static int raycasting_mvalues(raycasting_parser_t* parser, raycasting_scene_t* scene, int slot, int width)
+{
+  int result = raycasting_values(parser, width, NULL), i, c;
+  const int n = parser->values.size / width;
+  if (EXIT_SUCCESS == result && 0 < n) {
+    if (0 == parser->mreplay) {
+      while (parser->nmat < n && parser->material + parser->nmat == scene->nmaterials && EXIT_SUCCESS == result) {
+        const int material = raycasting_material(scene);
+        if (0 < material) {
+          memcpy(scene->materials + RAYCASTING_MATERIAL * material,
+            scene->materials + RAYCASTING_MATERIAL * (material - 1), sizeof(float) * RAYCASTING_MATERIAL);
+          ++parser->nmat;
+        }
+        else result = EXIT_FAILURE;
+      }
+      for (i = 0; i < parser->nmat && EXIT_SUCCESS == result; ++i) {
+        float* const m = scene->materials + RAYCASTING_MATERIAL * (parser->material + i);
+        const double* const v = parser->values.data + (size_t)width * LIBXS_MIN(i, n - 1);
+        for (c = 0; c < width; ++c) m[slot + c] = (float)v[c];
+      }
+    }
+    else parser->nmat = LIBXS_MAX(parser->nmat, n);
+  }
+  return result;
+}
+
+
+/* Colors of a VertexProperty (orderedRGBA, 0xRRGGBBAA): materials as the current one, diffuse and transparency. */
+static int raycasting_rgba(raycasting_parser_t* parser, raycasting_scene_t* scene);
+static int raycasting_rgba(raycasting_parser_t* parser, raycasting_scene_t* scene)
+{
+  int result = raycasting_values(parser, 1, NULL);
+  const int n = parser->values.size;
+  if (EXIT_SUCCESS == result && 0 < n) {
+    const int current = parser->material;
+    int known = 0, i, c;
+    const int base = raycasting_known(parser, scene, &known);
+    for (i = 0; i < n && 0 <= base && 0 == known && EXIT_SUCCESS == result; ++i) { /* consecutive */
+      const int material = (0 == i ? base : raycasting_material(scene));
+      if (0 <= material) {
+        const unsigned long rgba = (unsigned long)parser->values.data[i];
+        float* const m = scene->materials + RAYCASTING_MATERIAL * material;
+        memcpy(m, scene->materials + RAYCASTING_MATERIAL * current, sizeof(float) * RAYCASTING_MATERIAL);
+        for (c = 0; c < 3; ++c) m[3 + c] = (float)((rgba >> (24 - 8 * c)) & 0xFF) / 255.0f;
+        m[13] = 1.0f - (float)(rgba & 0xFF) / 255.0f;
+      }
+      else result = EXIT_FAILURE;
+    }
+    if (0 <= base) {
+      parser->material = base;
+      parser->nmat = n;
+    }
+    else result = EXIT_FAILURE;
+  }
+  return result;
+}
+
+
+/* Normals of a Normal node or VertexProperty. */
+static int raycasting_normals(raycasting_parser_t* parser);
+static int raycasting_normals(raycasting_parser_t* parser)
+{
+  int result = raycasting_values(parser, 3, NULL), i;
+  if (EXIT_SUCCESS == result) {
+    parser->nrm_start = parser->normals.size / 3;
+    parser->nrm_count = parser->values.size / 3;
+    for (i = 0; i < 3 * parser->nrm_count && EXIT_SUCCESS == result; ++i) {
+      result = raycasting_array_push(&parser->normals, parser->values.data[i]);
+    }
+  }
+  return result;
+}
+
+
+/* Binding named by the next word (raycasting_bindings), DEFAULT if not known. */
+static int raycasting_binding(raycasting_parser_t* parser, int* binding);
+static int raycasting_binding(raycasting_parser_t* parser, int* binding)
+{
+  int result = EXIT_SUCCESS, i;
+  if ('w' == raycasting_lex(&parser->lex)) {
+    *binding = RAYCASTING_NBINDINGS - 1;
+    for (i = 0; i < RAYCASTING_NBINDINGS; ++i) {
+      if (0 == strcmp(raycasting_bindings[i], parser->lex.token)) *binding = i;
+    }
+    if (0 == strcmp("NONE", parser->lex.token)) *binding = 0; /* Open Inventor 1 */
+  }
+  else result = EXIT_FAILURE;
   return result;
 }
 
@@ -2083,22 +2352,36 @@ static int raycasting_field(raycasting_parser_t* parser, raycasting_scene_t* sce
     }
   }
   else if (raycasting_node_material == kind) {
-    float* const m = scene->materials + parser->material * RAYCASTING_MATERIAL;
-    const char* const fields[] = {"ambientColor", "diffuseColor", "specularColor", "shininess"};
-    for (i = 0; i < 4; ++i) {
-      if (0 == strcmp(fields[i], name)) {
-        const int n = (3 > i ? 3 : 1);
-        result = raycasting_values(parser, n, NULL);
-        for (c = 0; c < n && c < parser->values.size && EXIT_SUCCESS == result; ++c) {
-          m[3 * i + c] = (float)parser->values.data[c];
-        }
-      }
+    const char* const fields[] = {"ambientColor", "diffuseColor", "specularColor", "shininess", "emissiveColor",
+      "transparency"};
+    const int slot[] = {0, 3, 6, 9, 10, 13};
+    for (i = 0; i < 6; ++i) {
+      if (0 == strcmp(fields[i], name)) result = raycasting_mvalues(parser, scene, slot[i], (3 == i || 5 == i) ? 1 : 3);
     }
   }
-  else if (raycasting_node_basecolor == kind && 0 == strcmp("rgb", name)) {
-    float* const m = scene->materials + parser->material * RAYCASTING_MATERIAL;
-    result = raycasting_values(parser, 3, NULL);
-    for (c = 0; c < 3 && c < parser->values.size && EXIT_SUCCESS == result; ++c) m[3 + c] = (float)parser->values.data[c];
+  else if (raycasting_node_basecolor == kind && 0 == strcmp("rgb", name)) result = raycasting_mvalues(parser, scene, 3, 3);
+  else if ((raycasting_node_normal == kind && 0 == strcmp("vector", name))
+           || (raycasting_node_vprop == kind && 0 == strcmp("normal", name)))
+  {
+    result = raycasting_normals(parser);
+  }
+  else if ((raycasting_node_mbinding == kind || raycasting_node_nbinding == kind) && 0 == strcmp("value", name)) {
+    result = raycasting_binding(parser, raycasting_node_mbinding == kind ? &parser->mbind : &parser->nbind);
+  }
+  else if (raycasting_node_vprop == kind && 0 == strcmp("materialBinding", name)) {
+    result = raycasting_binding(parser, &parser->mbind);
+  }
+  else if (raycasting_node_vprop == kind && 0 == strcmp("normalBinding", name)) {
+    result = raycasting_binding(parser, &parser->nbind);
+  }
+  else if (raycasting_node_vprop == kind && 0 == strcmp("orderedRGBA", name)) result = raycasting_rgba(parser, scene);
+  else if (raycasting_node_mesh == kind && (0 == strcmp("normalIndex", name) || 0 == strcmp("materialIndex", name))) {
+    raycasting_array_t* const dst = ('n' == name[0] ? &parser->nindex : &parser->cindex);
+    result = raycasting_values(parser, 1, NULL);
+    dst->size = 0;
+    for (i = 0; i < parser->values.size && EXIT_SUCCESS == result; ++i) {
+      result = raycasting_array_push(dst, parser->values.data[i]);
+    }
   }
   else if (raycasting_node_switch == kind && 0 == strcmp("whichChild", name)) {
     result = raycasting_values(parser, 1, NULL);
@@ -2318,13 +2601,20 @@ static int raycasting_node(raycasting_parser_t* parser, raycasting_scene_t* scen
     {
       frame->kind = raycasting_node_mesh;
       parser->mesh = ('F' == name[0] ? 'F' : ('Q' == name[0] ? 'Q' : ('T' == name[0] ? 'T' : ('F' == name[7] ? 'I' : 'S'))));
-      parser->mindex.size = parser->mstart = 0;
+      parser->mindex.size = parser->mstart = parser->nindex.size = parser->cindex.size = 0;
       parser->mrows = parser->mcols = 1;
+      parser->face = parser->part = 0;
       ++scene->nfile;
     }
     else if (0 == strcmp("Coordinate3", name)) frame->kind = raycasting_node_coord3;
     else if (0 == strcmp("Coordinate4", name)) frame->kind = raycasting_node_coord4;
     else if (0 == strcmp("VertexProperty", name)) frame->kind = raycasting_node_vprop;
+    else if (0 == strcmp("Normal", name)) frame->kind = raycasting_node_normal;
+    else if (0 == strcmp("MaterialBinding", name) || 0 == strcmp("NormalBinding", name)) {
+      frame->kind = ('M' == name[0] ? raycasting_node_mbinding : raycasting_node_nbinding);
+      if ('M' == name[0]) parser->mbind = RAYCASTING_NBINDINGS - 1; /* DEFAULT */
+      else parser->nbind = RAYCASTING_NBINDINGS - 1;
+    }
     else if (0 == strcmp("NurbsSurface", name) || 0 == strcmp("IndexedNurbsSurface", name)) {
       frame->kind = raycasting_node_nurbs;
       parser->nu = parser->nv = parser->uknots.size = parser->vknots.size = parser->mindex.size = 0;
@@ -2343,6 +2633,8 @@ static int raycasting_node(raycasting_parser_t* parser, raycasting_scene_t* scen
             sizeof(float) * RAYCASTING_MATERIAL);
         }
         parser->material = material;
+        parser->nmat = 1;
+        parser->mreplay = known; /* known materials keep their values */
       }
       else result = EXIT_FAILURE;
     }
@@ -2381,8 +2673,14 @@ static int raycasting_close(raycasting_parser_t* parser, raycasting_scene_t* sce
       else if (raycasting_node_shape == frame->kind) result = raycasting_shape(parser, scene);
       else if (raycasting_node_mesh == frame->kind) {
         result = raycasting_mesh(parser, scene);
-        parser->coord_start = frame->coord_start; /* coordinates of its VertexProperty are gone */
+        parser->coord_start = frame->coord_start; /* coordinates, normals, and colors of its VertexProperty are gone */
         parser->coord_count = frame->coord_count;
+        parser->material = frame->material;
+        parser->nmat = frame->nmat;
+        parser->nrm_start = frame->nrm_start;
+        parser->nrm_count = frame->nrm_count;
+        parser->mbind = frame->mbind;
+        parser->nbind = frame->nbind;
       }
       else if (raycasting_node_profile == frame->kind) result = raycasting_profile(parser);
       else if (raycasting_node_xform == frame->kind) raycasting_xform_node(parser);
@@ -2503,11 +2801,14 @@ static int raycasting_palette(raycasting_scene_t* scene, const int surface[], in
     {0.82f, 0.74f, 0.52f}, {0.48f, 0.50f, 0.60f}, {0.72f, 0.38f, 0.32f}, {0.30f, 0.62f, 0.62f}, {0.58f, 0.42f, 0.62f}};
   const int ncolors = (int)(sizeof(colors) / sizeof(*colors));
   int result = EXIT_SUCCESS, black = 1, p, k, c;
-  for (p = 0; p < scene->npatches && 0 != black; ++p) { /* ambient, diffuse, and specular color */
+  for (p = 0; p < scene->npatches && 0 != black; ++p) { /* ambient, diffuse, specular, and emissive color */
     const float* const m = scene->materials + RAYCASTING_MATERIAL * scene->patches[RAYCASTING_PATCH * p + 3];
-    for (k = 0; k < 9; ++k) {
-      if (0.02f < m[k]) black = 0;
+    for (k = 0; k < 13; ++k) {
+      if (9 != k && 0.02f < m[k]) black = 0;
     }
+  }
+  for (p = 0; p < scene->nattribs && 0 != black; p += RAYCASTING_CORNERS) { /* colors per vertex */
+    if (0 != scene->attribs[p + 1]) black = 0;
   }
   if (1 == palette || (0 != palette && 0 != black)) {
     const int base = scene->nmaterials, n = (1 == palette ? ncolors : 1);
@@ -2526,6 +2827,7 @@ static int raycasting_palette(raycasting_scene_t* scene, const int surface[], in
     for (p = 0; p < scene->npatches && EXIT_SUCCESS == result; ++p) {
       scene->patches[RAYCASTING_PATCH * p + 3] = base + surface[p] % n;
     }
+    for (p = 0; p < scene->nattribs; p += RAYCASTING_CORNERS) scene->attribs[p + 1] = 0; /* colors replaced */
     if (EXIT_SUCCESS == result && 1 != palette) {
       fprintf(stderr, "WARN: materials of \"%s\" are black, gray instead (RAYCASTING_PALETTE=0: as given)\n", filename);
     }
@@ -2562,6 +2864,8 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
     parser->repair = repair;
     parser->trim = trim;
     parser->material = raycasting_material(scene);
+    parser->nmat = 1;
+    parser->mbind = parser->nbind = RAYCASTING_NBINDINGS - 1; /* DEFAULT */
     parser->units = 1;
     parser->switchval = -1;
     raycasting_xform_affine(parser->xform, NULL, NULL);
@@ -2604,7 +2908,15 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
       parser->ntrimskip, filename);
   }
   if (EXIT_SUCCESS == result && 0 == scene->npatches) result = EXIT_FAILURE;
-  if (EXIT_SUCCESS == result) result = raycasting_palette(scene, parser->surface, palette, filename);
+  if (EXIT_SUCCESS == result) result = raycasting_fill(parser, scene->npatches); /* corner attributes of every patch */
+  if (EXIT_SUCCESS == result) {
+    scene->corner = parser->corner;
+    parser->corner = NULL;
+    result = raycasting_palette(scene, parser->surface, palette, filename);
+  }
+  for (i = 0; i < scene->npatches && EXIT_SUCCESS == result && 0 == scene->transparent; ++i) {
+    scene->transparent = (0 < scene->materials[RAYCASTING_MATERIAL * scene->patches[RAYCASTING_PATCH * i + 3] + 13]);
+  }
   if (EXIT_SUCCESS == result) { /* ledger: every surface of the file read, skipped, or without patches */
     int n = 0;
     scene->surface = parser->surface;
@@ -2638,6 +2950,11 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
     free(parser->mindex.data);
     free(parser->work.data);
     free(parser->facet);
+    free(parser->run);
+    free(parser->normals.data);
+    free(parser->nindex.data);
+    free(parser->cindex.data);
+    free(parser->corner);
     for (i = 0; i < parser->nsources; ++i) {
       free(parser->sources[i].text);
       free(parser->sources[i].path);
@@ -2657,6 +2974,8 @@ void raycasting_scene_release(raycasting_scene_t* scene)
     free(scene->points);
     free(scene->patches);
     free(scene->materials);
+    free(scene->corner);
+    free(scene->attribs);
     free(scene->curves);
     free(scene->tcurve);
     free(scene->trims);

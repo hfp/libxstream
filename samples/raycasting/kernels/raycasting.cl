@@ -84,10 +84,6 @@
 #if !defined(RAYCASTING_MERGE)
 # define RAYCASTING_MERGE 1E-4f
 #endif
-/* opacity of every intersection when more than the nearest is kept (front to back) */
-#if !defined(RAYCASTING_ALPHA)
-# define RAYCASTING_ALPHA 0.5f
-#endif
 /* box: least x, y, z, then largest x, y, z; node of a tree: nodes after its subtree (octants), items, axis, right */
 #if !defined(RAYCASTING_BOX)
 # define RAYCASTING_BOX 6
@@ -1908,15 +1904,20 @@ kernel void raycasting_resolve(global float* restrict info, global float* restri
 #endif /*!defined(RAYCASTING_SHADING)*/
 
 
-/* Color of a root (u, v) of candidate c (innet: within its net, else of the patch): Phong shading, two-sided. */
+/**
+ * Color and opacity of a root (u, v) of candidate c (innet: within its net, else of the patch): Phong shading,
+ * two-sided. A patch with corner attributes (one candidate) interpolates their normals and colors.
+ */
 inline void raycasting_color(global const float* restrict points, global const int* restrict patches,
   global const float* restrict materials, global const int* restrict patch, global const float* restrict nets,
-  global const int* restrict first, global const float* restrict frame, const float* eye, const float* dir, int c,
-  float u, float v, int innet, float* color)
+  global const int* restrict first, global const float* restrict frame, global const int* restrict corner,
+  global const float* restrict attribs, const float* eye, const float* dir, int c, float u, float v, int innet,
+  float* color, float* opacity)
 {
   global const int* restrict const p = patches + 4 * patch[c];
-  global const float* restrict const m = materials + 10 * p[3];
-  float s[4], su[4], sv[4], nrm[3], light[3], hdir[3], view[3], pu[3], pv[3], diff, spec;
+  global const float* restrict const m = materials + 14 * p[3];
+  const int a = corner[patch[c]];
+  float s[4], su[4], sv[4], nrm[3], light[3], hdir[3], view[3], pu[3], pv[3], dc[3], diff, spec, side;
   int k;
   bezier_patch(0 == innet ? (points + 4 * p[0]) : (nets + first[c]), p[1], p[2], 4, u, v, s, su, sv);
   UNROLL_FORCE(3) for (k = 0; k < 3; ++k) { /* tangents of X/W, times W */
@@ -1927,9 +1928,23 @@ inline void raycasting_color(global const float* restrict points, global const i
   raycasting_normalize(nrm);
   UNROLL_FORCE(3) for (k = 0; k < 3; ++k) view[k] = -dir[k];
   raycasting_normalize(view);
-  if (0.0f > raycasting_dot(nrm, view)) {
-    UNROLL_FORCE(3) for (k = 0; k < 3; ++k) nrm[k] = -nrm[k];
+  side = (0.0f > raycasting_dot(nrm, view) ? -1.0f : 1.0f); /* the side toward the eye */
+  UNROLL_FORCE(3) for (k = 0; k < 3; ++k) dc[k] = m[3 + k];
+  if (0 <= a) { /* corners: bilinear in (u, v) */
+    global const float* restrict const q = attribs + a;
+    const float w0 = (1.0f - u) * (1.0f - v), w1 = u * (1.0f - v), w2 = (1.0f - u) * v, w3 = u * v;
+    if (0.0f != q[0]) {
+      float n[3];
+      UNROLL_FORCE(3) for (k = 0; k < 3; ++k) n[k] = w0 * q[2 + k] + w1 * q[5 + k] + w2 * q[8 + k] + w3 * q[11 + k];
+      raycasting_normalize(n);
+      if (0.0f > raycasting_dot(n, nrm)) side = -side; /* on the side of the surface's normal */
+      UNROLL_FORCE(3) for (k = 0; k < 3; ++k) nrm[k] = n[k];
+    }
+    if (0.0f != q[1]) {
+      UNROLL_FORCE(3) for (k = 0; k < 3; ++k) dc[k] = w0 * q[14 + k] + w1 * q[17 + k] + w2 * q[20 + k] + w3 * q[23 + k];
+    }
   }
+  UNROLL_FORCE(3) for (k = 0; k < 3; ++k) nrm[k] *= side;
   UNROLL_FORCE(3) for (k = 0; k < 3; ++k) light[k] = view[k] + 0.5f * frame[6 + k] - 0.3f * frame[3 + k];
   raycasting_normalize(light);
   UNROLL_FORCE(3) for (k = 0; k < 3; ++k) hdir[k] = light[k] + view[k];
@@ -1938,25 +1953,27 @@ inline void raycasting_color(global const float* restrict points, global const i
   diff = (0.0f < diff ? diff : 0.0f);
   spec = raycasting_dot(nrm, hdir);
   spec = (0.0f < spec && 0.0f < diff) ? (float)pow(spec, 1.0f + 127.0f * m[9]) : 0.0f;
-  UNROLL_FORCE(3) for (k = 0; k < 3; ++k) color[k] = 0.3f * m[k] + diff * m[3 + k] + spec * m[6 + k];
+  UNROLL_FORCE(3) for (k = 0; k < 3; ++k) color[k] = 0.3f * m[k] + diff * dc[k] + spec * m[6 + k] + m[10 + k];
+  *opacity = (0.0f < frame[15] ? frame[15] : 1.0f - m[13]);
 }
 
 
 /**
  * Color of every pixel from its root (raycasting), with a light above the eye. With more than the nearest
- * root (frame[14]), the roots in order (layers) blend front to back, each of opacity RAYCASTING_ALPHA.
+ * root (frame[14]), the roots in order (layers) blend front to back, each as opaque as its material, or of
+ * opacity frame[15] if positive.
  */
 kernel void raycasting_shade(global uchar* restrict image, global const float* restrict hit,
   global const int* restrict cand, global const float* restrict points, global const int* restrict patches,
   global const float* restrict materials, global const int* restrict patch, global const float* restrict nets,
   global const int* restrict first, global const float* restrict frame, int width, int height,
-  global const float* restrict layers)
+  global const float* restrict layers, global const int* restrict corner, global const float* restrict attribs)
 {
   const int x = (int)get_global_id(0), y = (int)get_global_id(1);
   if (x < width && y < height) {
     const int i = y * width + x, best = cand[i];
     const float g = 0.5f + 0.5f * (1.0f - 2.0f * ((float)y + 0.5f) / (float)height);
-    float color[3], eye[3], dir[3];
+    float color[3], eye[3], dir[3], opacity;
     int c;
     raycasting_ray(frame, x, y, width, height, eye, dir);
 #if (1 < RAYCASTING_ROOTS)
@@ -1967,10 +1984,10 @@ kernel void raycasting_shade(global uchar* restrict image, global const float* r
       UNROLL_FORCE(RAYCASTING_ROOTS) for (k = 0; k < RAYCASTING_ROOTS; ++k) {
         global const float* restrict const r = layers + 4 * (k * width * height + i);
         if (k < (int)frame[14] && 0.0f <= r[3]) {
-          raycasting_color(points, patches, materials, patch, nets, first, frame, eye, dir, (int)r[3], r[1], r[2], 1,
-            layer);
-          UNROLL_FORCE(3) for (c = 0; c < 3; ++c) color[c] += through * RAYCASTING_ALPHA * layer[c];
-          through *= 1.0f - RAYCASTING_ALPHA;
+          raycasting_color(points, patches, materials, patch, nets, first, frame, corner, attribs, eye, dir, (int)r[3],
+            r[1], r[2], 1, layer, &opacity);
+          UNROLL_FORCE(3) for (c = 0; c < 3; ++c) color[c] += through * opacity * layer[c];
+          through *= 1.0f - opacity;
         }
       }
       color[0] += through * (0.10f + 0.15f * g);
@@ -1980,8 +1997,8 @@ kernel void raycasting_shade(global uchar* restrict image, global const float* r
     else
 #endif
     if (0 <= best) {
-      raycasting_color(points, patches, materials, patch, nets, first, frame, eye, dir, best, hit[3 * i + 0],
-        hit[3 * i + 1], 0.0f != hit[3 * i + 2] ? 1 : 0, color);
+      raycasting_color(points, patches, materials, patch, nets, first, frame, corner, attribs, eye, dir, best,
+        hit[3 * i + 0], hit[3 * i + 1], 0.0f != hit[3 * i + 2] ? 1 : 0, color, &opacity);
     }
     else { /* background */
       color[0] = 0.10f + 0.15f * g;

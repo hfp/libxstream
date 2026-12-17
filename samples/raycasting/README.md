@@ -70,8 +70,10 @@ well. The last frame is written to
   Newton's method only (baseline), which can miss the nearest intersection
   where it starts off. Solvers 1 and 2 find the nearest intersection.
 - `RAYCASTING_ROOTS=k`: keeps the first k intersections of every pixel in
-  order (up to 8, certified solver), and blends them front to back with an
-  opacity of one half (transparency). Intersections closer than 1E-4 of their
+  order (up to 8, certified solver), and blends them front to back, each as
+  opaque as its material (transparency), or of opacity `RAYCASTING_ALPHA` (e.g.,
+  0.5) if given. A scene with transparent materials is noted when only the
+  nearest intersection is shown. Intersections closer than 1E-4 of their
   distance are one. With `RAYCASTING_CHECK=2`, the intersections are compared
   against a subdivision of every patch (differing and complete pixels).
 - `RAYCASTING_QUEUE=n`: solver 2 queues its work after Newton's method (n
@@ -171,7 +173,10 @@ concatenated into one file.
 Supported are `Separator`, `Group`, `Switch`, `LOD` (its first child),
 `Array`, `MultipleCopy`, `File` (relative to the file that names it),
 `DEF`/`USE` (the node is read again), `Coordinate3`, `Coordinate4` (positive
-weights), `VertexProperty` (its vertices), `Material`, `BaseColor`, `Units`,
+weights), `VertexProperty` (vertices, normals, colors, and bindings),
+`Material` (also several of them, with emissive color and transparency),
+`BaseColor`, `Normal`, `MaterialBinding` and `NormalBinding` (meshes: a material
+per part or face, or colors and normals per vertex, interpolated), `Units`,
 transforms (`Rotation`, `RotationXYZ`, `Translation`, `Scale`, `Transform`,
 `MatrixTransform`, `ResetTransform`, and `TransformSeparator`), the shapes
 `Sphere`, `Cube`, `Cylinder`, and `Cone` (exact patches, `parts` included; a

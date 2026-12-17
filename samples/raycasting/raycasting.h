@@ -27,9 +27,11 @@
 #define RAYCASTING_POINT 4
 /* ints per patch: offset of the control points, degree in u, degree in v, material */
 #define RAYCASTING_PATCH 4
-/* floats per material: ambient, diffuse, and specular color, shininess */
-#define RAYCASTING_MATERIAL 10
-/* floats per frame: eye, right, up, forward (right and up span the image), tolerance, t_min, roots per pixel */
+/* floats per material: ambient, diffuse, and specular color, shininess, emissive color, transparency */
+#define RAYCASTING_MATERIAL 14
+/* floats of a patch's corner attributes (meshes): whether normals, whether colors, normals, diffuse colors */
+#define RAYCASTING_CORNERS 26
+/* floats per frame: eye, right, up, forward (they span the image), tolerance, t_min, roots, opacity (0: material) */
 #define RAYCASTING_FRAME 16
 /* most roots per pixel in order (RAYCASTING_ROOTS), and floats per root: t, (u, v) within the candidate, candidate */
 #define RAYCASTING_MAXROOTS 8
@@ -70,11 +72,14 @@ typedef struct raycasting_scene_t {
   float* points;
   int* patches;
   float* materials;
+  int* corner; /* per patch: first float of its corner attributes in attribs, or -1 (none) */
+  float* attribs;
   float* curves; /* trim pieces, monotone in v: RAYCASTING_CURVE floats, then (U, V, W) per control point */
   int* tcurve; /* first float of every trim piece in curves, ncurves + 1 entries */
   int* trims; /* per patch: first trim piece of its surface, and their count (zero: not trimmed) */
   double* tmaps; /* per patch: map of its (u, v) to the knots of its surface, (a, b, c, d) per direction */
-  int npoints, npatches, nmaterials, ncurves, ncurvefloats, ntrimmed, ngaps;
+  int npoints, npatches, nmaterials, ncurves, ncurvefloats, ntrimmed, ngaps, nattribs, maxattribs;
+  int transparent; /* a patch's material lets light through */
   int up; /* axis that points up as the file suggests: 1 (y, Open Inventor), or 2 (z, converted from IGES) */
   int maxpoints, maxpatches, maxmaterials, maxcurves, maxtcurve, maxtrims, maxtmaps;
   float lo[3], hi[3];
@@ -139,7 +144,9 @@ typedef struct raycasting_cases_t {
  * triangles, an edge collapsed), with the transforms (Rotation, RotationXYZ, Translation, Scale, Transform,
  * MatrixTransform, ResetTransform, Units) applied to their points. A USE reads the node its DEF names
  * again, a File node reads another file (relative), Switch and LOD read one child, and Array and
- * MultipleCopy read their children for every copy.
+ * MultipleCopy read their children for every copy. Materials and normals of meshes are bound as given
+ * (MaterialBinding, NormalBinding, materialIndex, normalIndex, VertexProperty): a material per face or part,
+ * or the colors and normals of a patch's corners (corner, attribs).
  * Every patch is reparametrized by weights times reparam[0]^i reparam[1]^j (same surface),
  * or normalized instead: weights times cu^i cv^j such that the end weights agree on average.
  * With repair, a knot vector without numbers becomes clamped uniform, and a descending one

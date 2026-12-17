@@ -48,6 +48,7 @@ typedef struct raycasting_device_t {
   void *box, *bvhbox, *bvhnode, *bvhitems; /* trees of bounding volumes */
   void *tasks, *results, *counters, *tbits, *winner; /* queued certification (capacity tasks) */
   void* layers; /* roots in order per pixel (RAYCASTING_ROOTS) */
+  void *corner, *attribs; /* corner attributes of the patches (normals, colors) */
   size_t maxitems;
   int capacity;
 } raycasting_device_t;
@@ -173,6 +174,14 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
       &device->materials, scene->materials, sizeof(float) * RAYCASTING_MATERIAL * scene->nmaterials, stream);
   }
   if (EXIT_SUCCESS == result) {
+    result = raycasting_put(&device->corner, scene->corner, sizeof(int) * scene->npatches, stream);
+  }
+  if (EXIT_SUCCESS == result) {
+    const float none = 0;
+    result = raycasting_put(&device->attribs, 0 < scene->nattribs ? scene->attribs : &none,
+      sizeof(float) * LIBXS_MAX(scene->nattribs, 1), stream);
+  }
+  if (EXIT_SUCCESS == result) {
     result = raycasting_put(
       &device->domain, bins->domain, sizeof(float) * RAYCASTING_DOMAIN * bins->ncandidates, stream);
   }
@@ -266,6 +275,8 @@ static void raycasting_release(raycasting_device_t* device)
   if (NULL != device->points) libxstream_mem_deallocate(device->points);
   if (NULL != device->patches) libxstream_mem_deallocate(device->patches);
   if (NULL != device->materials) libxstream_mem_deallocate(device->materials);
+  if (NULL != device->corner) libxstream_mem_deallocate(device->corner);
+  if (NULL != device->attribs) libxstream_mem_deallocate(device->attribs);
   if (NULL != device->domain) libxstream_mem_deallocate(device->domain);
   if (NULL != device->patch) libxstream_mem_deallocate(device->patch);
   if (NULL != device->nets) libxstream_mem_deallocate(device->nets);
@@ -468,6 +479,8 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
     if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 10, sizeof(int), &width);
     if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 11, sizeof(int), &height);
     if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 12, device->layers);
+    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 13, device->corner);
+    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 14, device->attribs);
     if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, global, NULL, 0, NULL, NULL);
   }
   return result;
@@ -623,6 +636,8 @@ int main(int argc, char* argv[])
   FILE* const video = (0 != vstdout ? stdout : ((NULL != env_video && '\0' != *env_video) ? fopen(env_video, "wb") : NULL));
   FILE* const text = (0 != vstdout ? stderr : stdout); /* text does not go into the frames */
   const int nroots = LIBXS_CLMP(libxs_getenv_int("RAYCASTING_ROOTS", 1), 1, RAYCASTING_MAXROOTS); /* in order */
+  const char* const env_alpha = getenv("RAYCASTING_ALPHA"); /* opacity of every root (default: of its material) */
+  const float alpha = (float)LIBXS_CLMP(NULL != env_alpha ? atof(env_alpha) : 0, 0, 1);
   const char* const env_up = getenv("RAYCASTING_UP"); /* default: as the file suggests (scene) */
   const char* const env_tolerance = getenv("RAYCASTING_TOLERANCE"); /* of lowering a patch (relative) */
   const int maxdeg = libxs_getenv_int("RAYCASTING_MAXDEG", 3); /* above, patches are lowered */
@@ -762,6 +777,9 @@ int main(int argc, char* argv[])
       fprintf(text, ", %i unaccounted", scene.nfile - scene.nread - scene.nskipped - scene.nempty);
     }
     fprintf(text, "; shape nodes ignored: %s\n", 0 != scene.nignored ? scene.ignored : "none");
+    if (0 != scene.transparent && 1 == nroots) {
+      fprintf(stderr, "WARN: \"%s\" has transparent materials (seen through with RAYCASTING_ROOTS=4)\n", filename);
+    }
   }
   if (EXIT_SUCCESS == result && 3 <= check) {
     dsurf = (int*)calloc((size_t)scene.nfile * 2, sizeof(int));
@@ -781,6 +799,7 @@ int main(int argc, char* argv[])
     tick = libxs_timer_tick();
     raycasting_camera(frame, &scene, 0.6 + 2.0 * M_PI * f / nframes, up, width, height);
     frame[14] = (float)nroots;
+    frame[15] = alpha;
     if (0 == bins.bvh) result = raycasting_bins_update(&bins, frame, width, height); /* else nothing per frame */
     if (0 < f || 1 == nframes) binning += libxs_timer_duration(tick, libxs_timer_tick());
     if (EXIT_SUCCESS == result) {

@@ -54,7 +54,7 @@ int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_
     for (i = 0; i < npixels; ++i) {
       LIBXSTREAM_CPU_WORKITEM(i % width, i / width, 0, 0, 0, 1, 1);
       raycasting_shade(image, hit, cand, scene->points, scene->patches, scene->materials, bins->patch, bins->nets,
-        bins->first, frame, width, height, layers);
+        bins->first, frame, width, height, layers, scene->corner, scene->attribs);
     }
   }
   free(hit);
