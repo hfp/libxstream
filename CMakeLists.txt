@@ -217,6 +217,16 @@ target_include_directories(
 
 target_link_libraries(libxstream PUBLIC ${LIBXSTREAM_LINK_LIBRARIES})
 
+# No errno from math functions: sqrt and the like become an instruction rather than a libm call.
+include(CheckCCompilerFlag)
+check_c_compiler_flag("-fno-math-errno" LIBXSTREAM_C_HAS_NO_MATH_ERRNO)
+if(LIBXSTREAM_C_HAS_NO_MATH_ERRNO)
+  target_compile_options(
+    libxstream
+    PRIVATE $<$<COMPILE_LANGUAGE:C>:-fno-math-errno>
+  )
+endif()
+
 # OpenCL-MPS server and the ICD given to the OpenCL loader, both beside the
 # shared library in the build tree; installed into the bin and lib directories
 # respectively (the ICD versioned like the library).
