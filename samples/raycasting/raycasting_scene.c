@@ -90,7 +90,7 @@ typedef struct raycasting_parser_t {
   int depth, nnames, coord_start, coord_count, material, nu, nv;
   const double* reparam;
   int elevate; /* degrees raised to 1, 3, 7, or 15, up to maxdeg (fewer versions of the kernel) */
-  int maxdeg, nlower; /* higher degrees lowered to maxdeg (surfaces counted) */
+  int maxdeg, nlower, lowered; /* higher degrees lowered to maxdeg (surfaces counted; lowered: the current one) */
   double tolerance, lowerr; /* of lowering, relative to the extent of a surface, and the largest error */
   int normalize, repair, nrepair, uniform[2]; /* uniform: clamped uniform knots in u and v */
   /* profiles: coordinates (U, V, W), records (linkage, points, knots, then both), the profile being read */
@@ -1131,7 +1131,10 @@ static int raycasting_place(raycasting_parser_t* parser, raycasting_scene_t* sce
     result = raycasting_append(scene, net, pu + 1, pu, pv, 0, 0, parser->material, parser->reparam, parser->normalize,
       parser->elevate, parser->maxdeg, box, trim, &parser->nweights);
   }
-  else result = raycasting_lower(parser, scene, net, pu, pv, box, trim, parser->tolerance * extent, extent, 0);
+  else {
+    result = raycasting_lower(parser, scene, net, pu, pv, box, trim, parser->tolerance * extent, extent, 0);
+    parser->lowered = 1;
+  }
   return result;
 }
 
@@ -1173,6 +1176,7 @@ static int raycasting_shape(raycasting_parser_t* parser, raycasting_scene_t* sce
   const int first = scene->npatches;
   double net[RAYCASTING_POINT * 5 * 3], disk[3 * 3 * 2], f[3][3 * 2], g[5][5 * 3];
   int result = EXIT_SUCCESS, k, i, j, s;
+  parser->lowered = 0;
   if ('C' == parser->shape) { /* six bilinear faces */
     double e[3];
     e[0] = 0.5 * parser->sfields[0];
@@ -1249,6 +1253,7 @@ static int raycasting_shape(raycasting_parser_t* parser, raycasting_scene_t* sce
       }
     }
   }
+  if (0 != parser->lowered) ++parser->nlower;
   if (EXIT_SUCCESS == result && first < scene->npatches) { /* one more surface */
     result = raycasting_grow((void**)&parser->surface, &parser->maxsurface, first, scene->npatches - first, sizeof(int));
     for (i = first; i < scene->npatches && EXIT_SUCCESS == result; ++i) parser->surface[i] = parser->nsurfaces;
@@ -1698,7 +1703,7 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
       filename);
   }
   if (EXIT_SUCCESS == result && 0 != parser->nlower) {
-    fprintf(stderr, "WARN: %i NurbsSurfaces lowered to degree %i in \"%s\" (largest error %.1e of a surface's extent)\n",
+    fprintf(stderr, "WARN: %i surfaces lowered to degree %i in \"%s\" (largest error %.1e of a surface's extent)\n",
       parser->nlower, maxdeg, filename, parser->lowerr);
   }
   if (EXIT_SUCCESS == result && 0 != parser->nweights) {

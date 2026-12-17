@@ -1,0 +1,28 @@
+#Inventor V2.1 ascii
+
+# Built-in shapes (exact patches): sphere, cube, cylinder without its bottom, and cone (collapsed edge at the apex).
+
+Separator {
+  Separator {
+    Translation { translation -3.3 0 0 }
+    Material { diffuseColor 0.8 0.3 0.3 }
+    Sphere { radius 1 }
+  }
+  Separator {
+    Translation { translation -1.1 0 0 }
+    Rotation { rotation 1 1 0 0.6 }
+    Material { diffuseColor 0.3 0.7 0.3 }
+    Cube { width 1.6 height 1.6 depth 1.6 }
+  }
+  Separator {
+    Translation { translation 1.1 0 0 }
+    Rotation { rotation 1 0 0 0.4 }
+    Material { diffuseColor 0.3 0.4 0.8 }
+    Cylinder { parts (SIDES | TOP) radius 0.8 height 2 }
+  }
+  Separator {
+    Translation { translation 3.3 0 0 }
+    Material { diffuseColor 0.8 0.7 0.2 }
+    Cone { bottomRadius 0.9 height 2 }
+  }
+}
