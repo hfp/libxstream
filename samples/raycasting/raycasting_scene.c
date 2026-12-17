@@ -85,6 +85,7 @@ typedef struct raycasting_parser_t {
   raycasting_xfields_t xfields;
   int depth, nnames, coord_start, coord_count, material, nu, nv;
   const double* reparam;
+  int elevate; /* degrees raised to 1, 3, or RAYCASTING_MAXDEG (fewer versions of the kernel) */
   int normalize, repair, nrepair, uniform[2]; /* uniform: clamped uniform knots in u and v */
   /* profiles: coordinates (U, V, W), records (linkage, points, knots, then both), the profile being read */
   raycasting_array_t pcoords, profiles, pindex, pknots;
@@ -240,16 +241,25 @@ static int raycasting_material(raycasting_scene_t* scene)
 }
 
 
+/* Degree a patch is raised to (elevate): 1, 3, or RAYCASTING_MAXDEG, else as given. */
+static int raycasting_bucket(int degree, int elevate);
+static int raycasting_bucket(int degree, int elevate)
+{
+  return (0 != elevate ? (1 >= degree ? 1 : (3 >= degree ? 3 : RAYCASTING_MAXDEG)) : degree);
+}
+
+
 /**
  * Appends patch (a, b) of a grid of Bezier patches; weights must be positive (else skipped and counted). Its
  * knots (box: u0, u1, v0, v1) and the trim pieces of its surface (trim: first, count) map its (u, v) to the trim curves.
+ * With elevate, the degrees are raised (raycasting_bucket): the same surface, by more control points.
  */
 static int raycasting_append(raycasting_scene_t* scene, const double* grid, int nu, int pu, int pv, int a, int b,
-  int material, const double reparam[2], int normalize, const double box[4], const int trim[2], int* nskip);
+  int material, const double reparam[2], int normalize, int elevate, const double box[4], const int trim[2], int* nskip);
 static int raycasting_append(raycasting_scene_t* scene, const double* grid, int nu, int pu, int pv, int a, int b,
-  int material, const double reparam[2], int normalize, const double box[4], const int trim[2], int* nskip)
+  int material, const double reparam[2], int normalize, int elevate, const double box[4], const int trim[2], int* nskip)
 {
-  const int npoints = (pu + 1) * (pv + 1);
+  const int eu = raycasting_bucket(pu, elevate), ev = raycasting_bucket(pv, elevate), npoints = (eu + 1) * (ev + 1);
   double cu = reparam[0], cv = reparam[1];
   int result = EXIT_SUCCESS, valid = 1, i, j, c;
   for (j = 0; j <= pv; ++j) {
@@ -295,13 +305,18 @@ static int raycasting_append(raycasting_scene_t* scene, const double* grid, int 
     m[7] = 1;
   }
   if (EXIT_SUCCESS == result && 0 != valid) {
+    /* net of (RAYCASTING_MAXDEG + 1)^2 points (row by row): the patch, then raised in u (rows) and in v (columns) */
+    double net[RAYCASTING_POINT * (RAYCASTING_MAXDEG + 1) * (RAYCASTING_MAXDEG + 1)];
+    double column[RAYCASTING_POINT * (RAYCASTING_MAXDEG + 1)];
     int* const patch = scene->patches + RAYCASTING_PATCH * scene->npatches;
     float* const dst = scene->points + RAYCASTING_POINT * scene->npoints;
+    int d, k;
+#define RAYCASTING_NET(I, J) (net + RAYCASTING_POINT * ((J) * (RAYCASTING_MAXDEG + 1) + (I)))
     for (j = 0; j <= pv; ++j) {
       for (i = 0; i <= pu; ++i) {
         const double* const src = grid + RAYCASTING_POINT * ((size_t)(b * pv + j) * nu + (a * pu + i));
         const double scale = pow(cu, i) * pow(cv, j);
-        for (c = 0; c < RAYCASTING_POINT; ++c) dst[RAYCASTING_POINT * (j * (pu + 1) + i) + c] = (float)(scale * src[c]);
+        for (c = 0; c < RAYCASTING_POINT; ++c) RAYCASTING_NET(i, j)[c] = scale * src[c];
         for (c = 0; c < 3; ++c) {
           const float value = (float)(src[c] / src[3]);
           if (0 == scene->npatches && 0 == i && 0 == j) scene->lo[c] = scene->hi[c] = value;
@@ -312,9 +327,23 @@ static int raycasting_append(raycasting_scene_t* scene, const double* grid, int 
         }
       }
     }
+    for (j = 0; j <= pv; ++j) { /* rows: degree pu to eu */
+      for (d = pu; d < eu; ++d) libxs_bezier_elevate(RAYCASTING_NET(0, j), RAYCASTING_NET(0, j), d, RAYCASTING_POINT);
+    }
+    for (i = 0; i <= eu && pv < ev; ++i) { /* columns: degree pv to ev */
+      for (j = 0; j <= pv; ++j) memcpy(column + RAYCASTING_POINT * j, RAYCASTING_NET(i, j), sizeof(double) * RAYCASTING_POINT);
+      for (d = pv; d < ev; ++d) libxs_bezier_elevate(column, column, d, RAYCASTING_POINT);
+      for (j = 0; j <= ev; ++j) memcpy(RAYCASTING_NET(i, j), column + RAYCASTING_POINT * j, sizeof(double) * RAYCASTING_POINT);
+    }
+    for (j = 0; j <= ev; ++j) {
+      for (i = 0; i <= eu; ++i) {
+        for (k = 0; k < RAYCASTING_POINT; ++k) dst[RAYCASTING_POINT * (j * (eu + 1) + i) + k] = (float)RAYCASTING_NET(i, j)[k];
+      }
+    }
+#undef RAYCASTING_NET
     patch[0] = scene->npoints;
-    patch[1] = pu;
-    patch[2] = pv;
+    patch[1] = eu;
+    patch[2] = ev;
     patch[3] = material;
     scene->npoints += npoints;
     ++scene->npatches;
@@ -791,8 +820,8 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
             box[1] = breaks[i + 1];
             box[2] = breaks[su + 1 + j];
             box[3] = breaks[su + 2 + j];
-            result = raycasting_append(
-              scene, tgrid, nu2, pu, pv, i, j, parser->material, reparam, parser->normalize, box, trim, &parser->nweights);
+            result = raycasting_append(scene, tgrid, nu2, pu, pv, i, j, parser->material, reparam, parser->normalize,
+              parser->elevate, box, trim, &parser->nweights);
           }
         }
         free(breaks);
@@ -1185,7 +1214,7 @@ static int raycasting_palette(raycasting_scene_t* scene, const int surface[], in
 
 
 int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize,
-  int repair, int trim, int palette)
+  int repair, int trim, int palette, int elevate)
 {
   FILE* const file = fopen(filename, "rb");
   raycasting_parser_t* const parser = (raycasting_parser_t*)calloc(1, sizeof(raycasting_parser_t));
@@ -1201,6 +1230,7 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
     parser->lex.size = (size_t)size;
     parser->reparam = reparam;
     parser->normalize = normalize;
+    parser->elevate = elevate;
     parser->repair = repair;
     parser->trim = trim;
     parser->material = raycasting_material(scene);

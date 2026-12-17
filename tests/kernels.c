@@ -355,6 +355,8 @@ static const kernels_file_t kernel_files[] = {
     KERNELS_RAYCASTING_BICUBIC "-DRAYCASTING_SOLVER=1 -DRAYCASTING_ROOTS=1 -DRAYCASTING_FOLD", 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/samples/raycasting/kernels/raycasting.cl", "nv",
     KERNELS_RAYCASTING_BICUBIC "-DRAYCASTING_SOLVER=2 -DRAYCASTING_ROOTS=1", 1, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/samples/raycasting/kernels/raycasting.cl", "shading",
+    KERNELS_RAYCASTING "-DRAYCASTING_SOLVER=0 -DRAYCASTING_ROOTS=4 -DRAYCASTING_SHADING", 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/samples/dbm/kernels/multiply.cl", "flat", KERNELS_DBM_FLAT, 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/samples/dbm/kernels/multiply.cl", "sgb", KERNELS_DBM_SGB, 0, 1, 0 },
   { LIBXSTREAM_SRCDIR "/samples/dbm/kernels/multiply.cl", "sgbnv", KERNELS_DBM_SGB_NV, 1, 0, 0 },

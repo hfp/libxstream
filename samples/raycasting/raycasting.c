@@ -52,7 +52,7 @@ typedef struct raycasting_device_t {
   int capacity;
 } raycasting_device_t;
 
-/* A version of the kernel: solver, and degrees (zero: any up to maxdeg). */
+/* A version of the kernel: solver (negative: shading only), and degrees (zero: any up to maxdeg). */
 typedef struct raycasting_key_t {
   int solver, pu, pv, maxdeg, trimmed, nroots;
 } raycasting_key_t;
@@ -62,7 +62,10 @@ typedef struct raycasting_kernels_t {
 } raycasting_kernels_t;
 
 
-/* Kernels of a version, built once per key (registry): degrees pu and pv fixed, or any up to maxdeg (zero). */
+/**
+ * Kernels of a version, built once per key (registry): degrees pu and pv fixed, or any up to maxdeg (zero).
+ * A negative solver builds the shading kernel only (any degrees up to maxdeg).
+ */
 static const raycasting_kernels_t* raycasting_kernels(
   libxs_registry_t* registry, int solver, int pu, int pv, int maxdeg, int trimmed, int nroots, const char defines[]);
 static const raycasting_kernels_t* raycasting_kernels(
@@ -86,8 +89,9 @@ static const raycasting_kernels_t* raycasting_kernels(
     int ok = ((0 <= nchars && (int)sizeof(degrees) > nchars) ? EXIT_SUCCESS : EXIT_FAILURE);
     if (EXIT_SUCCESS == ok) {
       nchars = LIBXS_SNPRINTF(flags, sizeof(flags),
-        "-DRAYCASTING_SOLVER=%i -DBEZIER_MAXDEG=%i -DRAYCASTING_TRIMMED=%i -DRAYCASTING_ROOTS=%i %s %s", solver, key.maxdeg,
-        trimmed, nroots, degrees, NULL != defines ? defines : "");
+        "-DRAYCASTING_SOLVER=%i -DBEZIER_MAXDEG=%i -DRAYCASTING_TRIMMED=%i -DRAYCASTING_ROOTS=%i %s %s %s",
+        LIBXS_MAX(solver, 0), key.maxdeg, trimmed, nroots, degrees, 0 > solver ? "-DRAYCASTING_SHADING" : "",
+        NULL != defines ? defines : "");
       if (0 >= nchars || (int)sizeof(flags) <= nchars) ok = EXIT_FAILURE;
     }
     if (EXIT_SUCCESS == ok) { /* Intel GPU: 128 registers per thread (twice the threads), unless LIBXSTREAM_BIGGRF */
@@ -98,11 +102,13 @@ static const raycasting_kernels_t* raycasting_kernels(
         128 == grf ? "-cl-intel-128-GRF-per-thread" : NULL, NULL /*try*/, NULL /*try_ok*/, NULL /*exts*/, 0 /*nexts*/,
         &program);
     }
-    if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting", &kernels.solve);
     if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting_shade", &kernels.shade);
-    if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting_certify", &kernels.certify);
-    if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting_settle", &kernels.settle);
-    if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting_resolve", &kernels.resolve);
+    if (EXIT_SUCCESS == ok && 0 <= solver) { /* the solver's kernels */
+      ok = libxstream_opencl_kernel_query(program, "raycasting", &kernels.solve);
+      if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting_certify", &kernels.certify);
+      if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting_settle", &kernels.settle);
+      if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting_resolve", &kernels.resolve);
+    }
     if (NULL != program) clReleaseProgram(program); /* the kernels keep what they need */
     if (EXIT_SUCCESS == ok) {
       result = (const raycasting_kernels_t*)libxs_registry_set(registry, &key, sizeof(key), &kernels, sizeof(kernels), NULL);
@@ -666,7 +672,7 @@ int main(int argc, char* argv[])
   if (EXIT_SUCCESS == result) {
     result = raycasting_scene_load(&scene, filename, reparam, libxs_getenv_int("RAYCASTING_NORMALIZE", 1),
       libxs_getenv_int("RAYCASTING_REPAIR", 1), libxs_getenv_int("RAYCASTING_TRIM", 1),
-      libxs_getenv_int("RAYCASTING_PALETTE", -1));
+      libxs_getenv_int("RAYCASTING_PALETTE", -1), libxs_getenv_int("RAYCASTING_ELEVATE", 1));
   }
   else memset(&scene, 0, sizeof(scene));
   if (EXIT_SUCCESS == result) {
@@ -706,7 +712,7 @@ int main(int argc, char* argv[])
     registry = libxs_registry_create();
     if (NULL == registry) result = EXIT_FAILURE;
   }
-  if (EXIT_SUCCESS == result) { /* a version per pair of degrees, shading by the version of any degrees */
+  if (EXIT_SUCCESS == result) { /* a version per pair of degrees, and shading (any degrees, the same for every scene) */
     const int maxdeg = raycasting_scene_maxdeg(&scene);
     int v;
     for (v = 0; v < bins.nversions && EXIT_SUCCESS == result; ++v) {
@@ -715,7 +721,7 @@ int main(int argc, char* argv[])
       if (NULL == kernels[v]) result = EXIT_FAILURE;
     }
     if (EXIT_SUCCESS == result) {
-      shading = raycasting_kernels(registry, solver, 0, 0, maxdeg, 0 < scene.ncurves ? 1 : 0, nroots, env_defines);
+      shading = raycasting_kernels(registry, -1, 0, 0, RAYCASTING_MAXDEG, 0, nroots, env_defines);
       if (NULL == shading) result = EXIT_FAILURE;
     }
   }

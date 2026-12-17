@@ -8,9 +8,10 @@ control points) arranges once per scene: a pixel visits the nearer boxes first
 and skips a box its ray misses or enters beyond the nearest intersection found
 so far (or the candidates are binned into screen tiles per frame). Newton's
 method starts from the candidates, and a certified solver checks its result
-(`RAYCASTING_SOLVER`). The kernel is built for the degrees of
-the patches (versions), launched once per version, and the nearest intersection
-is shaded (Phong) by a last launch. Trim curves cut the surfaces: an
+(`RAYCASTING_SOLVER`). The degrees of a patch are raised to 1, 3, or the
+highest degree, the kernel is built for each pair of them (versions), launched
+once per version, and the nearest intersection is shaded (Phong) by a last
+launch. Trim curves cut the surfaces: an
 intersection counts only where its parameters lie within an odd number of trim
 loops (crossings of a ray in the parameter plane), and a candidate the loops cut
 away entirely is dropped. Rational surfaces are exact: the control
@@ -46,8 +47,9 @@ well. The last frame is written to
 - `RAYCASTING_PNG`: file name of the image, where `%i` (any `printf` format)
   writes every frame (empty: no image).
 - `RAYCASTING_PREVIEW`: columns of a preview printed in 24-bit color (0: none;
-  default: `COLUMNS` or 80 if the output is a terminal). `LIBXS_TERM=sixel`
-  shows it at full resolution where the terminal supports Sixel graphics.
+  default: `COLUMNS` or 80 if the output is a terminal). Where the terminal
+  supports kitty or Sixel graphics, the preview shows at full resolution
+  instead (`LIBXS_TERM=rgb24`: colored cells).
 - `RAYCASTING_VIDEO`: writes every frame as raw RGBA to a file or named pipe,
   or to the standard output (`-`), for a video player, e.g.:
 
@@ -60,7 +62,8 @@ well. The last frame is written to
 - `RAYCASTING_PALETTE`: 1 colors every surface from a palette, 0 keeps the
   materials as given. By default, a scene whose materials are all black is
   shown in gray (noted), and others as given.
-- `RAYCASTING_UP`: axis that points up, 0 (x), 1 (y, default), or 2 (z).
+- `RAYCASTING_UP`: axis that points up, 0 (x), 1 (y), or 2 (z). By default, z
+  for files converted from IGES (CAD, noted), otherwise y (Open Inventor).
 - `RAYCASTING_SOLVER`: 2 (default) runs Newton's method, and checks its
   result by the certified solver; 1 runs the certified solver only; 0 runs
   Newton's method only (baseline), which can miss the nearest intersection
@@ -87,6 +90,10 @@ well. The last frame is written to
 - `RAYCASTING_VERSIONS`: versions of the kernel (default and at most 16), one
   per pair of degrees with the most patches first, and one for any degrees if
   pairs remain (1: any degrees only).
+- `RAYCASTING_ELEVATE=0`: keeps the degrees of the patches. By default, they
+  are raised to 1, 3, or the highest degree (`MAXDEG`): the same surface, and
+  at most nine versions of the kernel, the same for every scene (built once,
+  then taken from the driver's cache).
 - `RAYCASTING_DEFINES`: further flags to build the kernel, e.g.,
   `-DRAYCASTING_SPLITS=n` (levels of subdivision of the certified solver,
   default 16).
@@ -149,7 +156,9 @@ e.g., `0,5` (default: all). Cases of several scenes or settings can be
 concatenated into one file.
 
 Supported are `Separator`, `Coordinate3`, `Coordinate4` (positive weights),
-`Material`, `DEF`/`USE`, `NurbsSurface` with clamped knot vectors, and its trim
+`Material`, `DEF`/`USE`, transforms (`Rotation`, `RotationXYZ`, `Translation`,
+`Scale`, `Transform`, `MatrixTransform`, and `TransformSeparator`),
+`NurbsSurface` with clamped knot vectors, and its trim
 curves: `ProfileCoordinate2`, `ProfileCoordinate3` (homogeneous, positive
 weights), `NurbsProfile` (clamped), and `LinearProfile`. The profiles of a loop
 (linkage) are chained by their ends in either direction, and the orientation of

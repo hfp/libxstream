@@ -133,10 +133,11 @@ typedef struct raycasting_cases_t {
  * loops (orientation is ignored); with repair, a gap within or at the end of a loop is closed
  * by a line, otherwise, such a surface is not trimmed. Palette: colors per surface (1), the
  * materials as given (0), or one gray if all of them are black (otherwise). The axis that points
- * up is z if an Info node says the file was converted from IGES, otherwise y (Open Inventor).
+ * up is z if an Info node says the file was converted from IGES, otherwise y (Open Inventor). Elevate:
+ * the degrees of a patch are raised to 1, 3, or RAYCASTING_MAXDEG (the same surface; few versions of the kernel).
  */
 int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize,
-  int repair, int trim, int palette);
+  int repair, int trim, int palette, int elevate);
 void raycasting_scene_release(raycasting_scene_t* scene);
 
 /* Whether patch p keeps (u, v) of the patch: odd winding number of its trim loops (1 if not trimmed). */

@@ -126,8 +126,8 @@
 # define RAYCASTING_DEGV(PV) (PV)
 #endif
 #define RAYCASTING_M (RAYCASTING_MU > RAYCASTING_MV ? RAYCASTING_MU : RAYCASTING_MV)
-/* loops bounded by the degrees: unrolled up to moderate degrees */
-#if (RAYCASTING_MU <= 5) && (RAYCASTING_MV <= 5)
+/* loops bounded by the degrees: unrolled up to degree 3 (beyond, forced unrolling stalls the build) */
+#if (RAYCASTING_MU <= 3) && (RAYCASTING_MV <= 3)
 # define RAYCASTING_UNROLL(N) UNROLL_FORCE(N)
 #else
 # define RAYCASTING_UNROLL(N) UNROLL_AUTO
@@ -1488,6 +1488,7 @@ inline int raycasting_next(raycasting_iter_t* it, global const int* restrict ite
 }
 
 
+#if !defined(RAYCASTING_SHADING) /* shading only (its own program): no solver */
 /**
  * Nearest root of every pixel over the candidates of one version (degrees) in its tile, nearest
  * first: by Newton (solver 0), certified (solver 1), or Newton checked by certified (solver 2): a
@@ -1822,6 +1823,8 @@ kernel void raycasting_resolve(global float* restrict info, global float* restri
     }
   }
 }
+
+#endif /*!defined(RAYCASTING_SHADING)*/
 
 
 /* Color of a root (u, v) of candidate c (innet: within its net, else of the patch): Phong shading, two-sided. */

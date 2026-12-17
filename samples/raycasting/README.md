@@ -8,9 +8,10 @@ control points) arranges once per scene: a pixel visits the nearer boxes first
 and skips a box its ray misses or enters beyond the nearest intersection found
 so far (or the candidates are binned into screen tiles per frame). Newton's
 method starts from the candidates, and a certified solver checks its result
-(`RAYCASTING_SOLVER`). The kernel is built for the degrees of
-the patches (versions), launched once per version, and the nearest intersection
-is shaded (Phong) by a last launch. Trim curves cut the surfaces: an
+(`RAYCASTING_SOLVER`). The degrees of a patch are raised to 1, 3, or the
+highest degree, the kernel is built for each pair of them (versions), launched
+once per version, and the nearest intersection is shaded (Phong) by a last
+launch. Trim curves cut the surfaces: an
 intersection counts only where its parameters lie within an odd number of trim
 loops (crossings of a ray in the parameter plane), and a candidate the loops cut
 away entirely is dropped. Rational surfaces are exact: the control
@@ -89,6 +90,10 @@ well. The last frame is written to
 - `RAYCASTING_VERSIONS`: versions of the kernel (default and at most 16), one
   per pair of degrees with the most patches first, and one for any degrees if
   pairs remain (1: any degrees only).
+- `RAYCASTING_ELEVATE=0`: keeps the degrees of the patches. By default, they
+  are raised to 1, 3, or the highest degree (`MAXDEG`): the same surface, and
+  at most nine versions of the kernel, the same for every scene (built once,
+  then taken from the driver's cache).
 - `RAYCASTING_DEFINES`: further flags to build the kernel, e.g.,
   `-DRAYCASTING_SPLITS=n` (levels of subdivision of the certified solver,
   default 16).
