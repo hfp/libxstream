@@ -181,6 +181,7 @@
 typedef struct raycasting_solve_t {
   float n1[3], n2[3], dir[3], d[3], l[6], lnorm, dd, tmin, t, u, v, dom[4], ku, kv; /* (ku, kv): a known root */
   int pu, pv, found, nodes, nevals, unresolved, probe; /* probe: a piece of one root at most has no other than (ku, kv) */
+  global const float* net; /* the candidate's control points (homogeneous): t of a root */
   global const float* curves; /* trimming (raycasting_keep) of candidate cand, none if trim is NULL */
   global const int *tcurve, *titems, *trim;
   global const float* tmap;
@@ -655,21 +656,21 @@ inline int raycasting_detj(const float* e, int pu, int pv, float bound, const fl
 
 
 /* (f1, f2) as gv, its Jacobian jac (row by row), and t of a net in ray space at (u, v); counts the evaluation. */
-inline void raycasting_gj(raycasting_solve_t* st, const float* g, float u, float v, float* gv, float* jac, float* t)
+inline void raycasting_gj(raycasting_solve_t* st, const float* g, float u, float v, float* gv, float* jac)
 {
   float bu[BEZIER_MAXDEG + 1], du[BEZIER_MAXDEG + 1], bv[BEZIER_MAXDEG + 1], dv[BEZIER_MAXDEG + 1];
-  float p[4], fu[2], fv[2];
+  float p[2], fu[2], fv[2];
   int i, j, c;
   bezier_basis(u, st->pu, bu, du);
   bezier_basis(v, st->pv, bv, dv);
-  UNROLL_FORCE(4) for (c = 0; c < 4; ++c) p[c] = 0.0f;
+  UNROLL_FORCE(2) for (c = 0; c < 2; ++c) p[c] = 0.0f;
   fu[0] = fu[1] = fv[0] = fv[1] = 0.0f;
   RAYCASTING_UNROLL(RAYCASTING_MV + 1) for (j = 0; j <= RAYCASTING_MV; ++j) {
     RAYCASTING_UNROLL(RAYCASTING_MU + 1) for (i = 0; i <= RAYCASTING_MU; ++i) {
       if (i <= st->pu && j <= st->pv) {
         const float a = bu[i] * bv[j], b = du[i] * bv[j], e = bu[i] * dv[j];
-        UNROLL_FORCE(4) for (c = 0; c < 4; ++c) p[c] += a * g[RAYCASTING_G(i, j) + c];
         UNROLL_FORCE(2) for (c = 0; c < 2; ++c) {
+          p[c] += a * g[RAYCASTING_G(i, j) + c];
           fu[c] += b * g[RAYCASTING_G(i, j) + c];
           fv[c] += e * g[RAYCASTING_G(i, j) + c];
         }
@@ -682,7 +683,6 @@ inline void raycasting_gj(raycasting_solve_t* st, const float* g, float u, float
   jac[1] = fv[0];
   jac[2] = fu[1];
   jac[3] = fv[1];
-  *t = p[2] / (p[3] * st->dd);
   ++st->nevals;
 }
 
@@ -876,12 +876,17 @@ inline int raycasting_keep(global const float* restrict curves, global const int
 }
 
 
-/* Keeps a root at (u, v) of the current piece (local parameters) if it is the nearest so far, and not trimmed away. */
-inline void raycasting_record(raycasting_solve_t* st, float t, float u, float v)
+/**
+ * Keeps a root at (u, v) of the current piece (local parameters) if it is the nearest so far, and not trimmed away.
+ * Its t comes from the candidate's net (st->net), hence the arc's Newton evaluates f1 and f2 of the piece only.
+ */
+inline void raycasting_record(raycasting_solve_t* st, float u, float v)
 {
+  const float su = st->dom[0] + (st->dom[1] - st->dom[0]) * u, sv = st->dom[2] + (st->dom[3] - st->dom[2]) * v;
+  float p[4], pu[4], pv[4], t;
+  bezier_patch(st->net, st->pu, st->pv, 4, su, sv, p, pu, pv); /* the root on the candidate */
+  t = (raycasting_dot(st->dir, p) + st->d[2] * p[3]) / (p[3] * st->dd);
   if (st->tmin < t && (0.0f > st->t || t < st->t)) {
-    const float su = st->dom[0] + (st->dom[1] - st->dom[0]) * u;
-    const float sv = st->dom[2] + (st->dom[3] - st->dom[2]) * v;
 #if (0 != RAYCASTING_TRIMMED)
     if (0 == st->trim || 0 != raycasting_keep(st->curves, st->tcurve, st->titems, st->trim, st->tmap, 0, st->cand,
                                 su, sv, 1))
@@ -902,14 +907,14 @@ inline void raycasting_record(raycasting_solve_t* st, float t, float u, float v)
  * last evaluation.
  */
 inline float raycasting_arcpoint(raycasting_solve_t* st, const float* f, int dirn, const float* w, float b, float a,
-  float hlo, float* g, float* jac, float* t)
+  float hlo, float* g, float* jac)
 {
   float lo = 0.0f, hi = 1.0f;
   int it, done = 0;
   UNROLL_FORCE(1) for (it = 0; it < RAYCASTING_NSAFE; ++it) { /* fixed trip count: an early exit was miscompiled */
     if (0 == done) {
       float hv, ha, an;
-      raycasting_gj(st, f, 0 == dirn ? a : b, 0 == dirn ? b : a, g, jac, t);
+      raycasting_gj(st, f, 0 == dirn ? a : b, 0 == dirn ? b : a, g, jac);
       hv = w[0] * g[0] + w[1] * g[1];
       ha = (0 == dirn ? w[0] * jac[0] + w[1] * jac[2] : w[0] * jac[1] + w[1] * jac[3]);
       if (0.0f != hv) {
@@ -936,12 +941,12 @@ inline int raycasting_arcroot(raycasting_solve_t* st, const float* f, int dirn, 
   float mua, float bb, float ab, float mub)
 {
   const float frac = (0.0f != mua - mub ? mua / (mua - mub) : 0.5f);
-  float a = aa + (ab - aa) * frac, b = ba + (bb - ba) * frac, g[2], jac[4], t = -1.0f;
+  float a = aa + (ab - aa) * frac, b = ba + (bb - ba) * frac, g[2], jac[4];
   int it, done = 0; /* 1: converged, -1: left the bracket or singular */
   UNROLL_FORCE(1) for (it = 0; it < RAYCASTING_NLEAF; ++it) {
     if (0 == done) {
       float det;
-      raycasting_gj(st, f, 0 == dirn ? a : b, 0 == dirn ? b : a, g, jac, &t);
+      raycasting_gj(st, f, 0 == dirn ? a : b, 0 == dirn ? b : a, g, jac);
       det = jac[0] * jac[3] - jac[1] * jac[2];
       if (0.0f != det) {
         const float du = (jac[3] * g[0] - jac[1] * g[1]) / det, dv = (jac[0] * g[1] - jac[2] * g[0]) / det;
@@ -949,14 +954,14 @@ inline int raycasting_arcroot(raycasting_solve_t* st, const float* f, int dirn, 
         b -= (0 == dirn ? dv : du);
         if (!(ba <= b && b <= bb && -RAYCASTING_EPS <= a && a <= 1.0f + RAYCASTING_EPS)) done = -1;
         else if (fabs(du) + fabs(dv) < 16.0f * RAYCASTING_EPS) {
-          raycasting_gj(st, f, 0 == dirn ? a : b, 0 == dirn ? b : a, g, jac, &t);
+          raycasting_gj(st, f, 0 == dirn ? a : b, 0 == dirn ? b : a, g, jac);
           done = 1;
         }
       }
       else done = -1;
     }
   }
-  if (1 == done) raycasting_record(st, t, 0 == dirn ? a : b, 0 == dirn ? b : a);
+  if (1 == done) raycasting_record(st, 0 == dirn ? a : b, 0 == dirn ? b : a);
   return (1 == done ? 1 : 0);
 }
 
@@ -969,14 +974,14 @@ inline int raycasting_arcroot(raycasting_solve_t* st, const float* f, int dirn, 
 inline float raycasting_turn(raycasting_solve_t* st, const float* f, int dirn, const float* w, float ba, float aa,
   float da, float bb, float db, float h0, float* at, float* mut)
 {
-  float lo = ba, hi = bb, dlo = da, dhi = db, b = 0.5f * (ba + bb), a = aa, g[2], jac[4], t;
+  float lo = ba, hi = bb, dlo = da, dhi = db, b = 0.5f * (ba + bb), a = aa, g[2], jac[4];
   int it, side = 0, done = 0;
   UNROLL_FORCE(1) for (it = 0; it < RAYCASTING_NSAFE; ++it) {
     if (0 == done) {
       float dm;
       b = (0.0f != dlo - dhi ? lo + (hi - lo) * dlo / (dlo - dhi) : 0.5f * (lo + hi));
       if (!(lo < b && b < hi)) b = 0.5f * (lo + hi);
-      a = raycasting_arcpoint(st, f, dirn, w, b, a, h0, g, jac, &t);
+      a = raycasting_arcpoint(st, f, dirn, w, b, a, h0, g, jac);
       dm = jac[0] * jac[3] - jac[1] * jac[2];
       if (0.0f < dm * dlo) {
         lo = b;
@@ -1096,10 +1101,10 @@ inline int raycasting_leaf(raycasting_solve_t* st, const float* g, int dirn, con
           float bt = bc, at = ac, mt = mc; /* a turning point of mu, if any */
           int s, np = 2;
           if (0 != fold) { /* det J at both ends: a turning point of mu between them? */
-            float gv[2], jac[4], t, ja, jb;
-            raycasting_gj(st, g, 0 == dirn ? ap : bp, 0 == dirn ? bp : ap, gv, jac, &t);
+            float gv[2], jac[4], ja, jb;
+            raycasting_gj(st, g, 0 == dirn ? ap : bp, 0 == dirn ? bp : ap, gv, jac);
             ja = jac[0] * jac[3] - jac[1] * jac[2];
-            raycasting_gj(st, g, 0 == dirn ? ac : bc, 0 == dirn ? bc : ac, gv, jac, &t);
+            raycasting_gj(st, g, 0 == dirn ? ac : bc, 0 == dirn ? bc : ac, gv, jac);
             jb = jac[0] * jac[3] - jac[1] * jac[2];
             if (0.0f > ja * jb) { /* the turning point splits the arc */
               bt = raycasting_turn(st, g, dirn, w, bp, ap, ja, bc, jb, h0, &at, &mt);
@@ -1228,6 +1233,7 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
 #endif
   const int pu = st->pu, pv = st->pv;
   int code = 0, pend = 0, active = 1, jsign = 2, i, j; /* sign of det J over the candidate: 2 not yet known, 0 mixed */
+  st->net = net;
   raycasting_project(net, st, pu, pv, g);
   raycasting_domain(code, st->dom);
   while (0 != active) {
