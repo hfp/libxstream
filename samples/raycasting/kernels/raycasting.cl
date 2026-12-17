@@ -488,6 +488,34 @@ inline int raycasting_graph(const float* g, int pu, int pv, int dirn, float* w)
 }
 
 
+/**
+ * Whether the zero set of h = w.g, increasing along dirn (raycasting_graph), is a single arc across the piece:
+ * h of one sign on the lower edge and of the other on the upper edge (coefficients), so every line across
+ * the piece holds exactly one zero of h. Without it, the piece may carry several arcs, each with its own root.
+ */
+inline int raycasting_onearc(const float* g, int pu, int pv, int dirn, const float* w)
+{
+  int i, result = 1;
+  if (0 == dirn) { /* edges u = 0 and u = 1 */
+    RAYCASTING_UNROLL(RAYCASTING_MV + 1) for (i = 0; i <= RAYCASTING_MV; ++i) {
+      if (i <= pv) {
+        const int q = RAYCASTING_G(0, i), r = RAYCASTING_G(pu, i);
+        if (0.0f < w[0] * g[q] + w[1] * g[q + 1] || 0.0f > w[0] * g[r] + w[1] * g[r + 1]) result = 0;
+      }
+    }
+  }
+  else { /* edges v = 0 and v = 1 */
+    RAYCASTING_UNROLL(RAYCASTING_MU + 1) for (i = 0; i <= RAYCASTING_MU; ++i) {
+      if (i <= pu) {
+        const int q = RAYCASTING_G(i, 0), r = RAYCASTING_G(i, pv);
+        if (0.0f < w[0] * g[q] + w[1] * g[q + 1] || 0.0f > w[0] * g[r] + w[1] * g[r + 1]) result = 0;
+      }
+    }
+  }
+  return result;
+}
+
+
 /* Binomial coefficient (constant where the degrees are). */
 inline float raycasting_binom(int n, int k)
 {
@@ -1260,7 +1288,7 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
           const int known = (0 != st->probe && st->dom[0] + RAYCASTING_KNOWN < st->ku /* within, by a margin */
                              && st->ku < st->dom[1] - RAYCASTING_KNOWN && st->dom[2] + RAYCASTING_KNOWN < st->kv
                              && st->kv < st->dom[3] - RAYCASTING_KNOWN);
-          if (0 != known && (1 == sign || -1 == sign)) {} /* at most one root: the known one */
+          if (0 != known && (1 == sign || -1 == sign) && 0 != raycasting_onearc(g, pu, pv, dirn, w)) {} /* one arc */
           else if (0 != sign || RAYCASTING_SPLITS <= level) { /* at the depth limit: without the certificate of det J */
 #if defined(RAYCASTING_FOLD)
             const int solved = raycasting_leaf(st, g, dirn, w, 2 == sign ? 1 : 0);
