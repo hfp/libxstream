@@ -228,6 +228,10 @@ jobs:
         LIBXSTREAM_MPS=1 make STATIC=0 -C samples/dbm test TESTARG="3 3000 13x5x7" 2>&1 | tee mps.log
         grep -q "LIBXSTREAM-MPS: connected" mps.log || { echo "ERROR: the run did not use OpenCL-MPS"; exit 1; }
 
+    # direct OpenCL only: the solvers against the host reference on PoCL's CPU device
+    - name: Test raycasting sample
+      run: make -j $(nproc) STATIC=0 -C samples/raycasting test
+
   Debian:
     runs-on: ubuntu-latest
     steps:

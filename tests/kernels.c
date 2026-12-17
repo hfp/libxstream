@@ -246,6 +246,14 @@
 
 
 /**
+ * Raycasting: the solvers (0 Newton, 1 certified, 2 both, queued), a version of fixed degrees or of any
+ * degrees up to BEZIER_MAXDEG, roots in order (RAYCASTING_ROOTS), and the optional fold certificate.
+ */
+#define KERNELS_RAYCASTING "-I" LIBXSTREAM_SRCDIR "/libxstream -DBEZIER_MAXDEG=3 -DRAYCASTING_TRIMMED=1 "
+#define KERNELS_RAYCASTING_BICUBIC KERNELS_RAYCASTING "-DRAYCASTING_PU=3 -DRAYCASTING_PV=3 "
+
+
+/**
  * A flavor is a variant of one kernel's parameters, not of the level: the level
  * says what the language provides, the flavor what the host asked to emit.
  *
@@ -333,6 +341,20 @@ static const kernels_file_t kernel_files[] = {
   { LIBXSTREAM_SRCDIR "/samples/stencil/kernels/stencil_bf16.cl", "nv", "-DUSE_BF16=1 -DNV=1 -DSG=32", 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/samples/stencil/kernels/stencil_fp32.cl", "", "", 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/samples/smm/kernels/multiply.cl", "bcst", KERNELS_SMM_BCST, 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/samples/raycasting/kernels/raycasting.cl", "newton",
+    KERNELS_RAYCASTING_BICUBIC "-DRAYCASTING_SOLVER=0 -DRAYCASTING_ROOTS=1", 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/samples/raycasting/kernels/raycasting.cl", "certified",
+    KERNELS_RAYCASTING_BICUBIC "-DRAYCASTING_SOLVER=1 -DRAYCASTING_ROOTS=1", 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/samples/raycasting/kernels/raycasting.cl", "queue",
+    KERNELS_RAYCASTING_BICUBIC "-DRAYCASTING_SOLVER=2 -DRAYCASTING_ROOTS=1", 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/samples/raycasting/kernels/raycasting.cl", "any",
+    KERNELS_RAYCASTING "-DRAYCASTING_SOLVER=2 -DRAYCASTING_ROOTS=1", 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/samples/raycasting/kernels/raycasting.cl", "roots",
+    KERNELS_RAYCASTING_BICUBIC "-DRAYCASTING_SOLVER=1 -DRAYCASTING_ROOTS=4", 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/samples/raycasting/kernels/raycasting.cl", "fold",
+    KERNELS_RAYCASTING_BICUBIC "-DRAYCASTING_SOLVER=1 -DRAYCASTING_ROOTS=1 -DRAYCASTING_FOLD", 0, 0, 0 },
+  { LIBXSTREAM_SRCDIR "/samples/raycasting/kernels/raycasting.cl", "nv",
+    KERNELS_RAYCASTING_BICUBIC "-DRAYCASTING_SOLVER=2 -DRAYCASTING_ROOTS=1", 1, 0, 0 },
   { LIBXSTREAM_SRCDIR "/samples/dbm/kernels/multiply.cl", "flat", KERNELS_DBM_FLAT, 0, 0, 0 },
   { LIBXSTREAM_SRCDIR "/samples/dbm/kernels/multiply.cl", "sgb", KERNELS_DBM_SGB, 0, 1, 0 },
   { LIBXSTREAM_SRCDIR "/samples/dbm/kernels/multiply.cl", "sgbnv", KERNELS_DBM_SGB_NV, 1, 0, 0 },

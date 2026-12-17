@@ -6,10 +6,9 @@ surfaces become Bezier patches by knot insertion; every patch splits into
 sub-patches (candidates), which a tree of bounding volumes (boxes of their
 control points) arranges once per scene: a pixel visits the nearer boxes first
 and skips a box its ray misses or enters beyond the nearest intersection found
-so far (or the candidates are binned into screen tiles per frame). A
-candidate is a starting point for Newton iteration unless its control points
-lie on one side of a plane through the ray, and a certified solver checks
-Newton's result (`RAYCASTING_SOLVER`). The kernel is built for the degrees of
+so far (or the candidates are binned into screen tiles per frame). Newton's
+method starts from the candidates, and a certified solver checks its result
+(`RAYCASTING_SOLVER`). The kernel is built for the degrees of
 the patches (versions), launched once per version, and the nearest intersection
 is shaded (Phong) by a last launch. Trim curves cut the surfaces: an
 intersection counts only where its parameters lie within an odd number of trim
@@ -62,50 +61,38 @@ well. The last frame is written to
   materials as given. By default, a scene whose materials are all black is
   shown in gray (noted), and others as given.
 - `RAYCASTING_UP`: axis that points up, 0 (x), 1 (y, default), or 2 (z).
-- `RAYCASTING_SOLVER`: 2 (default) runs Newton, and checks it by the certified
-  solver; 0 runs Newton only (baseline), which can miss the nearest
-  intersection where it starts off; 1 runs the certified solver only. Two
-  planes through the ray reduce the intersection to two equations. A candidate
-  is excluded where one of them has no root, split where neither certificate
-  holds, and otherwise solved along a curve of one equation (monotone graph),
-  where the other is monotone as well (Jacobian of one sign). Every candidate
-  is solved, hence there is no starting point. Solver 2 certifies every
-  candidate that may hold an intersection nearer than Newton's nearest one
-  (away from trim curves and patch edges, else Newton only starts). Both are
-  exact.
+- `RAYCASTING_SOLVER`: 2 (default) runs Newton's method, and checks its
+  result by the certified solver; 1 runs the certified solver only; 0 runs
+  Newton's method only (baseline), which can miss the nearest intersection
+  where it starts off. Solvers 1 and 2 find the nearest intersection.
 - `RAYCASTING_ROOTS=k`: keeps the first k intersections of every pixel in
   order (up to 8, certified solver), and blends them front to back with an
   opacity of one half (transparency). Intersections closer than 1E-4 of their
   distance are one. With `RAYCASTING_CHECK=2`, the intersections are compared
   against a subdivision of every patch (differing and complete pixels).
-- `RAYCASTING_QUEUE=n`: solver 2 queues the candidates to be certified (n per
-  pixel, 2 by default) after Newton, and work-items take the next one when done
-  with the last (`RAYCASTING_PERSIST` work-items, 32768 by default). A frame
-  that asked for more tasks renders again with a larger queue (reported).
+- `RAYCASTING_QUEUE=n`: solver 2 queues its work after Newton's method (n
+  tasks per pixel, 2 by default), which `RAYCASTING_PERSIST` work-items (32768
+  by default) take one after another. A frame that asked for more tasks
+  renders again with a larger queue (reported).
 - `RAYCASTING_CONTINUE=1`: Newton (solvers 0 and 2) solves the pixels of even x
   and y first; the other pixels start from their neighbours' roots where these
   hit one patch, and skip the candidates then (continuation). Off by default:
   slower, and not more accurate.
 - `RAYCASTING_BVH=0`: finds the candidates of a pixel by the tiles of the
   frame (binned on the host, nearest first) instead of trees of bounding
-  volumes (default). The trees are built once (a tree per version): boxes of
-  the candidates' control points, split at the middle of the largest extent of
-  their centers (k-d tree of LIBXS) down to leaves of a few candidates. A pixel
-  visits the nearer child along the split axis first, without a stack (the
-  node after a subtree is stored for each octant of ray directions), and skips
-  a subtree whose box the ray misses, or enters behind the nearest root so
-  far. Nothing is binned per frame then. Harvesting uses the tiles.
+  volumes (default), which are built once per scene (k-d tree of LIBXS), and
+  nothing is binned per frame. Harvesting uses the tiles.
 - `RAYCASTING_PIPELINE=0`: renders frame by frame instead (no double buffering).
   Checks (`RAYCASTING_CHECK`) render frame by frame anyway.
 - `RAYCASTING_VERSIONS`: versions of the kernel (default and at most 16), one
   per pair of degrees with the most patches first, and one for any degrees if
   pairs remain (1: any degrees only).
-- `RAYCASTING_DEFINES`: further flags to build the kernel, e.g., `-DRAYCASTING_SPLITS=n`
-- `RAYCASTING_GRF=0`: leaves the registers per thread to the compiler; by default, Intel GPUs build the kernel with
-  128 registers (twice the threads), unless `LIBXSTREAM_BIGGRF` asks for more
-  (levels of subdivision, default 16; at the last level a piece is solved without
-  certificate of det J), or `-DRAYCASTING_FOLD` (a piece with a fold, i.e., det J
-  changes sign at most once along the curve, is solved instead of halved).
+- `RAYCASTING_DEFINES`: further flags to build the kernel, e.g.,
+  `-DRAYCASTING_SPLITS=n` (levels of subdivision of the certified solver,
+  default 16).
+- `RAYCASTING_GRF=0`: leaves the registers per thread to the compiler; by
+  default, Intel GPUs build the kernel with 128 registers (twice the threads),
+  unless `LIBXSTREAM_BIGGRF` asks for more.
 - `RAYCASTING_NORMALIZE=0`: keeps the parameters of the patches. By default,
   every patch is reparametrized such that its end weights agree on average
   (weights times cu^i cv^j), which spreads the candidates of the binning
