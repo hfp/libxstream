@@ -129,10 +129,11 @@ typedef struct raycasting_cases_t {
  * is mirrored; otherwise, such a surface is skipped. With trim, the profiles (NurbsProfile,
  * LinearProfile) of a surface trim it: a point is kept if it lies within an odd number of
  * loops (orientation is ignored); with repair, a gap within or at the end of a loop is closed
- * by a line, otherwise, such a surface is not trimmed.
+ * by a line, otherwise, such a surface is not trimmed. Palette: colors per surface (1), the
+ * materials as given (0), or one gray if all of them are black (otherwise).
  */
 int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize,
-  int repair, int trim);
+  int repair, int trim, int palette);
 void raycasting_scene_release(raycasting_scene_t* scene);
 
 /* Whether patch p keeps (u, v) of the patch: odd winding number of its trim loops (1 if not trimmed). */

@@ -58,6 +58,9 @@ well. The last frame is written to
   ```
 
   With `-`, the text goes to the standard error and there is no preview.
+- `RAYCASTING_PALETTE`: 1 colors every surface from a palette, 0 keeps the
+  materials as given. By default, a scene whose materials are all black is
+  shown in gray (noted), and others as given.
 - `RAYCASTING_UP`: axis that points up, 0 (x), 1 (y, default), or 2 (z).
 - `RAYCASTING_SOLVER`: 2 (default) runs Newton, and checks it by the certified
   solver; 0 runs Newton only (baseline), which can miss the nearest

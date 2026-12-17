@@ -81,6 +81,7 @@ typedef struct raycasting_parser_t {
   int nprof, maxprof, pfirst, pc_start, pc_count, plinkage, pinvalid, plinear;
   int trim, repaired, ntrimskip; /* repaired: the knots of the current surface */
   int nskip, nweights; /* surfaces skipped, and patches skipped (weights) */
+  int *surface, maxsurface, nsurfaces; /* surface of every patch (palette) */
 } raycasting_parser_t;
 
 
@@ -626,6 +627,7 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
 static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* scene, const double reparam[2])
 {
   const int nu = parser->nu, nv = parser->nv, pu = parser->uknots.size - nu - 1, pv = parser->vknots.size - nv - 1;
+  const int first = scene->npatches;
   double *vgrid = NULL, *tgrid = NULL, *ugrid = NULL;
   int result = EXIT_SUCCESS, valid = 0, su = 0, sv = 0, i, j;
   if (1 <= pu && RAYCASTING_MAXDEG >= pu && 1 <= pv && RAYCASTING_MAXDEG >= pv && 0 < nu && 0 < nv
@@ -676,6 +678,11 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
     }
   }
   if (EXIT_SUCCESS == result && 0 == valid) ++parser->nskip;
+  if (EXIT_SUCCESS == result && first < scene->npatches) { /* patches of one more surface */
+    result = raycasting_grow((void**)&parser->surface, &parser->maxsurface, first, scene->npatches - first, sizeof(int));
+    for (i = first; i < scene->npatches && EXIT_SUCCESS == result; ++i) parser->surface[i] = parser->nsurfaces;
+    ++parser->nsurfaces;
+  }
   free(vgrid);
   free(tgrid);
   free(ugrid);
@@ -934,8 +941,50 @@ static int raycasting_binary(const char text[], long size)
 }
 
 
+/**
+ * Colors per surface (palette) where asked (1), or the materials as given (0), or else one gray with
+ * a highlight where the materials of all patches are black (the file holds no colors to keep).
+ */
+static int raycasting_palette(raycasting_scene_t* scene, const int surface[], int palette, const char filename[]);
+static int raycasting_palette(raycasting_scene_t* scene, const int surface[], int palette, const char filename[])
+{
+  static const float colors[][3] = {{0.36f, 0.52f, 0.72f}, {0.78f, 0.50f, 0.32f}, {0.50f, 0.66f, 0.46f},
+    {0.82f, 0.74f, 0.52f}, {0.48f, 0.50f, 0.60f}, {0.72f, 0.38f, 0.32f}, {0.30f, 0.62f, 0.62f}, {0.58f, 0.42f, 0.62f}};
+  const int ncolors = (int)(sizeof(colors) / sizeof(*colors));
+  int result = EXIT_SUCCESS, black = 1, p, k, c;
+  for (p = 0; p < scene->npatches && 0 != black; ++p) { /* ambient, diffuse, and specular color */
+    const float* const m = scene->materials + RAYCASTING_MATERIAL * scene->patches[RAYCASTING_PATCH * p + 3];
+    for (k = 0; k < 9; ++k) {
+      if (0.02f < m[k]) black = 0;
+    }
+  }
+  if (1 == palette || (0 != palette && 0 != black)) {
+    const int base = scene->nmaterials, n = (1 == palette ? ncolors : 1);
+    for (k = 0; k < n && EXIT_SUCCESS == result; ++k) {
+      const int material = raycasting_material(scene);
+      if (0 <= material) {
+        float* const m = scene->materials + RAYCASTING_MATERIAL * material;
+        for (c = 0; c < 3; ++c) {
+          m[c] = m[3 + c] = (1 == palette ? colors[k][c] : (0.70f + 0.03f * c));
+          m[6 + c] = 0.25f;
+        }
+        m[9] = 0.25f;
+      }
+      else result = EXIT_FAILURE;
+    }
+    for (p = 0; p < scene->npatches && EXIT_SUCCESS == result; ++p) {
+      scene->patches[RAYCASTING_PATCH * p + 3] = base + surface[p] % n;
+    }
+    if (EXIT_SUCCESS == result && 1 != palette) {
+      fprintf(stderr, "WARN: materials of \"%s\" are black, gray instead (RAYCASTING_PALETTE=0: as given)\n", filename);
+    }
+  }
+  return result;
+}
+
+
 int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize,
-  int repair, int trim)
+  int repair, int trim, int palette)
 {
   FILE* const file = fopen(filename, "rb");
   raycasting_parser_t* const parser = (raycasting_parser_t*)calloc(1, sizeof(raycasting_parser_t));
@@ -977,6 +1026,7 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
       parser->ntrimskip, filename);
   }
   if (EXIT_SUCCESS == result && 0 == scene->npatches) result = EXIT_FAILURE;
+  if (EXIT_SUCCESS == result) result = raycasting_palette(scene, parser->surface, palette, filename);
   if (EXIT_SUCCESS != result) {
     fprintf(stderr, "ERROR: cannot read NURBS surfaces from \"%s\"\n", filename);
     raycasting_scene_release(scene);
@@ -991,6 +1041,7 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
     free(parser->pindex.data);
     free(parser->pknots.data);
     free(parser->prof);
+    free(parser->surface);
     free(parser);
   }
   if (NULL != file) fclose(file);

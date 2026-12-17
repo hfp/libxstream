@@ -663,7 +663,8 @@ int main(int argc, char* argv[])
   }
   if (EXIT_SUCCESS == result) {
     result = raycasting_scene_load(&scene, filename, reparam, libxs_getenv_int("RAYCASTING_NORMALIZE", 1),
-      libxs_getenv_int("RAYCASTING_REPAIR", 1), libxs_getenv_int("RAYCASTING_TRIM", 1));
+      libxs_getenv_int("RAYCASTING_REPAIR", 1), libxs_getenv_int("RAYCASTING_TRIM", 1),
+      libxs_getenv_int("RAYCASTING_PALETTE", -1));
   }
   else memset(&scene, 0, sizeof(scene));
   if (EXIT_SUCCESS == result) {
