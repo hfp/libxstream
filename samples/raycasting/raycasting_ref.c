@@ -22,7 +22,7 @@
 #if !defined(RAYCASTING_REF_DEPTH)
 # define RAYCASTING_REF_DEPTH 48
 #endif
-#define RAYCASTING_REF_NET (RAYCASTING_POINT * (RAYCASTING_MAXDEG + 1) * (RAYCASTING_MAXDEG + 1))
+#define RAYCASTING_REF_NET (RAYCASTING_POINT * (RAYCASTING_DEGLIMIT + 1) * (RAYCASTING_DEGLIMIT + 1))
 
 
 typedef struct raycasting_ref_ray_t {
@@ -81,7 +81,7 @@ static void raycasting_ref_setup(raycasting_ref_ray_t* ray, const float eye[3], 
 static void raycasting_ref_eval(double p[], double xu[], double xv[], const double net[], int pu, int pv, double u, double v);
 static void raycasting_ref_eval(double p[], double xu[], double xv[], const double net[], int pu, int pv, double u, double v)
 {
-  double row[2 * RAYCASTING_POINT * (RAYCASTING_MAXDEG + 1)], value[2 * RAYCASTING_POINT], deriv[2 * RAYCASTING_POINT];
+  double row[2 * RAYCASTING_POINT * (RAYCASTING_DEGLIMIT + 1)], value[2 * RAYCASTING_POINT], deriv[2 * RAYCASTING_POINT];
   int j, c;
   for (j = 0; j <= pv; ++j) { /* every row at u: value and derivative (interleaved as points of dim 8) */
     libxs_bezier_eval(value, deriv, net + RAYCASTING_POINT * (pu + 1) * j, pu, RAYCASTING_POINT, u);

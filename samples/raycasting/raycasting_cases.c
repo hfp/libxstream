@@ -136,8 +136,8 @@ static int raycasting_cases_patch(raycasting_cases_t* cases, FILE* file)
 {
   raycasting_scene_t* const scene = &cases->scene;
   int index = -1, pu = 0, pv = 0, n = 0, q;
-  int result = ((3 == fscanf(file, "%i %i %i", &index, &pu, &pv) && 0 <= index && 1 <= pu && RAYCASTING_MAXDEG >= pu
-                  && 1 <= pv && RAYCASTING_MAXDEG >= pv) ? EXIT_SUCCESS : EXIT_FAILURE);
+  int result = ((3 == fscanf(file, "%i %i %i", &index, &pu, &pv) && 0 <= index && 1 <= pu && RAYCASTING_DEGLIMIT >= pu
+                  && 1 <= pv && RAYCASTING_DEGLIMIT >= pv) ? EXIT_SUCCESS : EXIT_FAILURE);
   if (EXIT_SUCCESS == result) {
     n = (pu + 1) * (pv + 1);
     result = raycasting_cases_grow((void**)&scene->points, &scene->maxpoints, RAYCASTING_POINT * scene->npoints,

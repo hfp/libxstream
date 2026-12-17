@@ -12,7 +12,7 @@
 
 /* any degree of a patch */
 #if !defined(BEZIER_MAXDEG)
-# define BEZIER_MAXDEG RAYCASTING_MAXDEG
+# define BEZIER_MAXDEG RAYCASTING_DEGLIMIT
 #endif
 
 #include <libxstream/opencl/libxstream_cpu_begin.h>

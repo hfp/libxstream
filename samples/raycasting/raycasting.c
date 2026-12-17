@@ -688,8 +688,8 @@ int main(int argc, char* argv[])
       result = EXIT_FAILURE;
     }
   }
-  if (EXIT_SUCCESS == result && (1 > maxdeg || RAYCASTING_MAXDEG < maxdeg)) {
-    fprintf(stderr, "ERROR: RAYCASTING_MAXDEG=%i is not within 1 and %i\n", maxdeg, RAYCASTING_MAXDEG);
+  if (EXIT_SUCCESS == result && (1 > maxdeg || RAYCASTING_DEGLIMIT < maxdeg)) {
+    fprintf(stderr, "ERROR: RAYCASTING_MAXDEG=%i is not within 1 and %i\n", maxdeg, RAYCASTING_DEGLIMIT);
     result = EXIT_FAILURE;
   }
   if (EXIT_SUCCESS == result && NULL != env_tolerance && '\0' != *env_tolerance) {

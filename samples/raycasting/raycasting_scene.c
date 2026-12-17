@@ -27,7 +27,7 @@
 #define RAYCASTING_C 0.70710678118654752440
 #define RAYCASTING_A 0.35355339059327376220
 /* largest number of control points of a candidate (sub-patch) */
-#define RAYCASTING_HULL ((RAYCASTING_MAXDEG + 1) * (RAYCASTING_MAXDEG + 1))
+#define RAYCASTING_HULL ((RAYCASTING_DEGLIMIT + 1) * (RAYCASTING_DEGLIMIT + 1))
 /* highest degree of a trim curve */
 #define RAYCASTING_TRIMDEG 15
 /* halvings of a trim curve at most until its pieces are monotone in v */
@@ -385,13 +385,13 @@ static int raycasting_append(raycasting_scene_t* scene, const double* grid, int 
     m[7] = 1;
   }
   if (EXIT_SUCCESS == result && 0 != valid) {
-    /* net of (RAYCASTING_MAXDEG + 1)^2 points (row by row): the patch, then raised in u (rows) and in v (columns) */
-    double net[RAYCASTING_POINT * (RAYCASTING_MAXDEG + 1) * (RAYCASTING_MAXDEG + 1)];
-    double column[RAYCASTING_POINT * (RAYCASTING_MAXDEG + 1)];
+    /* net of (RAYCASTING_DEGLIMIT + 1)^2 points (row by row): the patch, then raised in u (rows) and in v (columns) */
+    double net[RAYCASTING_POINT * (RAYCASTING_DEGLIMIT + 1) * (RAYCASTING_DEGLIMIT + 1)];
+    double column[RAYCASTING_POINT * (RAYCASTING_DEGLIMIT + 1)];
     int* const patch = scene->patches + RAYCASTING_PATCH * scene->npatches;
     float* const dst = scene->points + RAYCASTING_POINT * scene->npoints;
     int d, k;
-#define RAYCASTING_NET(I, J) (net + RAYCASTING_POINT * ((J) * (RAYCASTING_MAXDEG + 1) + (I)))
+#define RAYCASTING_NET(I, J) (net + RAYCASTING_POINT * ((J) * (RAYCASTING_DEGLIMIT + 1) + (I)))
     for (j = 0; j <= pv; ++j) {
       for (i = 0; i <= pu; ++i) {
         const double* const src = grid + RAYCASTING_POINT * ((size_t)(b * pv + j) * nu + (a * pu + i));
@@ -2841,7 +2841,7 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
 {
   raycasting_parser_t* const parser = (raycasting_parser_t*)calloc(1, sizeof(raycasting_parser_t));
   int result = ((NULL != parser && NULL != scene && NULL != reparam && 0 < reparam[0] && 0 < reparam[1] && 1 <= maxdeg
-                  && RAYCASTING_MAXDEG >= maxdeg && 0 < tolerance) ? EXIT_SUCCESS : EXIT_FAILURE), i;
+                  && RAYCASTING_DEGLIMIT >= maxdeg && 0 < tolerance) ? EXIT_SUCCESS : EXIT_FAILURE), i;
   if (NULL != scene) memset(scene, 0, sizeof(*scene));
   if (EXIT_SUCCESS == result) {
     parser->names = libxs_registry_create();
@@ -3073,7 +3073,7 @@ static double raycasting_binom(int n, int k)
 void raycasting_net(float net[], const float points[], int pu, int pv, const float domain[], double scale[2])
 {
   const int n = (pu + 1) * (pv + 1), nu = 2 * pu;
-  double x[RAYCASTING_POINT * RAYCASTING_HULL], w[24 * RAYCASTING_MAXDEG * RAYCASTING_MAXDEG];
+  double x[RAYCASTING_POINT * RAYCASTING_HULL], w[24 * RAYCASTING_DEGLIMIT * RAYCASTING_DEGLIMIT];
   double lu = 0, lv = 0, cu = 1, cv = 1;
   int r, q, i, j, k, l, c;
   for (q = 0; q < RAYCASTING_POINT * n; ++q) x[q] = points[q];

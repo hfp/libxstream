@@ -26,7 +26,7 @@ cd samples/raycasting
 make
 ```
 
-Produces `raycasting.x` and `raycasting_replay.x`. `MAXDEG=n` sets the highest degree of a patch
+Produces `raycasting.x` and `raycasting_replay.x`. `DEGLIMIT=n` sets the highest degree of a patch
 the build supports (default: 15). Requires an OpenCL runtime and LIBXS in a sibling directory.
 
 ## Run
@@ -94,7 +94,7 @@ well. The last frame is written to
   per pair of degrees with the most patches first, and one for any degrees if
   pairs remain (1: any degrees only).
 - `RAYCASTING_MAXDEG`: highest degree of a patch (default: 3, at most
-  `MAXDEG`). A patch of a higher degree is lowered to it, and halved where the
+  `DEGLIMIT`). A patch of a higher degree is lowered to it, and halved where the
   error exceeds the tolerance; the number of such surfaces and the largest
   error are noted.
 - `RAYCASTING_TOLERANCE`: error of lowering a patch, relative to the extent of

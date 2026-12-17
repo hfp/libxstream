@@ -16,8 +16,8 @@
 #include <math.h>
 
 /* highest degree of a Bezier patch in either direction (the environment's RAYCASTING_MAXDEG is at most this) */
-#if !defined(RAYCASTING_MAXDEG)
-# define RAYCASTING_MAXDEG 15
+#if !defined(RAYCASTING_DEGLIMIT)
+# define RAYCASTING_DEGLIMIT 15
 #endif
 /* highest degree of a surface read (above the chosen maximum, it is lowered) */
 #define RAYCASTING_MAXLOWER 63
@@ -157,7 +157,7 @@ typedef struct raycasting_cases_t {
  * materials as given (0), or one gray if all of them are black (otherwise). The axis that points
  * up is z if an Info node says the file was converted from IGES, otherwise y (Open Inventor). Elevate:
  * the degrees of a patch are raised to 1, 3, 7, or 15 up to maxdeg (the same surface; few versions of the kernel).
- * A patch above maxdeg (at most RAYCASTING_MAXDEG) is lowered to it, halved until within the tolerance, which
+ * A patch above maxdeg (at most RAYCASTING_DEGLIMIT) is lowered to it, halved until within the tolerance, which
  * is relative to the extent of its surface.
  */
 int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize,
