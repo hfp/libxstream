@@ -21,6 +21,9 @@ Separator {
         }
 }
 
+# z points up in the data: turned to y up (Open Inventor), as in nrbduck.wrl
+Rotation { rotation 1 0 0 -1.5707963 }
+
 Separator {
   USE Material1
   Separator {

@@ -616,7 +616,8 @@ int main(int argc, char* argv[])
   FILE* const video = (0 != vstdout ? stdout : ((NULL != env_video && '\0' != *env_video) ? fopen(env_video, "wb") : NULL));
   FILE* const text = (0 != vstdout ? stderr : stdout); /* text does not go into the frames */
   const int nroots = LIBXS_CLMP(libxs_getenv_int("RAYCASTING_ROOTS", 1), 1, RAYCASTING_MAXROOTS); /* in order */
-  const int solver = (1 < nroots ? 1 : libxs_getenv_int("RAYCASTING_SOLVER", 2)), up = libxs_getenv_int("RAYCASTING_UP", 1);
+  const char* const env_up = getenv("RAYCASTING_UP"); /* default: as the file suggests (scene) */
+  const int solver = (1 < nroots ? 1 : libxs_getenv_int("RAYCASTING_SOLVER", 2));
   const int continuation = (1 != solver ? libxs_getenv_int("RAYCASTING_CONTINUE", 0) : 0); /* Newton only */
   const int harvest = ((NULL != env_harvest && '\0' != *env_harvest) ? 1 : 0);
   const int check = LIBXS_MAX(libxs_getenv_int("RAYCASTING_CHECK", 0), 2 * harvest); /* harvesting compares */
@@ -641,7 +642,7 @@ int main(int argc, char* argv[])
   libxs_timer_tick_t start = 0;
   size_t size[2];
   const int pipelined = (0 == check && 2 < nframes ? libxs_getenv_int("RAYCASTING_PIPELINE", 1) : 0); /* checks: no */
-  int result = libxstream_init(), f, nrows = 0, ndiff = 0, ntimed = 0;
+  int result = libxstream_init(), f, nrows = 0, ndiff = 0, ntimed = 0, up = 1;
   int counts[4] = {0, 0, 0, 0}, nlayers[2] = {0, 0}; /* nlayers: pixels whose roots differ, and those with all roots */
   char* end = NULL;
   memset(&device, 0, sizeof(device));
@@ -667,6 +668,12 @@ int main(int argc, char* argv[])
       libxs_getenv_int("RAYCASTING_PALETTE", -1));
   }
   else memset(&scene, 0, sizeof(scene));
+  if (EXIT_SUCCESS == result) {
+    up = libxs_getenv_int("RAYCASTING_UP", scene.up);
+    if ((NULL == env_up || '\0' == *env_up) && 2 == up) {
+      fprintf(stderr, "WARN: \"%s\" was converted from IGES, z points up (RAYCASTING_UP=1: y)\n", filename);
+    }
+  }
   if (EXIT_SUCCESS == result) {
     result = raycasting_bins_init(&bins, &scene, nsub, width, height, RAYCASTING_TILE,
       libxs_getenv_int("RAYCASTING_VERSIONS", RAYCASTING_NVERSIONS));

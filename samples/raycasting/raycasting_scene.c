@@ -41,7 +41,9 @@ typedef enum raycasting_node_t {
   raycasting_node_nurbs,
   raycasting_node_pcoord2,
   raycasting_node_pcoord3,
-  raycasting_node_profile
+  raycasting_node_profile,
+  raycasting_node_xseparator, /* TransformSeparator: scopes the transform only */
+  raycasting_node_xform /* Rotation, RotationXYZ, Translation, Scale, Transform, or MatrixTransform */
 } raycasting_node_t;
 
 typedef struct raycasting_lexer_t {
@@ -51,7 +53,14 @@ typedef struct raycasting_lexer_t {
   int kind, pending; /* kind: 0 (end), '{', '}', '[', ']', 'w' (word), or 's' (string) */
 } raycasting_lexer_t;
 
+/* Fields of a transform node (Inventor defaults until read): what the node is, then its fields. */
+typedef struct raycasting_xfields_t {
+  double translation[3], rotation[4], scale[3], orientation[4], center[3], matrix[16], angle;
+  int kind, axis; /* kind: 'R' (Rotation), 'A' (RotationXYZ), 'T', 'S', 'F' (Transform), 'M' (MatrixTransform) */
+} raycasting_xfields_t;
+
 typedef struct raycasting_frame_t {
+  double xform[12]; /* transform (restored at the end of a Separator) */
   raycasting_node_t kind;
   int def, coord_start, coord_count, material;
   int pc_start, pc_count, nprof, pfirst, nprofiles; /* profile state (restored at the end of a Separator) */
@@ -72,6 +81,8 @@ typedef struct raycasting_parser_t {
   raycasting_frame_t stack[RAYCASTING_DEPTH];
   raycasting_name_t names[RAYCASTING_NAMES];
   raycasting_array_t values, pool, uknots, vknots;
+  double xform[12]; /* affine transform of the points: rows of (A | t), applied as A x + t w */
+  raycasting_xfields_t xfields;
   int depth, nnames, coord_start, coord_count, material, nu, nv;
   const double* reparam;
   int normalize, repair, nrepair, uniform[2]; /* uniform: clamped uniform knots in u and v */
@@ -622,19 +633,130 @@ static int raycasting_loops(raycasting_parser_t* parser, raycasting_scene_t* sce
 }
 
 
+/* Rotation about an axis (any length, zero: none) by an angle (radians), as the transform m (rows of A | t). */
+static void raycasting_xform_rotation(double m[12], const double axis[3], double angle);
+static void raycasting_xform_rotation(double m[12], const double axis[3], double angle)
+{
+  const double len = sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+  const double c = (0 < len ? cos(angle) : 1.0), s = (0 < len ? sin(angle) : 0.0);
+  double k[3];
+  int i, j;
+  for (i = 0; i < 3; ++i) k[i] = (0 < len ? axis[i] / len : 0);
+  for (i = 0; i < 3; ++i) {
+    for (j = 0; j < 3; ++j) m[4 * i + j] = (i == j ? c : 0.0) + (1.0 - c) * k[i] * k[j];
+    m[4 * i + 3] = 0;
+  }
+  m[1] -= s * k[2]; /* plus the cross-product matrix of k, times s */
+  m[2] += s * k[1];
+  m[4] += s * k[2];
+  m[6] -= s * k[0];
+  m[8] -= s * k[1];
+  m[9] += s * k[0];
+}
+
+
+/* Product c = a b of two transforms (rows of A | t): b applies first; c may be a or b. */
+static void raycasting_xform_mul(double c[12], const double a[12], const double b[12]);
+static void raycasting_xform_mul(double c[12], const double a[12], const double b[12])
+{
+  double r[12];
+  int i, j;
+  for (i = 0; i < 3; ++i) {
+    for (j = 0; j < 4; ++j) {
+      r[4 * i + j] = a[4 * i + 0] * b[0 + j] + a[4 * i + 1] * b[4 + j] + a[4 * i + 2] * b[8 + j] + (3 == j ? a[4 * i + 3] : 0);
+    }
+  }
+  memcpy(c, r, sizeof(r));
+}
+
+
+/* Transform as diagonal (scale, ones by default) and translation (zero by default). */
+static void raycasting_xform_affine(double m[12], const double scale[3], const double translation[3]);
+static void raycasting_xform_affine(double m[12], const double scale[3], const double translation[3])
+{
+  int i, j;
+  for (i = 0; i < 3; ++i) {
+    for (j = 0; j < 3; ++j) m[4 * i + j] = (i == j ? (NULL != scale ? scale[i] : 1.0) : 0.0);
+    m[4 * i + 3] = (NULL != translation ? translation[i] : 0.0);
+  }
+}
+
+
+/* Applies a transform node (fields read) to the parser's transform: the node's transform applies first. */
+static void raycasting_xform_node(raycasting_parser_t* parser);
+static void raycasting_xform_node(raycasting_parser_t* parser)
+{
+  const raycasting_xfields_t* const f = &parser->xfields;
+  double m[12], n[12];
+  int i;
+  if ('R' == f->kind) raycasting_xform_rotation(m, f->rotation, f->rotation[3]);
+  else if ('A' == f->kind) {
+    double axis[3];
+    for (i = 0; i < 3; ++i) axis[i] = (i == f->axis ? 1.0 : 0.0);
+    raycasting_xform_rotation(m, axis, f->angle);
+  }
+  else if ('T' == f->kind) raycasting_xform_affine(m, NULL, f->translation);
+  else if ('S' == f->kind) raycasting_xform_affine(m, f->scale, NULL);
+  else if ('M' == f->kind) { /* row vectors (Inventor): x M, translation in the last row */
+    for (i = 0; i < 3; ++i) {
+      m[4 * i + 0] = f->matrix[0 + i];
+      m[4 * i + 1] = f->matrix[4 + i];
+      m[4 * i + 2] = f->matrix[8 + i];
+      m[4 * i + 3] = f->matrix[12 + i];
+    }
+  }
+  else { /* Transform: T C R SR S SR^-1 C^-1 */
+    double minus[3];
+    for (i = 0; i < 3; ++i) minus[i] = -f->center[i];
+    raycasting_xform_affine(m, NULL, f->translation);
+    raycasting_xform_affine(n, NULL, f->center);
+    raycasting_xform_mul(m, m, n);
+    raycasting_xform_rotation(n, f->rotation, f->rotation[3]);
+    raycasting_xform_mul(m, m, n);
+    raycasting_xform_rotation(n, f->orientation, f->orientation[3]);
+    raycasting_xform_mul(m, m, n);
+    raycasting_xform_affine(n, f->scale, NULL);
+    raycasting_xform_mul(m, m, n);
+    raycasting_xform_rotation(n, f->orientation, -f->orientation[3]);
+    raycasting_xform_mul(m, m, n);
+    raycasting_xform_affine(n, NULL, minus);
+    raycasting_xform_mul(m, m, n);
+  }
+  raycasting_xform_mul(parser->xform, parser->xform, m);
+}
+
+
 /* Turns the current NURBS surface into Bezier patches (decomposed in v, then in u, homogeneous). */
 static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* scene, const double reparam[2]);
 static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* scene, const double reparam[2])
 {
   const int nu = parser->nu, nv = parser->nv, pu = parser->uknots.size - nu - 1, pv = parser->vknots.size - nv - 1;
   const int first = scene->npatches;
-  double *vgrid = NULL, *tgrid = NULL, *ugrid = NULL;
+  double *vgrid = NULL, *tgrid = NULL, *ugrid = NULL, *moved = NULL;
   int result = EXIT_SUCCESS, valid = 0, su = 0, sv = 0, i, j;
   if (1 <= pu && RAYCASTING_MAXDEG >= pu && 1 <= pv && RAYCASTING_MAXDEG >= pv && 0 < nu && 0 < nv
       && parser->coord_count >= nu * nv)
   {
-    const double* const src = parser->pool.data + RAYCASTING_POINT * (size_t)parser->coord_start;
-    valid = (EXIT_SUCCESS == raycasting_decompose(&vgrid, &sv, &parser->vknots, parser->uniform[1], src, nv, nu) ? 1 : 0);
+    const double* src = parser->pool.data + RAYCASTING_POINT * (size_t)parser->coord_start;
+    const double* const m = parser->xform;
+    if (1 != m[0] || 0 != m[1] || 0 != m[2] || 0 != m[3] || 0 != m[4] || 1 != m[5] || 0 != m[6] || 0 != m[7] || 0 != m[8]
+        || 0 != m[9] || 1 != m[10] || 0 != m[11])
+    { /* transformed: homogeneous points (x w, y w, z w, w) become (A x w + t w, w) */
+      moved = (double*)malloc(sizeof(double) * RAYCASTING_POINT * nu * nv);
+      if (NULL != moved) {
+        for (i = 0; i < nu * nv; ++i) {
+          const double* const p = src + RAYCASTING_POINT * (size_t)i;
+          double* const q = moved + RAYCASTING_POINT * (size_t)i;
+          for (j = 0; j < 3; ++j) q[j] = m[4 * j + 0] * p[0] + m[4 * j + 1] * p[1] + m[4 * j + 2] * p[2] + m[4 * j + 3] * p[3];
+          q[3] = p[3];
+        }
+        src = moved;
+      }
+      else result = EXIT_FAILURE;
+    }
+    if (EXIT_SUCCESS == result) {
+      valid = (EXIT_SUCCESS == raycasting_decompose(&vgrid, &sv, &parser->vknots, parser->uniform[1], src, nv, nu) ? 1 : 0);
+    }
     if (0 != valid) {
       const int nv2 = pv * sv + 1;
       tgrid = (double*)malloc(sizeof(double) * RAYCASTING_POINT * nu * nv2);
@@ -686,6 +808,7 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
   free(vgrid);
   free(tgrid);
   free(ugrid);
+  free(moved);
   return result;
 }
 
@@ -740,6 +863,32 @@ static int raycasting_field(raycasting_parser_t* parser, raycasting_scene_t* sce
         else if (0 == strcmp("ADD_TO_CURRENT", parser->lex.token)) parser->plinkage = RAYCASTING_ADD_TO_CURRENT;
         else parser->plinkage = RAYCASTING_START_FIRST;
       }
+      else result = EXIT_FAILURE;
+    }
+  }
+  else if (raycasting_node_xform == kind) {
+    raycasting_xfields_t* const f = &parser->xfields;
+    const char* const fields[] = {"translation", "rotation", "scaleFactor", "scaleOrientation", "center", "matrix", "angle"};
+    const int counts[] = {3, 4, 3, 4, 3, 16, 1};
+    double* dst[7];
+    dst[0] = f->translation;
+    dst[1] = f->rotation;
+    dst[2] = f->scale;
+    dst[3] = f->orientation;
+    dst[4] = f->center;
+    dst[5] = f->matrix;
+    dst[6] = &f->angle;
+    for (i = 0; i < 7; ++i) {
+      if (0 == strcmp(fields[i], name)) {
+        result = raycasting_values(parser, counts[i], NULL);
+        for (c = 0; c < counts[i] && EXIT_SUCCESS == result; ++c) {
+          if (c < parser->values.size) dst[i][c] = parser->values.data[c];
+          else result = EXIT_FAILURE;
+        }
+      }
+    }
+    if (0 == strcmp("axis", name)) { /* RotationXYZ: X, Y, or Z */
+      if ('w' == raycasting_lex(&parser->lex)) f->axis = LIBXS_CLMP(toupper((unsigned char)parser->lex.token[0]) - 'X', 0, 2);
       else result = EXIT_FAILURE;
     }
   }
@@ -836,7 +985,24 @@ static int raycasting_node(raycasting_parser_t* parser, raycasting_scene_t* scen
     frame->nprof = parser->nprof;
     frame->pfirst = parser->pfirst;
     frame->nprofiles = parser->profiles.size;
+    memcpy(frame->xform, parser->xform, sizeof(frame->xform));
     if (0 == strcmp("Separator", name)) frame->kind = raycasting_node_separator;
+    else if (0 == strcmp("TransformSeparator", name)) frame->kind = raycasting_node_xseparator;
+    else if (0 == strcmp("Rotation", name) || 0 == strcmp("RotationXYZ", name) || 0 == strcmp("Translation", name)
+             || 0 == strcmp("Scale", name) || 0 == strcmp("Transform", name) || 0 == strcmp("MatrixTransform", name))
+    {
+      raycasting_xfields_t* const f = &parser->xfields;
+      const double zero[4] = {0, 0, 1, 0}; /* rotation: axis z, angle zero */
+      int i;
+      frame->kind = raycasting_node_xform;
+      memset(f, 0, sizeof(*f));
+      memcpy(f->rotation, zero, sizeof(zero));
+      memcpy(f->orientation, zero, sizeof(zero));
+      f->scale[0] = f->scale[1] = f->scale[2] = 1;
+      for (i = 0; i < 4; ++i) f->matrix[5 * i] = 1;
+      f->kind = ('M' == name[0] ? 'M' : ('S' == name[0] ? 'S' : ('R' == name[0] ? ('\0' == name[8] ? 'R' : 'A')
+                                                                                 : ('\0' == name[9] ? 'F' : 'T'))));
+    }
     else if (0 == strcmp("ProfileCoordinate2", name)) frame->kind = raycasting_node_pcoord2;
     else if (0 == strcmp("ProfileCoordinate3", name)) frame->kind = raycasting_node_pcoord3;
     else if (0 == strcmp("NurbsProfile", name) || 0 == strcmp("LinearProfile", name)) {
@@ -872,8 +1038,11 @@ static int raycasting_close(raycasting_parser_t* parser, raycasting_scene_t* sce
     const raycasting_frame_t* const frame = parser->stack + --parser->depth;
     if (raycasting_node_nurbs == frame->kind) result = raycasting_nurbs(parser, scene, parser->reparam);
     else if (raycasting_node_profile == frame->kind) result = raycasting_profile(parser);
+    else if (raycasting_node_xform == frame->kind) raycasting_xform_node(parser);
+    else if (raycasting_node_xseparator == frame->kind) memcpy(parser->xform, frame->xform, sizeof(parser->xform));
     if (0 <= frame->def) parser->names[frame->def].material = parser->material;
     if (raycasting_node_separator == frame->kind) {
+      memcpy(parser->xform, frame->xform, sizeof(parser->xform));
       parser->coord_start = frame->coord_start;
       parser->coord_count = frame->coord_count;
       parser->material = frame->material;
@@ -941,6 +1110,38 @@ static int raycasting_binary(const char text[], long size)
 }
 
 
+/* Axis that points up: 2 (z) if an Info node mentions IGES (CAD conversion), otherwise 1 (y, Open Inventor). */
+static int raycasting_up(const char text[], size_t size);
+static int raycasting_up(const char text[], size_t size)
+{
+  size_t i = 0, j;
+  int result = 1, quoted = 0, info = 0;
+  for (; i < size && 1 == result; ++i) {
+    if ('"' == text[i]) {
+      quoted = !quoted;
+      if (0 != quoted && 0 != info) { /* string of an Info node: look for "IGES" as a word */
+        for (j = i + 1; j + 4 <= size && '"' != text[j] && 1 == result; ++j) {
+          if (0 == isalpha((unsigned char)text[j - 1]) && 'i' == tolower((unsigned char)text[j])
+              && 'g' == tolower((unsigned char)text[j + 1]) && 'e' == tolower((unsigned char)text[j + 2])
+              && 's' == tolower((unsigned char)text[j + 3]))
+          {
+            result = 2;
+          }
+        }
+      }
+      if (0 == quoted) info = 0;
+    }
+    else if (0 == quoted && i + 4 <= size && 0 == strncmp(text + i, "Info", 4)
+             && (0 == i || 0 == isalnum((unsigned char)text[i - 1]))
+             && (i + 4 == size || 0 == isalnum((unsigned char)text[i + 4])))
+    {
+      info = 1;
+    }
+  }
+  return result;
+}
+
+
 /**
  * Colors per surface (palette) where asked (1), or the materials as given (0), or else one gray with
  * a highlight where the materials of all patches are black (the file holds no colors to keep).
@@ -1003,6 +1204,8 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
     parser->repair = repair;
     parser->trim = trim;
     parser->material = raycasting_material(scene);
+    raycasting_xform_affine(parser->xform, NULL, NULL);
+    scene->up = raycasting_up(text, (size_t)size);
     if (0 <= parser->material) result = raycasting_parse(parser, scene);
     else result = EXIT_FAILURE;
   }

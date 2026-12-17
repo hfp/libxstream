@@ -69,6 +69,7 @@ typedef struct raycasting_scene_t {
   int* trims; /* per patch: first trim piece of its surface, and their count (zero: not trimmed) */
   double* tmaps; /* per patch: map of its (u, v) to the knots of its surface, (a, b, c, d) per direction */
   int npoints, npatches, nmaterials, ncurves, ncurvefloats, ntrimmed, ngaps;
+  int up; /* axis that points up as the file suggests: 1 (y, Open Inventor), or 2 (z, converted from IGES) */
   int maxpoints, maxpatches, maxmaterials, maxcurves, maxtcurve, maxtrims, maxtmaps;
   float lo[3], hi[3];
 } raycasting_scene_t;
@@ -122,7 +123,8 @@ typedef struct raycasting_cases_t {
 
 
 /**
- * Reads the NURBS surfaces of an Open Inventor (ASCII) file as Bezier patches.
+ * Reads the NURBS surfaces of an Open Inventor (ASCII) file as Bezier patches, with the transforms
+ * (Rotation, RotationXYZ, Translation, Scale, Transform, MatrixTransform) applied to their points.
  * Every patch is reparametrized by weights times reparam[0]^i reparam[1]^j (same surface),
  * or normalized instead: weights times cu^i cv^j such that the end weights agree on average.
  * With repair, a knot vector without numbers becomes clamped uniform, and a descending one
@@ -130,7 +132,8 @@ typedef struct raycasting_cases_t {
  * LinearProfile) of a surface trim it: a point is kept if it lies within an odd number of
  * loops (orientation is ignored); with repair, a gap within or at the end of a loop is closed
  * by a line, otherwise, such a surface is not trimmed. Palette: colors per surface (1), the
- * materials as given (0), or one gray if all of them are black (otherwise).
+ * materials as given (0), or one gray if all of them are black (otherwise). The axis that points
+ * up is z if an Info node says the file was converted from IGES, otherwise y (Open Inventor).
  */
 int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize,
   int repair, int trim, int palette);

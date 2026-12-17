@@ -60,7 +60,8 @@ well. The last frame is written to
 - `RAYCASTING_PALETTE`: 1 colors every surface from a palette, 0 keeps the
   materials as given. By default, a scene whose materials are all black is
   shown in gray (noted), and others as given.
-- `RAYCASTING_UP`: axis that points up, 0 (x), 1 (y, default), or 2 (z).
+- `RAYCASTING_UP`: axis that points up, 0 (x), 1 (y), or 2 (z). By default, z
+  for files converted from IGES (CAD, noted), otherwise y (Open Inventor).
 - `RAYCASTING_SOLVER`: 2 (default) runs Newton's method, and checks its
   result by the certified solver; 1 runs the certified solver only; 0 runs
   Newton's method only (baseline), which can miss the nearest intersection
@@ -149,7 +150,9 @@ e.g., `0,5` (default: all). Cases of several scenes or settings can be
 concatenated into one file.
 
 Supported are `Separator`, `Coordinate3`, `Coordinate4` (positive weights),
-`Material`, `DEF`/`USE`, `NurbsSurface` with clamped knot vectors, and its trim
+`Material`, `DEF`/`USE`, transforms (`Rotation`, `RotationXYZ`, `Translation`,
+`Scale`, `Transform`, `MatrixTransform`, and `TransformSeparator`),
+`NurbsSurface` with clamped knot vectors, and its trim
 curves: `ProfileCoordinate2`, `ProfileCoordinate3` (homogeneous, positive
 weights), `NurbsProfile` (clamped), and `LinearProfile`. The profiles of a loop
 (linkage) are chained by their ends in either direction, and the orientation of
