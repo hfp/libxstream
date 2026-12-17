@@ -181,10 +181,11 @@ repos:
   # diagnosed, so an overlong statement is lost silently. Comment lines ("C" or
   # "*" in column 1, "!" anywhere) and preprocessor lines are exempt; a
   # trailing "&" at column 73 is the marker that lets the same file read as
-  # free-form.
+  # free-form (anywhere before column 73, it is part of the statement: ifx
+  # rejects it as a continuation character).
   - id: fortran-column-73
-    name: fixed-form Fortran stays within column 72
-    entry: '^(?![Cc*]|[ \t]*[!#])(.{72}[^&\n]|.{73}.)'
+    name: fixed-form Fortran stays within column 72, continued at 73
+    entry: '^(?![Cc*]|[ \t]*[!#])(.{72}[^&\n]|.{73}.|.{0,71}&$)'
     language: pygrep
     files: '\.(f|fi|F)$'
   # gfortran stores C_FUNLOC of an external procedure passed as an actual
