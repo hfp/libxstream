@@ -765,7 +765,8 @@ inline float raycasting_value(const float* c, int degree, float t)
 
 /**
  * Roots in [0, 1] of a polynomial (Bernstein coefficients): intervals are halved until their
- * coefficients change sign at most once (Descartes), then the root is bisected. Depth-first, the
+ * coefficients change sign at most once (Descartes), then Illinois finds the root (the point of
+ * least value seen). Depth-first, the
  * lower half first: an interval is its index and level, and the upper halves still to visit are
  * a mask of their levels. Appends to out from n on (RAYCASTING_M in total), in increasing order,
  * and returns the count.
@@ -789,7 +790,7 @@ inline int raycasting_roots(const float* c, int degree, float* out, int n)
     }
     if (0 != var && n < RAYCASTING_M) {
       if (1 == var || RAYCASTING_ISOLATE <= level) { /* Illinois (regula falsi) on the interval's polynomial */
-        float x0 = 0.0f, x1 = 1.0f, f0 = w[0], f1 = 0.0f, x = 0.5f;
+        float x0 = 0.0f, x1 = 1.0f, f0 = w[0], f1 = 0.0f, x = 0.5f, fx = -1.0f; /* x: of the least |f| so far */
         int side = 0; /* end kept last time: halves its value when kept again */
         RAYCASTING_UNROLL(RAYCASTING_M + 1) for (i = 0; i <= RAYCASTING_M; ++i) { /* w[degree]: no indirect access */
           if (i == degree) f1 = w[i];
@@ -799,7 +800,10 @@ inline int raycasting_roots(const float* c, int degree, float* out, int n)
           if (RAYCASTING_ROOTTOL < x1 - x0 && 0.0f != f0 - f1) {
             const float xs = x1 - f1 * (x1 - x0) / (f1 - f0);
             const float xm = (x0 < xs && xs < x1) ? xs : 0.5f * (x0 + x1), fm = raycasting_value(w, degree, xm);
-            x = xm;
+            if (0.0f > fx || fabs(fm) < fx) { /* a step that lands on the root leaves bisection the rest */
+              x = xm;
+              fx = fabs(fm);
+            }
             if (0.0f < fm * f0) {
               x0 = xm;
               f0 = fm;
