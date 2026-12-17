@@ -407,7 +407,7 @@ $(DOCDIR)/$(PROJECT)_samples.md: $(DOCDIR)/.make $(DOCDIR)/$(SPLDIR)/.make $(ROO
 	@for MD in $(SPLMDS); do cat $${MD} && echo; done | $(SED) \
 		-e 's/^#/##/' \
 		$(DOC_HTML_SED) \
-		-e 's/----*//g' \
+		-e '/^----*$$/d' \
 		-e '1s/^/# [$(PROJUPP) Samples](https:\/\/github.com\/hfp\/$(PROJECT)\/raw\/main\/$(DOCDIR)\/$(PROJECT)_samples.pdf)\n\n/' \
 		>$@
 
