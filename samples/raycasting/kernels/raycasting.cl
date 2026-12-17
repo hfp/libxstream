@@ -28,6 +28,10 @@
 #if !defined(RAYCASTING_SPLITS)
 # define RAYCASTING_SPLITS 16
 #endif
+/* most more halvings of a piece in one direction than in the other (certified solver) */
+#if !defined(RAYCASTING_ASPECT)
+# define RAYCASTING_ASPECT 2
+#endif
 /* most levels of root isolation along an edge of a piece */
 #if !defined(RAYCASTING_ISOLATE)
 # define RAYCASTING_ISOLATE 20
@@ -1332,15 +1336,38 @@ inline void raycasting_project(global const float* restrict net, const raycastin
 }
 
 
-/* Domain of a piece from its code: index in u (bits 0-7) and v (bits 8-15), level (bits 16 on). */
-inline void raycasting_domain(int code, float* dom)
+/* Domain of a piece from its indices iu and iv after nu and nv halvings along u and v. */
+inline void raycasting_domain(int iu, int iv, int nu, int nv, float* dom)
 {
-  const int level = code >> 16;
-  const float du = 1.0f / (float)(1 << ((level + 1) >> 1)), dv = 1.0f / (float)(1 << (level >> 1));
-  dom[0] = (float)(code & 255) * du;
+  const float du = 1.0f / (float)(1 << nu), dv = 1.0f / (float)(1 << nv);
+  dom[0] = (float)iu * du;
   dom[1] = dom[0] + du;
-  dom[2] = (float)((code >> 8) & 255) * dv;
+  dom[2] = (float)iv * dv;
   dom[3] = dom[2] + dv;
+}
+
+
+/* Number of bits set in x (at most RAYCASTING_SPLITS). */
+inline int raycasting_ones(int x)
+{
+  int i, result = 0;
+  for (i = 0; i < RAYCASTING_SPLITS; ++i) result += ((x >> i) & 1);
+  return result;
+}
+
+
+/* Whether det J of a piece (net g) varies more along v than along u, from its values at the corners. */
+inline int raycasting_across(const float* g, int pu, int pv)
+{
+  const int c00 = RAYCASTING_G(0, 0), c10 = RAYCASTING_G(pu, 0), c01 = RAYCASTING_G(0, pv), c11 = RAYCASTING_G(pu, pv);
+  const int a00 = RAYCASTING_G(1, 0), b00 = RAYCASTING_G(0, 1), a10 = RAYCASTING_G(pu - 1, 0), b10 = RAYCASTING_G(pu, 1);
+  const int a01 = RAYCASTING_G(1, pv), b01 = RAYCASTING_G(0, pv - 1), a11 = RAYCASTING_G(pu - 1, pv);
+  const int b11 = RAYCASTING_G(pu, pv - 1);
+  const float e00 = (g[a00] - g[c00]) * (g[b00 + 1] - g[c00 + 1]) - (g[a00 + 1] - g[c00 + 1]) * (g[b00] - g[c00]);
+  const float e10 = (g[c10] - g[a10]) * (g[b10 + 1] - g[c10 + 1]) - (g[c10 + 1] - g[a10 + 1]) * (g[b10] - g[c10]);
+  const float e01 = (g[a01] - g[c01]) * (g[c01 + 1] - g[b01 + 1]) - (g[a01 + 1] - g[c01 + 1]) * (g[c01] - g[b01]);
+  const float e11 = (g[c11] - g[a11]) * (g[c11 + 1] - g[b11 + 1]) - (g[c11 + 1] - g[a11 + 1]) * (g[c11] - g[b11]);
+  return (fabs(e10 - e00) + fabs(e11 - e01) < fabs(e01 - e00) + fabs(e11 - e10) ? 1 : 0);
 }
 
 
@@ -1349,11 +1376,12 @@ inline void raycasting_domain(int code, float* dom)
  * The net goes into ray space (f1, f2, f3, W); pieces are visited depth-first: a piece is excluded
  * if f1 or f2 has one sign, pruned if its t-range lies beyond the nearest root, solved if certified
  * (raycasting_graph along u or v, and det J of one sign over the candidate or the piece), and halved
- * otherwise (u and v alternate), in place. At the depth limit, a piece with a graph is solved as if
- * det J had one sign (counted as unresolved). The coefficients of det J follow the piece where
- * their sign is not the candidate's. The half whose control points are nearer goes next;
- * the other half waits as a bit of its level, and is found again from the current piece's code
- * (the path of halves), then projected and cut out.
+ * otherwise (raycasting_across, at most RAYCASTING_ASPECT more halvings along u or v), in place.
+ * At the depth limit, a piece with a graph is solved as if det J had one sign (counted as
+ * unresolved). The coefficients of det J follow the piece where their sign is not the candidate's.
+ * The half whose control points are nearer goes next; the other half waits as a bit of its level,
+ * and is found again from the current piece's indices and directions of halving, then projected
+ * and cut out.
  */
 INLINE_FORCE void raycasting_certified(global const float* restrict net, raycasting_solve_t* st)
 {
@@ -1362,13 +1390,13 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
   float c[RAYCASTING_NDET];
 #endif
   const int pu = st->pu, pv = st->pv;
-  int code = 0, pend = 0, active = 1, jsign = 2, i, j; /* sign of det J over the candidate: 2 not yet known, 0 mixed */
+  int iu = 0, iv = 0, nu = 0, nv = 0, level = 0, dirs = 0; /* piece: indices, halvings along u and v, v-halved levels */
+  int pend = 0, active = 1, jsign = 2, i, j; /* sign of det J over the candidate: 2 not yet known, 0 mixed */
   st->net = net;
   raycasting_project(net, st, pu, pv, g);
-  raycasting_domain(code, st->dom);
+  raycasting_domain(iu, iv, nu, nv, st->dom);
   while (0 != active) {
-    const int level = code >> 16;
-    int split = 0;
+    int split = 0, mixed = 0;
     ++st->nodes;
     if (0 == raycasting_onesign(g, 0, pu, pv) && 0 == raycasting_onesign(g, 1, pu, pv)) {
       if (0 != raycasting_tspan(g, pu, pv, st->dd, st->tmin, st->t)) { /* t may fall into (tmin, t) */
@@ -1396,16 +1424,18 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
             if (0 != sign && 0 == solved && RAYCASTING_SPLITS > level) split = 1; /* an arc's Newton left its bracket */
             else if (0 == sign || 0 == solved) ++st->unresolved;
           }
-          else split = 1;
+          else split = mixed = 1;
         }
         else if (RAYCASTING_SPLITS > level) split = 1;
         else ++st->unresolved;
       }
     }
-    if (0 != split) { /* halves along u (even level) or v */
-      const int dirn = (level & 1), m = (0 == dirn ? pu : pv);
+    if (0 != split) { /* halves along u or v: the fewer so far (u first), or across det J's change if it is mixed */
+      const int dirn = (0 != mixed && nu - nv < RAYCASTING_ASPECT && nv - nu < RAYCASTING_ASPECT
+        ? raycasting_across(g, pu, pv) : (nu > nv ? 1 : 0));
+      const int m = (0 == dirn ? pu : pv);
       float tl = 0.0f, tu = 0.0f, wl = 0.0f, wu = 0.0f; /* f3 and W of the control points in the lower and upper half */
-      int upper, lower;
+      int upper;
       RAYCASTING_UNROLL(RAYCASTING_MV + 1) for (j = 0; j <= RAYCASTING_MV; ++j) {
         RAYCASTING_UNROLL(RAYCASTING_MU + 1) for (i = 0; i <= RAYCASTING_MU; ++i) {
           if (i <= pu && j <= pv) {
@@ -1423,9 +1453,18 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
         }
       }
       upper = (tu * wl < tl * wu ? 1 : 0); /* nearer half first: tu / wu < tl / wl */
-      lower = (0 == dirn ? (2 * (code & 255)) | (code & 0xFF00) : (code & 255) | ((2 * ((code >> 8) & 255)) << 8));
       pend |= 1 << level; /* the other half waits */
-      code = (lower + (0 == dirn ? 1 : 256) * upper) | ((level + 1) << 16);
+      if (0 == dirn) {
+        iu = 2 * iu + upper;
+        ++nu;
+        dirs &= ~(1 << level);
+      }
+      else {
+        iv = 2 * iv + upper;
+        ++nv;
+        dirs |= 1 << level;
+      }
+      ++level;
       if (0 == dirn) {
         RAYCASTING_CUT(g, RAYCASTING_GU, pu, RAYCASTING_MU, 4 * (pv + 1), 4 * (RAYCASTING_MV + 1),
           0.5f * (float)upper, 0.5f + 0.5f * (float)upper)
@@ -1434,21 +1473,22 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
         RAYCASTING_CUT(g, RAYCASTING_GV, pv, RAYCASTING_MV, 4 * (pu + 1), 4 * (RAYCASTING_MU + 1),
           0.5f * (float)upper, 0.5f + 0.5f * (float)upper)
       }
-      raycasting_domain(code, st->dom);
+      raycasting_domain(iu, iv, nu, nv, st->dom);
     }
     else if (0 != pend) { /* the other half at the deepest waiting level */
-      const int nu = (level + 1) >> 1, nv = level >> 1; /* halvings along u and v so far */
-      int top, mu, mv, iu, iv;
+      int top, mu, mv;
       RAYCASTING_TOPBIT(pend, RAYCASTING_SPLITS, top)
       pend &= ~(1 << top);
-      mu = (top + 2) >> 1; /* halvings at level top + 1 */
-      mv = (top + 1) >> 1;
-      iu = (code & 255) >> (nu - mu);
-      iv = ((code >> 8) & 255) >> (nv - mv);
-      if (0 == (top & 1)) iu ^= 1;
+      mv = raycasting_ones(dirs & ((2 << top) - 1)); /* halvings at level top + 1 */
+      mu = top + 1 - mv;
+      iu >>= nu - mu;
+      iv >>= nv - mv;
+      if (0 == ((dirs >> top) & 1)) iu ^= 1;
       else iv ^= 1;
-      code = iu | (iv << 8) | ((top + 1) << 16);
-      raycasting_domain(code, st->dom);
+      nu = mu;
+      nv = mv;
+      level = top + 1;
+      raycasting_domain(iu, iv, nu, nv, st->dom);
       raycasting_project(net, st, pu, pv, g);
       raycasting_piece(g, pu, pv, st->dom);
     }
