@@ -50,6 +50,43 @@
 # error "BEZIER_ISOLATE too large for the codes of intervals"
 #endif
 
+/**
+ * In place: the segment [T0, T1] of each of N polynomials (MAXN at most) of degree DEG (MAXD at
+ * most) in Bernstein form (de Casteljau), coefficient i of polynomial r at A[AT(i, r)], e.g., a
+ * halving with [0, 0.5] or [0.5, 1]. The loops run to the bounds and are guarded by N and DEG:
+ * unrolled (BEZIER_UNROLL), every index is a constant, which keeps a private A in registers. A
+ * patch is cut along u with r running over the rows and components (AT(i, r) addresses point i of
+ * row r / dim), and along v likewise with the columns.
+ */
+#define BEZIER_CUT(A, AT, DEG, MAXD, N, MAXN, T0, T1) { \
+  int cut_k_, cut_i_, cut_r_; \
+  if ((BEZIER_REAL)0 < (T0)) { /* right part at T0 */ \
+    BEZIER_UNROLL(MAXN) for (cut_r_ = 0; cut_r_ < (MAXN); ++cut_r_) { \
+      BEZIER_UNROLL(MAXD) for (cut_k_ = 1; cut_k_ <= (MAXD); ++cut_k_) { \
+        BEZIER_UNROLL(MAXD) for (cut_i_ = 0; cut_i_ < (MAXD); ++cut_i_) { \
+          if (cut_r_ < (N) && cut_k_ <= (DEG) && cut_i_ <= (DEG) - cut_k_) { \
+            A[AT(cut_i_, cut_r_)] += (T0) * (A[AT(cut_i_ + 1, cut_r_)] - A[AT(cut_i_, cut_r_)]); \
+          } \
+        } \
+      } \
+    } \
+  } \
+  if ((BEZIER_REAL)1 > (T1)) { /* left part, relative to [T0, 1] */ \
+    const BEZIER_REAL cut_s_ = ((T1) - (T0)) / ((BEZIER_REAL)1 - (T0)); \
+    BEZIER_UNROLL(MAXN) for (cut_r_ = 0; cut_r_ < (MAXN); ++cut_r_) { \
+      BEZIER_UNROLL(MAXD) for (cut_k_ = 1; cut_k_ <= (MAXD); ++cut_k_) { \
+        BEZIER_UNROLL(MAXD) for (cut_i_ = (MAXD); cut_i_ >= 1; --cut_i_) { \
+          if (cut_r_ < (N) && cut_k_ <= (DEG) && cut_k_ <= cut_i_ && cut_i_ <= (DEG)) { \
+            A[AT(cut_i_, cut_r_)] = A[AT(cut_i_ - 1, cut_r_)] + cut_s_ * (A[AT(cut_i_, cut_r_)] - A[AT(cut_i_ - 1, cut_r_)]); \
+          } \
+        } \
+      } \
+    } \
+  } \
+}
+/* coefficient i of a single polynomial (BEZIER_CUT) */
+#define BEZIER_AT1(I, R) (I)
+
 
 /* Bernstein basis (b) and its derivative (d) of the given degree at t, BEZIER_MAXDEG + 1 values each (zero beyond the degree). */
 inline void bezier_basis(BEZIER_REAL t, int degree, BEZIER_REAL* b, BEZIER_REAL* d)
@@ -127,22 +164,7 @@ inline void bezier_patch(global const BEZIER_REAL* restrict ctrl, int degree_u, 
 /* Polynomial (Bernstein form, degree + 1 of BEZIER_MAXDEG + 1 coefficients) over [t0, t1] instead of [0, 1], in place (de Casteljau). */
 inline void bezier_segment(BEZIER_REAL* c, int degree, BEZIER_REAL t0, BEZIER_REAL t1)
 {
-  int k, i;
-  if ((BEZIER_REAL)0 < t0) { /* right part at t0 */
-    BEZIER_UNROLL(BEZIER_MAXDEG) for (k = 1; k <= BEZIER_MAXDEG; ++k) {
-      BEZIER_UNROLL(BEZIER_MAXDEG) for (i = 0; i < BEZIER_MAXDEG; ++i) {
-        if (k <= degree && i <= degree - k) c[i] += t0 * (c[i + 1] - c[i]);
-      }
-    }
-  }
-  if ((BEZIER_REAL)1 > t1) { /* left part, relative to [t0, 1] */
-    const BEZIER_REAL s = (t1 - t0) / ((BEZIER_REAL)1 - t0);
-    BEZIER_UNROLL(BEZIER_MAXDEG) for (k = 1; k <= BEZIER_MAXDEG; ++k) {
-      BEZIER_UNROLL(BEZIER_MAXDEG) for (i = BEZIER_MAXDEG; i >= 1; --i) {
-        if (k <= degree && k <= i && i <= degree) c[i] = c[i - 1] + s * (c[i] - c[i - 1]);
-      }
-    }
-  }
+  BEZIER_CUT(c, BEZIER_AT1, degree, BEZIER_MAXDEG, 1, 1, t0, t1)
 }
 
 

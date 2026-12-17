@@ -136,39 +136,6 @@
   (0 != ((MASK) & 1) && 0 == (A)) || (0 != ((MASK) & 2) && 2 * (PU) - 1 == (A)) || \
   (0 != ((MASK) & 4) && 0 == (B)) || (0 != ((MASK) & 8) && 2 * (PV) - 1 == (B)))
 
-
-/**
- * In place: the segment [T0, T1] of each of N polynomials (MAXN at most) of degree DEG (MAXD at
- * most) in Bernstein form (de Casteljau), coefficient i of polynomial r at A[AT(i, r)]. The loops
- * run to the bounds and are guarded by N and DEG: unrolled, every index is a constant.
- */
-#define RAYCASTING_CUT(A, AT, DEG, MAXD, N, MAXN, T0, T1) { \
-  int cut_k_, cut_i_, cut_r_; \
-  if (0.0f < (T0)) { /* right part at T0 */ \
-    RAYCASTING_UNROLL(MAXN) for (cut_r_ = 0; cut_r_ < (MAXN); ++cut_r_) { \
-      RAYCASTING_UNROLL(MAXD) for (cut_k_ = 1; cut_k_ <= (MAXD); ++cut_k_) { \
-        RAYCASTING_UNROLL(MAXD) for (cut_i_ = 0; cut_i_ < (MAXD); ++cut_i_) { \
-          if (cut_r_ < (N) && cut_k_ <= (DEG) && cut_i_ <= (DEG) - cut_k_) { \
-            A[AT(cut_i_, cut_r_)] += (T0) * (A[AT(cut_i_ + 1, cut_r_)] - A[AT(cut_i_, cut_r_)]); \
-          } \
-        } \
-      } \
-    } \
-  } \
-  if (1.0f > (T1)) { /* left part, relative to [T0, 1] */ \
-    const float cut_s_ = ((T1) - (T0)) / (1.0f - (T0)); \
-    RAYCASTING_UNROLL(MAXN) for (cut_r_ = 0; cut_r_ < (MAXN); ++cut_r_) { \
-      RAYCASTING_UNROLL(MAXD) for (cut_k_ = 1; cut_k_ <= (MAXD); ++cut_k_) { \
-        RAYCASTING_UNROLL(MAXD) for (cut_i_ = (MAXD); cut_i_ >= 1; --cut_i_) { \
-          if (cut_r_ < (N) && cut_k_ <= (DEG) && cut_k_ <= cut_i_ && cut_i_ <= (DEG)) { \
-            A[AT(cut_i_, cut_r_)] = A[AT(cut_i_ - 1, cut_r_)] + cut_s_ * (A[AT(cut_i_, cut_r_)] - A[AT(cut_i_ - 1, cut_r_)]); \
-          } \
-        } \
-      } \
-    } \
-  } \
-}
-
 /* coefficient i of polynomial r: along u (r: v-index and component), along v (r: u-index and component) */
 #define RAYCASTING_GU(I, R) (RAYCASTING_G(I, (R) >> 2) + ((R) & 3))
 #define RAYCASTING_GV(I, R) (RAYCASTING_G((R) >> 2, I) + ((R) & 3))
@@ -404,8 +371,8 @@ inline float raycasting_branin(global const float* restrict cp, int pu, int pv, 
 /* In place: the piece dom = [u0, u1] x [v0, v1] of a net in ray space. */
 inline void raycasting_piece(float* g, int pu, int pv, const float* dom)
 {
-  RAYCASTING_CUT(g, RAYCASTING_GU, pu, RAYCASTING_MU, 4 * (pv + 1), 4 * (RAYCASTING_MV + 1), dom[0], dom[1])
-  RAYCASTING_CUT(g, RAYCASTING_GV, pv, RAYCASTING_MV, 4 * (pu + 1), 4 * (RAYCASTING_MU + 1), dom[2], dom[3])
+  BEZIER_CUT(g, RAYCASTING_GU, pu, RAYCASTING_MU, 4 * (pv + 1), 4 * (RAYCASTING_MV + 1), dom[0], dom[1])
+  BEZIER_CUT(g, RAYCASTING_GV, pv, RAYCASTING_MV, 4 * (pu + 1), 4 * (RAYCASTING_MU + 1), dom[2], dom[3])
 }
 
 
@@ -1354,11 +1321,11 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
       }
       ++level;
       if (0 == dirn) {
-        RAYCASTING_CUT(g, RAYCASTING_GU, pu, RAYCASTING_MU, 4 * (pv + 1), 4 * (RAYCASTING_MV + 1),
+        BEZIER_CUT(g, RAYCASTING_GU, pu, RAYCASTING_MU, 4 * (pv + 1), 4 * (RAYCASTING_MV + 1),
           0.5f * (float)upper, 0.5f + 0.5f * (float)upper)
       }
       else {
-        RAYCASTING_CUT(g, RAYCASTING_GV, pv, RAYCASTING_MV, 4 * (pu + 1), 4 * (RAYCASTING_MU + 1),
+        BEZIER_CUT(g, RAYCASTING_GV, pv, RAYCASTING_MV, 4 * (pu + 1), 4 * (RAYCASTING_MU + 1),
           0.5f * (float)upper, 0.5f + 0.5f * (float)upper)
       }
       raycasting_domain(iu, iv, nu, nv, st->dom);
