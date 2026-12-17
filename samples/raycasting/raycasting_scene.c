@@ -35,6 +35,10 @@
 #define RAYCASTING_ADD_TO_CURRENT 2
 
 
+/* shape nodes of Open Inventor the reader ignores (raycasting_shapes, ledger) */
+#define RAYCASTING_NSHAPES 15
+
+
 typedef enum raycasting_node_t {
   raycasting_node_other,
   raycasting_node_separator,
@@ -99,7 +103,8 @@ typedef struct raycasting_parser_t {
   int nprof, maxprof, pfirst, pc_start, pc_count, plinkage, pinvalid, plinear;
   int trim, repaired, ntrimskip; /* repaired: the knots of the current surface */
   int nskip, nweights; /* surfaces skipped, and patches skipped (weights) */
-  int *surface, maxsurface, nsurfaces; /* surface of every patch (palette) */
+  int *surface, maxsurface, nsurfaces; /* surface of every patch (palette, ledger) */
+  int nignored[RAYCASTING_NSHAPES]; /* shape nodes ignored (raycasting_shapes) */
   double sfields[3]; /* of a shape: radius (or width), height, depth */
   int shape, parts; /* shape: 'S'phere, 'C'ube, c'Y'linder, co'N'e; parts: sides (1), top (2), bottom (4) */
 } raycasting_parser_t;
@@ -117,6 +122,11 @@ typedef struct raycasting_onscreen_t {
   double depth;
   int bounds[4], k;
 } raycasting_onscreen_t;
+
+
+static const char* const raycasting_shapes[RAYCASTING_NSHAPES] = {"AsciiText", "FaceSet", "Image", "IndexedFaceSet",
+  "IndexedLineSet", "IndexedNurbsCurve", "IndexedNurbsSurface", "IndexedTriangleStripSet", "LineSet", "NurbsCurve",
+  "PointSet", "QuadMesh", "Text2", "Text3", "TriangleStripSet"};
 
 
 static int raycasting_lex(raycasting_lexer_t* lex);
@@ -1080,9 +1090,10 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
     }
   }
   if (EXIT_SUCCESS == result && 0 == valid) ++parser->nskip;
-  if (EXIT_SUCCESS == result && first < scene->npatches) { /* patches of one more surface */
+  else if (EXIT_SUCCESS == result && first == scene->npatches) ++scene->nempty; /* all patches dropped (weights) */
+  if (EXIT_SUCCESS == result && first < scene->npatches) { /* patches of one more surface (its place in the file) */
     result = raycasting_grow((void**)&parser->surface, &parser->maxsurface, first, scene->npatches - first, sizeof(int));
-    for (i = first; i < scene->npatches && EXIT_SUCCESS == result; ++i) parser->surface[i] = parser->nsurfaces;
+    for (i = first; i < scene->npatches && EXIT_SUCCESS == result; ++i) parser->surface[i] = scene->nfile - 1;
     ++parser->nsurfaces;
   }
   free(vgrid);
@@ -1263,9 +1274,10 @@ static int raycasting_shape(raycasting_parser_t* parser, raycasting_scene_t* sce
     }
   }
   if (0 != parser->lowered) ++parser->nlower;
-  if (EXIT_SUCCESS == result && first < scene->npatches) { /* one more surface */
+  if (EXIT_SUCCESS == result && first == scene->npatches) ++scene->nempty; /* no parts */
+  if (EXIT_SUCCESS == result && first < scene->npatches) { /* one more surface (its place in the file) */
     result = raycasting_grow((void**)&parser->surface, &parser->maxsurface, first, scene->npatches - first, sizeof(int));
-    for (i = first; i < scene->npatches && EXIT_SUCCESS == result; ++i) parser->surface[i] = parser->nsurfaces;
+    for (i = first; i < scene->npatches && EXIT_SUCCESS == result; ++i) parser->surface[i] = scene->nfile - 1;
     ++parser->nsurfaces;
   }
   return result;
@@ -1504,6 +1516,7 @@ static int raycasting_node(raycasting_parser_t* parser, raycasting_scene_t* scen
       parser->sfields[0] = ('C' == parser->shape ? 2 : 1);
       parser->sfields[1] = parser->sfields[2] = 2;
       parser->parts = 7;
+      ++scene->nfile;
     }
     else if (0 == strcmp("Coordinate3", name)) frame->kind = raycasting_node_coord3;
     else if (0 == strcmp("Coordinate4", name)) frame->kind = raycasting_node_coord4;
@@ -1511,12 +1524,19 @@ static int raycasting_node(raycasting_parser_t* parser, raycasting_scene_t* scen
       frame->kind = raycasting_node_nurbs;
       parser->nu = parser->nv = parser->uknots.size = parser->vknots.size = 0;
       parser->uniform[0] = parser->uniform[1] = parser->repaired = 0;
+      ++scene->nfile;
     }
     else if (0 == strcmp("Material", name)) {
       const int material = raycasting_material(scene);
       frame->kind = raycasting_node_material;
       if (0 <= material) parser->material = material;
       else result = EXIT_FAILURE;
+    }
+    else { /* a shape node not read (ledger) */
+      int i;
+      for (i = 0; i < RAYCASTING_NSHAPES; ++i) {
+        if (0 == strcmp(raycasting_shapes[i], name)) ++parser->nignored[i];
+      }
     }
   }
   return result;
@@ -1731,6 +1751,20 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
   }
   if (EXIT_SUCCESS == result && 0 == scene->npatches) result = EXIT_FAILURE;
   if (EXIT_SUCCESS == result) result = raycasting_palette(scene, parser->surface, palette, filename);
+  if (EXIT_SUCCESS == result) { /* ledger: every surface of the file read, skipped, or without patches */
+    int i, n = 0;
+    scene->surface = parser->surface;
+    parser->surface = NULL;
+    scene->nread = parser->nsurfaces;
+    scene->nskipped = parser->nskip;
+    scene->nlowered = parser->nlower;
+    for (i = 0; i < RAYCASTING_NSHAPES; ++i) {
+      if (0 != parser->nignored[i] && n + 48 < RAYCASTING_IGNORED) {
+        n += sprintf(scene->ignored + n, "%s%s %i", 0 != n ? ", " : "", raycasting_shapes[i], parser->nignored[i]);
+      }
+      scene->nignored += parser->nignored[i];
+    }
+  }
   if (EXIT_SUCCESS != result) {
     fprintf(stderr, "ERROR: cannot read NURBS surfaces from \"%s\"\n", filename);
     raycasting_scene_release(scene);
@@ -1764,6 +1798,7 @@ void raycasting_scene_release(raycasting_scene_t* scene)
     free(scene->tcurve);
     free(scene->trims);
     free(scene->tmaps);
+    free(scene->surface);
     memset(scene, 0, sizeof(*scene));
   }
 }

@@ -59,6 +59,8 @@
  * y, z as bits; -1: none), first and count of its items (leaf; count 0: inner node), axis of the split, right child
  */
 #define RAYCASTING_NODE 12
+/* characters of the names and counts of the shape nodes a scene ignores (ledger) */
+#define RAYCASTING_IGNORED 256
 /* candidates per leaf of a tree (at most, unless they coincide) */
 #define RAYCASTING_LEAF 4
 
@@ -76,6 +78,11 @@ typedef struct raycasting_scene_t {
   int up; /* axis that points up as the file suggests: 1 (y, Open Inventor), or 2 (z, converted from IGES) */
   int maxpoints, maxpatches, maxmaterials, maxcurves, maxtcurve, maxtrims, maxtmaps;
   float lo[3], hi[3];
+  /* ledger: surface of every patch (NurbsSurface or shape, in the order of the file), surfaces in the file, read
+   * (with patches), skipped, without patches (weights or parts), lowered, and shape nodes ignored (names, counts) */
+  int* surface;
+  int nfile, nread, nskipped, nempty, nlowered, nignored;
+  char ignored[RAYCASTING_IGNORED];
 } raycasting_scene_t;
 
 /* Candidates (sub-patches) and their assignment to screen tiles (CSR), front to back within a tile. */

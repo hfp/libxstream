@@ -654,6 +654,7 @@ int main(int argc, char* argv[])
   const int pipelined = (0 == check && 2 < nframes ? libxs_getenv_int("RAYCASTING_PIPELINE", 1) : 0); /* checks: no */
   int result = libxstream_init(), f, nrows = 0, ndiff = 0, ntimed = 0, up = 1;
   int counts[4] = {0, 0, 0, 0}, nlayers[2] = {0, 0}; /* nlayers: pixels whose roots differ, and those with all roots */
+  int *dsurf = NULL, *rsurf = NULL; /* census (RAYCASTING_CHECK=3): pixels of every surface, device and reference */
   char* end = NULL;
   memset(&device, 0, sizeof(device));
   memset(&cases, 0, sizeof(cases));
@@ -755,6 +756,17 @@ int main(int argc, char* argv[])
     if (0 != bins.bvh) fprintf(text, ", trees of %i nodes", bins.nnodes);
     if (1 < nroots) fprintf(text, ", %i roots per pixel (certified)", nroots);
     fprintf(text, "\n");
+    fprintf(text, "ledger: %i surfaces in the file, %i read (%i lowered), %i skipped, %i without patches", scene.nfile,
+      scene.nread, scene.nlowered, scene.nskipped, scene.nempty);
+    if (scene.nread + scene.nskipped + scene.nempty != scene.nfile) {
+      fprintf(text, ", %i unaccounted", scene.nfile - scene.nread - scene.nskipped - scene.nempty);
+    }
+    fprintf(text, "; shape nodes ignored: %s\n", 0 != scene.nignored ? scene.ignored : "none");
+  }
+  if (EXIT_SUCCESS == result && 3 <= check) {
+    dsurf = (int*)calloc((size_t)scene.nfile * 2, sizeof(int));
+    rsurf = dsurf + scene.nfile;
+    if (NULL == dsurf) result = EXIT_FAILURE;
   }
   /**
    * Frames orbit the scene. Pipelined, the host bins the next frame while the device renders the current one,
@@ -830,6 +842,21 @@ int main(int argc, char* argv[])
             nlanes += 16 * most;
           }
           raycasting_compare(counts, image, info, aux, npixels);
+          if (NULL != dsurf) { /* census: surface of the nearest patch, device and reference (both where they agree) */
+            for (i = 0; i < npixels; ++i) {
+              const int dp = (int)info[RAYCASTING_INFO * i + 2], rp = (int)aux[RAYCASTING_INFO * i + 2];
+              const int ds = (0 <= dp && dp < scene.npatches ? scene.surface[dp] : -1);
+              const int rs = (0 <= rp && rp < scene.npatches ? scene.surface[rp] : -1);
+              const int same = (0 <= ds && 0 <= rs && ds != rs
+                                && 0 > raycasting_cases_kind(info[RAYCASTING_INFO * i], aux[RAYCASTING_INFO * i]));
+              if (0 <= ds) ++dsurf[ds];
+              if (0 <= rs) ++rsurf[rs];
+              if (0 != same) { /* coincident surfaces, e.g., one twice in the file */
+                ++dsurf[rs];
+                ++rsurf[ds];
+              }
+            }
+          }
         }
         if (EXIT_SUCCESS == result && 1 < nroots) { /* all roots wanted against the reference */
           result = libxstream_mem_copy_d2h(device.layers, dlayers, sizeof(float) * RAYCASTING_LAYER * nroots * npixels, stream);
@@ -867,6 +894,21 @@ int main(int argc, char* argv[])
           100.0 * nlayers[1] / n);
       }
     }
+    if (NULL != dsurf) { /* lost: seen by the reference (2 pixels at least), never by the device */
+      int s, nd = 0, nr = 0, nlost = 0, nextra = 0;
+      for (s = 0; s < scene.nfile; ++s) {
+        nd += (0 < dsurf[s]);
+        nr += (0 < rsurf[s]);
+        nextra += (0 < dsurf[s] && 0 == rsurf[s]);
+        if (2 <= rsurf[s] && 0 == dsurf[s]) {
+          if (8 > nlost) fprintf(text, "census: lost surface %i (%i pixels of the reference)\n", s, rsurf[s]);
+          ++nlost;
+        }
+      }
+      fprintf(text, "census: %i of %i surfaces visible (reference: %i) over %i frames, lost %i, extra %i\n", nd,
+        scene.nfile, nr, nframes, nlost, nextra);
+      if (0 != nlost) result = EXIT_FAILURE;
+    }
     if (0 != harvest) fprintf(text, "harvested: %i cases into %s\n", cases.ncases, env_harvest);
     if (NULL != ref && ndiff > npixels / 100) result = EXIT_FAILURE;
   }
@@ -883,6 +925,7 @@ int main(int argc, char* argv[])
   raycasting_scene_release(&scene);
   free(ref);
   free(info);
+  free(dsurf);
   free(aux);
   free(dlayers);
   free(rlayers);

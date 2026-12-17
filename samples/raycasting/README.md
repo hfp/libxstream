@@ -125,7 +125,13 @@ well. The last frame is written to
   more than 1% of the pixels differ. `RAYCASTING_CHECK=2` also compares with
   the exact intersections: it reports the surface pixels Newton missed, the
   false ones, and the ones not at the nearest intersection (other), and marks
-  them in the image (red, blue, yellow).
+  them in the image (red, blue, yellow). `RAYCASTING_CHECK=3` also takes a
+  census of the surfaces over the frames: the ones the device shows, and the
+  ones the exact intersections show (coincident surfaces count for both). It
+  names a surface the exact intersections show on two pixels or more but the
+  device never (lost; counted in the order of the file, from zero), and fails
+  then. To screen many files, e.g., `for f in *.iv; do RAYCASTING_CHECK=3
+  ./raycasting.x $f 320 240 16 || echo $f; done`.
 - `RAYCASTING_HARVEST=file`: writes the failing pixels of `RAYCASTING_CHECK=2`
   (implied) as cases: the ray, the reference and the device result, the patch
   of the expected result, and the candidates the kernel tried on it. The exact
@@ -171,7 +177,9 @@ sphere's are of degree 4, i.e., lowered unless `RAYCASTING_MAXDEG` is 4 or more)
 curves: `ProfileCoordinate2`, `ProfileCoordinate3` (homogeneous, positive
 weights), `NurbsProfile`, and `LinearProfile`. The profiles of a loop
 (linkage) are chained by their ends in either direction, and the orientation of
-a loop does not matter. The replay ignores trim curves.
+a loop does not matter. A ledger accounts for every surface of the file (read,
+lowered, skipped, or without patches), and names the shape nodes not read,
+e.g., meshes or curves. The replay ignores trim curves.
 
 ## Reference
 
