@@ -67,8 +67,9 @@ well. The last frame is written to
   holds, and otherwise solved along a curve of one equation (monotone graph),
   where the other is monotone as well (Jacobian of one sign). Every candidate
   is solved, hence there is no starting point. Solver 2 certifies every
-  candidate that may hold an intersection nearer than Newton's nearest one.
-  Both are exact.
+  candidate that may hold an intersection nearer than Newton's nearest one
+  (away from trim curves and patch edges, else Newton only starts). Both are
+  exact.
 - `RAYCASTING_QUEUE=n`: solver 2 queues the candidates to be certified (n per
   pixel, 2 by default) after Newton, and work-items take the next one when done
   with the last (`RAYCASTING_PERSIST` work-items, 32768 by default). A frame

@@ -77,6 +77,10 @@
 #endif
 /* beyond any t: no root found yet */
 #define RAYCASTING_FAR 3.0E38f
+/* solver 2: Newton's root bounds the certified solver slightly beyond it (relative), which finds it again */
+#if !defined(RAYCASTING_MARGIN)
+# define RAYCASTING_MARGIN 1.0E-3f
+#endif
 #if (16 < RAYCASTING_SPLITS) || (22 < RAYCASTING_ISOLATE)
 # error "RAYCASTING_SPLITS or RAYCASTING_ISOLATE too large for the codes of pieces and intervals"
 #endif
@@ -873,6 +877,24 @@ inline int raycasting_keep(global const float* restrict curves, global const int
 
 
 /**
+ * Whether a root of Newton at (u, v) of the patch bounds the certified solver (solver 2): within the domain
+ * of candidate c by a margin, and no trim piece cuts that domain (else the root may be trimmed away).
+ */
+inline int raycasting_bound(global const int* restrict trim, global const float* restrict domain, int c, float u,
+  float v)
+{
+  global const float* restrict const m = domain + 4 * c;
+  const float mu = RAYCASTING_MARGIN * (m[1] - m[0]), mv = RAYCASTING_MARGIN * (m[3] - m[2]);
+  int result = ((m[0] + mu <= u && u <= m[1] - mu && m[2] + mv <= v && v <= m[3] - mv) ? 1 : 0);
+  if (0 != RAYCASTING_TRIMMED && 0 != result) {
+    global const int* restrict const r = trim + RAYCASTING_TRIM * c;
+    if (0 < r[3] && 0 < r[1]) result = 0;
+  }
+  return result;
+}
+
+
+/**
  * Keeps a root at (u, v) of the current piece (local parameters) if it is the nearest so far, and not trimmed away.
  * Its t comes from the candidate's net (st->net), hence the arc's Newton evaluates f1 and f2 of the piece only.
  */
@@ -1397,8 +1419,8 @@ inline int raycasting_next(raycasting_iter_t* it, global const int* restrict ite
 /**
  * Nearest root of every pixel over the candidates of one version (degrees) in its tile, nearest
  * first: by Newton (solver 0), certified (solver 1), or Newton checked by certified (solver 2): a
- * candidate where Newton found a root is solved only if it may hold another (no certificate of one
- * root over the whole candidate), or else if Newton failed or left it. Newton skips a candidate
+ * root of Newton away from trim curves and the edges of its candidate (raycasting_bound) bounds
+ * t slightly beyond it, and every candidate is certified below (queued). Newton skips a candidate
  * the ray misses (hull). A root the trim curves cut away is no root (raycasting_keep). The state of
  * a pixel carries over from the version before (version > 0): t, work, and patch (info), (u, v) of the root and
  * whether it is within the candidate's net (hit), and the candidate (cand). Pass 0 solves every
@@ -1423,7 +1445,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     const int i = y * width + x, t = ((y / tile) * ntiles_x + x / tile) * nversions + version;
     const float tol = frame[12], tmin = frame[13];
     float eye[3], dir[3], inv[3], n1[3], n2[3], d[2];
-    float tbest = -1.0f, ubest = 0.0f, vbest = 0.0f, nsteps = 0.0f;
+    float tbest = -1.0f, ubest = 0.0f, vbest = 0.0f, nsteps = 0.0f, limit = RAYCASTING_FAR; /* limit: no root beyond */
     int c, k, best = -1, innet = 0; /* (u, v) within the candidate's net, else of the patch */
     raycasting_iter_t it;
     if (0 < version) {
@@ -1433,6 +1455,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
       ubest = hit[3 * i + 0];
       vbest = hit[3 * i + 1];
       innet = (0.0f != hit[3 * i + 2] ? 1 : 0);
+      if (0 <= best) limit = tbest;
     }
     raycasting_ray(frame, x, y, width, height, eye, dir);
     raycasting_planes(eye, dir, n1, n2, d);
@@ -1475,8 +1498,18 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
               {
                 tt = -1.0f; /* trimmed away */
               }
-              if (0 <= tt) {
-                tbest = tt;
+              if (0 <= tt && 2 == RAYCASTING_SOLVE(solver)) { /* a sure root: bound, and the hit unless certified */
+                if (tt * (1.0f + RAYCASTING_MARGIN) < limit && 0 != raycasting_bound(trim, domain, nb, u, v)) {
+                  limit = tt * (1.0f + RAYCASTING_MARGIN);
+                  tbest = tt;
+                  ubest = u;
+                  vbest = v;
+                  best = nb;
+                  innet = 0;
+                }
+              }
+              else if (0 <= tt) {
+                tbest = limit = tt;
                 ubest = u;
                 vbest = v;
                 best = nb;
@@ -1488,12 +1521,12 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
         }
       }
       while (0 == coherent /* continuation trusted */
-             && 0 <= (c = raycasting_next(&it, items, bvhbox, bvhnode, bvhitems, eye, inv, 0 <= best ? tbest : RAYCASTING_FAR)))
+             && 0 <= (c = raycasting_next(&it, items, bvhbox, bvhnode, bvhitems, eye, inv, limit)))
       {
-        if ((0 == it.tree /* tile: nearest first, i.e., no nearer root behind tbest, and the pixel within the bounds */
-                ? ((0 > best || depth[c] <= tbest) && bounds[4 * c + 0] <= x && x <= bounds[4 * c + 1]
+        if ((0 == it.tree /* tile: nearest first, i.e., no nearer root behind the limit, and the pixel within the bounds */
+                ? (depth[c] <= limit && bounds[4 * c + 0] <= x && x <= bounds[4 * c + 1]
                     && bounds[4 * c + 2] <= y && y <= bounds[4 * c + 3])
-                : (0 <= raycasting_enter(box + RAYCASTING_BOX * c, eye, inv, 0 <= best ? tbest : RAYCASTING_FAR)))
+                : (0 <= raycasting_enter(box + RAYCASTING_BOX * c, eye, inv, limit)))
             && 0 == raycasting_miss(nets + first[c], RAYCASTING_DEGU(patches[4 * patch[c] + 1]),
               RAYCASTING_DEGV(patches[4 * patch[c] + 2]), n1, n2, d))
         {
@@ -1507,14 +1540,24 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
           {
             tt = -1.0f; /* trimmed away: certified (solver 2) looks for another root */
           }
-          if (0 <= tt && (0 > best || tt < tbest)) {
-            tbest = tt;
+          if (0 <= tt && 2 == RAYCASTING_SOLVE(solver)) { /* a sure root: bound, and the hit unless certified */
+            if (tt * (1.0f + RAYCASTING_MARGIN) < limit && 0 != raycasting_bound(trim, domain, c, u, v)) {
+              limit = tt * (1.0f + RAYCASTING_MARGIN);
+              tbest = tt;
+              ubest = u;
+              vbest = v;
+              best = c;
+              innet = 0;
+            }
+          }
+          else if (0 <= tt && tt < limit) {
+            tbest = limit = tt;
             ubest = u;
             vbest = v;
             best = c;
             innet = 0;
           }
-          if (2 == RAYCASTING_SOLVE(solver)) { /* certified below the nearest root so far (exact) */
+          if (2 == RAYCASTING_SOLVE(solver)) { /* certified below the limit (exact) */
             const int task = (0 < capacity ? atomic_inc(counters) : capacity); /* queued (raycasting_certify) */
             if (task < capacity) {
               tasks[2 * task + 0] = i;
@@ -1522,14 +1565,14 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
             }
 #if !defined(RAYCASTING_SOLVER)
             else { /* inline: the host reference has no queue (a device queue too small grows instead) */
-              st.t = (0 <= best ? tbest : -1.0f);
+              st.t = (RAYCASTING_FAR > limit ? limit : -1.0f);
               st.pu = RAYCASTING_DEGU(p[1]);
               st.pv = RAYCASTING_DEGV(p[2]);
               st.found = 0;
               st.cand = c;
               raycasting_certified(nets + first[c], &st);
               if (0 != st.found) {
-                tbest = st.t;
+                tbest = limit = st.t;
                 ubest = st.u;
                 vbest = st.v;
                 best = c;
@@ -1577,8 +1620,8 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     hit[3 * i + 1] = vbest;
     hit[3 * i + 2] = (float)innet;
     cand[i] = best;
-    if (0 < capacity) { /* queued certification: the root so far bounds it, as bits of a nonnegative t */
-      tbits[i] = as_int(0 <= best ? tbest : RAYCASTING_FAR);
+    if (0 < capacity) { /* queued certification: the limit bounds it, as bits of a nonnegative t */
+      tbits[i] = as_int(limit);
       winner[i] = capacity;
     }
   }
