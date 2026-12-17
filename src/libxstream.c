@@ -2079,6 +2079,8 @@ LIBXSTREAM_API int libxstream_opencl_set_active_device(libxs_lock_t* lock, int d
             }
           }
           devinfo->nv = libxs_getenv_int("LIBXSTREAM_NV", devinfo->nv);
+          devinfo->nvrt = (0 != devinfo->nv &&
+                           EXIT_SUCCESS == libxstream_opencl_device_vendor(active_id, "nvidia", 2 /*platform vendor*/));
           if (EXIT_SUCCESS != libxstream_opencl_device_name(active_id, devname, LIBXSTREAM_BUFFERSIZE, NULL /*platform*/,
                                 0 /*platform_maxlen*/, /*cleanup*/ 1) ||
               EXIT_SUCCESS != libxstream_opencl_device_uid(active_id, devname, &devinfo->uid))

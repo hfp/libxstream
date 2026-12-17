@@ -331,6 +331,8 @@ typedef struct libxstream_opencl_device_t {
   cl_int intel, amd, nv;
   /** NVIDIA compute capability (major * 10 + minor), 0 if unknown. */
   cl_int sm;
+  /** NVIDIA's own runtime (platform), not another one for NVIDIA devices (PoCL). */
+  cl_int nvrt;
   /** Large GRF mode (opt-in via LIBXSTREAM_BIGGRF). */
   cl_int biggrf;
   /** Helper kernel used to recover device-side pointer representations. */

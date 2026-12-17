@@ -2144,12 +2144,12 @@ LIBXSTREAM_API int libxstream_opencl_memset(void* dev_mem, int value, size_t off
       void* memptr = NULL;
       const cl_mem memory = libxstream_mem_devbuf(dev_mem, &nbytes, &base, &memptr);
       if (NULL != memory) {
-        if (0 != devinfo->nv && 0 == value) { /* zeros by the widest pattern the range is a multiple of */
+        if (0 != devinfo->nvrt && 0 == value) { /* zeros by the widest pattern the range is a multiple of */
           const size_t align = (base + offset) | nbytes | LIBXSTREAM_MEM_FILL_PMAX;
           vsize = align & (~align + 1);
           pattern = zeros;
         }
-        if (0 == devinfo->nv || (base + offset + nbytes) < (vsize * LIBXSTREAM_MEM_FILL_NVMAX)) {
+        if (0 == devinfo->nvrt || (base + offset + nbytes) < (vsize * LIBXSTREAM_MEM_FILL_NVMAX)) {
           result = clEnqueueFillBuffer(str->queue, memory, pattern, vsize, base + offset, nbytes, 0, NULL, pevent);
         }
         else {
