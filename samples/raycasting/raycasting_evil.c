@@ -60,8 +60,9 @@ static int raycasting_evil_patch(raycasting_evil_t* evil, const char kind[], dou
       q[3] = 1;
       if (0 == strcmp("fold", kind)) q[2] = s * (2 * raycasting_evil_rand(evil) - 1);
       else if (0 == strcmp("pinch", kind)) {
+        const double z = 0.2 * (2 * raycasting_evil_rand(evil) - 1);
         q[0] = u * (1 - (double)j / n) * (1 - s); /* v = -0.5: narrowed by s, v = 0.5: a point */
-        q[2] = 0.2 * (2 * raycasting_evil_rand(evil) - 1);
+        q[2] = (n != j ? z : 0);
       }
       else if (0 == strcmp("overlap", kind)) { /* x of the rows: forward, back past the start, forward */
         const double t = (double)j / n;

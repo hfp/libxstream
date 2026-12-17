@@ -91,7 +91,7 @@ well. The last frame is written to
 - `RAYCASTING_VERSIONS`: versions of the kernel (default and at most 16), one
   per pair of degrees with the most patches first, and one for any degrees if
   pairs remain (1: any degrees only).
-- `RAYCASTING_MAXDEG`: highest degree of a patch (default: 7, at most
+- `RAYCASTING_MAXDEG`: highest degree of a patch (default: 3, at most
   `MAXDEG`). A patch of a higher degree is lowered to it, and halved where the
   error exceeds the tolerance; the number of such surfaces and the largest
   error are noted.
@@ -99,8 +99,8 @@ well. The last frame is written to
   its surface (default: 1e-4).
 - `RAYCASTING_ELEVATE=0`: keeps the degrees of the patches. By default, they
   are raised to 1, 3, 7, or 15 up to `RAYCASTING_MAXDEG`: the same surface,
-  and at most nine versions of the kernel (16 with 15), the same for every
-  scene (built once, then taken from the driver's cache).
+  and few versions of the kernel (four by default), the same for every scene
+  (built once, then taken from the driver's cache).
 - `RAYCASTING_DEFINES`: further flags to build the kernel, e.g.,
   `-DRAYCASTING_SPLITS=n` (levels of subdivision of the certified solver,
   default 16).

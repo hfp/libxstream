@@ -1226,9 +1226,9 @@ static int raycasting_shape(raycasting_parser_t* parser, raycasting_scene_t* sce
           double* const p = net + RAYCASTING_POINT * (3 * j + i);
           const double x = arc[3 * i + 0] * scale, z = arc[3 * i + 1] * scale, w = arc[3 * i + 2];
           p[0] = ck * x - sk * z;
-          p[1] = (0 == j ? -h : h) * w;
+          p[1] = (0 == j ? -h : h) * (0 == j || 0 != top ? w : 1); /* apex: one point (degree 1 along the height) */
           p[2] = sk * x + ck * z;
-          p[3] = w;
+          p[3] = (0 == j || 0 != top ? w : 1);
         }
       }
       result = raycasting_place(parser, scene, net, 2, 1);
@@ -1898,10 +1898,22 @@ void raycasting_net(float net[], const float points[], int pu, int pv, const flo
       for (c = 0; c < 6; ++c) w[6 * (l * nu + k) + c] *= s;
     }
   }
-  { /* cone of the coefficients: mean direction, and the largest angle to it */
+  { /* cone of the coefficients: mean direction, and the largest angle to it (without the lines of collapsed edges) */
     float* const cone = net + RAYCASTING_POINT * n;
     double a[6] = {0, 0, 0, 0, 0, 0}, qmax = 0, amag = 0, cmin = 1, sine = 2;
-    int valid = 1;
+    int valid = 1, mask = 15;
+    for (q = 1; q <= LIBXS_MAX(pu, pv); ++q) { /* edges whose control points are one (bits as the kernel's) */
+      for (c = 0; c < RAYCASTING_POINT; ++c) {
+        if (q <= pv && net[RAYCASTING_POINT * (q * (pu + 1)) + c] != net[c]) mask &= ~1;
+        if (q <= pv && net[RAYCASTING_POINT * (q * (pu + 1) + pu) + c] != net[RAYCASTING_POINT * pu + c]) mask &= ~2;
+        if (q <= pu && net[RAYCASTING_POINT * q + c] != net[c]) mask &= ~4;
+        if (q <= pu && net[RAYCASTING_POINT * (pv * (pu + 1) + q) + c] != net[RAYCASTING_POINT * pv * (pu + 1) + c]) {
+          mask &= ~8;
+        }
+      }
+    }
+#define RAYCASTING_SKIP(K) ((0 != (mask & 1) && 0 == (K) % nu) || (0 != (mask & 2) && nu - 1 == (K) % nu) \
+                         || (0 != (mask & 4) && 0 == (K) / nu) || (0 != (mask & 8) && 2 * pv - 1 == (K) / nu))
     for (k = 0; k < 4 * pu * pv; ++k) {
       double qq = 0;
       for (c = 0; c < 6; ++c) qq += w[6 * k + c] * w[6 * k + c];
@@ -1910,7 +1922,8 @@ void raycasting_net(float net[], const float points[], int pu, int pv, const flo
     for (k = 0; k < 4 * pu * pv && 0 != valid; ++k) {
       double qq = 0;
       for (c = 0; c < 6; ++c) qq += w[6 * k + c] * w[6 * k + c];
-      if (1E-12 * qmax < qq) {
+      if (RAYCASTING_SKIP(k)) {} /* zero: the factor of the collapsed edge */
+      else if (1E-12 * qmax < qq) {
         for (c = 0; c < 6; ++c) a[c] += w[6 * k + c] / sqrt(qq);
       }
       else valid = 0; /* a vanishing coefficient has no direction */
@@ -1924,8 +1937,9 @@ void raycasting_net(float net[], const float points[], int pu, int pv, const flo
           qq += w[6 * k + c] * w[6 * k + c];
           qa += w[6 * k + c] * a[c];
         }
-        cmin = LIBXS_MIN(cmin, qa / sqrt(qq));
+        if (!RAYCASTING_SKIP(k)) cmin = LIBXS_MIN(cmin, qa / sqrt(qq));
       }
+#undef RAYCASTING_SKIP
       if (1E-3 < cmin) sine = sqrt(LIBXS_MAX(1 - cmin * cmin, 0)) + 1E-4; /* margin: rounding of l.a and |l| */
     }
     for (c = 0; c < 6; ++c) cone[c] = (float)a[c];

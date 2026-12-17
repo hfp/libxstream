@@ -625,7 +625,7 @@ int main(int argc, char* argv[])
   const int nroots = LIBXS_CLMP(libxs_getenv_int("RAYCASTING_ROOTS", 1), 1, RAYCASTING_MAXROOTS); /* in order */
   const char* const env_up = getenv("RAYCASTING_UP"); /* default: as the file suggests (scene) */
   const char* const env_tolerance = getenv("RAYCASTING_TOLERANCE"); /* of lowering a patch (relative) */
-  const int maxdeg = libxs_getenv_int("RAYCASTING_MAXDEG", 7); /* above, patches are lowered */
+  const int maxdeg = libxs_getenv_int("RAYCASTING_MAXDEG", 3); /* above, patches are lowered */
   const int solver = (1 < nroots ? 1 : libxs_getenv_int("RAYCASTING_SOLVER", 2));
   const int continuation = (1 != solver ? libxs_getenv_int("RAYCASTING_CONTINUE", 0) : 0); /* Newton only */
   const int harvest = ((NULL != env_harvest && '\0' != *env_harvest) ? 1 : 0);

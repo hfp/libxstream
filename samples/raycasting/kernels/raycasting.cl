@@ -138,6 +138,10 @@
 /* coefficient (i, j) of det J (2 pu by 2 pv), and its size */
 #define RAYCASTING_D(I, J) ((J) * 2 * RAYCASTING_MU + (I))
 #define RAYCASTING_NDET (4 * RAYCASTING_MU * RAYCASTING_MV)
+/* whether coefficient (a, b) of det J lies on the line of a collapsed edge (raycasting_collapsed) */
+#define RAYCASTING_ONEDGE(MASK, A, B, PU, PV) ( \
+  (0 != ((MASK) & 1) && 0 == (A)) || (0 != ((MASK) & 2) && 2 * (PU) - 1 == (A)) || \
+  (0 != ((MASK) & 4) && 0 == (B)) || (0 != ((MASK) & 8) && 2 * (PV) - 1 == (B)))
 
 
 /**
@@ -549,14 +553,50 @@ inline float raycasting_jcoef(const float* g, int pu, int pv, int a, int b, floa
 }
 
 
-/* Sign of det J over a piece (net g): 1 or -1 where every coefficient has it beyond the rounding errors, else 0. */
+/**
+ * Edges of a piece (net g) that collapse to one point (f1 and f2 equal along them): u = 0, u = 1, v = 0, and v = 1
+ * as bits 1, 2, 4, and 8. Along such an edge, det J vanishes: it has the factor u, 1 - u, v, or 1 - v, and the
+ * coefficients of the rest are those of det J (raycasting_jcoef) without the edge's line, which is zero.
+ */
+inline int raycasting_collapsed(const float* g, int pu, int pv)
+{
+  int i, result = 15;
+  RAYCASTING_UNROLL(RAYCASTING_MV) for (i = 1; i <= RAYCASTING_MV; ++i) {
+    if (i <= pv) {
+      if (g[RAYCASTING_G(0, i)] != g[RAYCASTING_G(0, 0)] || g[RAYCASTING_G(0, i) + 1] != g[RAYCASTING_G(0, 0) + 1]) {
+        result &= ~1;
+      }
+      if (g[RAYCASTING_G(pu, i)] != g[RAYCASTING_G(pu, 0)] || g[RAYCASTING_G(pu, i) + 1] != g[RAYCASTING_G(pu, 0) + 1]) {
+        result &= ~2;
+      }
+    }
+  }
+  RAYCASTING_UNROLL(RAYCASTING_MU) for (i = 1; i <= RAYCASTING_MU; ++i) {
+    if (i <= pu) {
+      if (g[RAYCASTING_G(i, 0)] != g[RAYCASTING_G(0, 0)] || g[RAYCASTING_G(i, 0) + 1] != g[RAYCASTING_G(0, 0) + 1]) {
+        result &= ~4;
+      }
+      if (g[RAYCASTING_G(i, pv)] != g[RAYCASTING_G(0, pv)] || g[RAYCASTING_G(i, pv) + 1] != g[RAYCASTING_G(0, pv) + 1]) {
+        result &= ~8;
+      }
+    }
+  }
+  return result;
+}
+
+
+/**
+ * Sign of det J over a piece (net g): 1 or -1 where every coefficient has it beyond the rounding errors, else 0.
+ * Coefficients on the line of a collapsed edge are left out (the sign is that of the rest).
+ */
 inline int raycasting_jsign(const float* g, int pu, int pv)
 {
   const float bound = (float)(4 * pu * pv + 8) * RAYCASTING_EPS;
+  const int mask = raycasting_collapsed(g, pu, pv);
   int a, b, pos = 1, neg = 1;
   RAYCASTING_UNROLL(2 * RAYCASTING_MV) for (b = 0; b < 2 * RAYCASTING_MV; ++b) {
     RAYCASTING_UNROLL(2 * RAYCASTING_MU) for (a = 0; a < 2 * RAYCASTING_MU; ++a) {
-      if (a < 2 * pu && b < 2 * pv) {
+      if (a < 2 * pu && b < 2 * pv && !RAYCASTING_ONEDGE(mask, a, b, pu, pv)) {
         float mag;
         const float e = raycasting_jcoef(g, pu, pv, a, b, &mag);
         if (!(bound * mag < e)) pos = 0;
@@ -599,10 +639,11 @@ inline float raycasting_jnet(const float* g, int pu, int pv, float* e)
  */
 inline int raycasting_detj(const float* e, int pu, int pv, float bound, const float* g, int dirn, const float* w)
 {
+  const int mask = raycasting_collapsed(g, pu, pv);
   int i, j, pos = 1, neg = 1, result;
   RAYCASTING_UNROLL(2 * RAYCASTING_MV) for (j = 0; j < 2 * RAYCASTING_MV; ++j) { /* beyond the rounding errors */
     RAYCASTING_UNROLL(2 * RAYCASTING_MU) for (i = 0; i < 2 * RAYCASTING_MU; ++i) {
-      if (i < 2 * pu && j < 2 * pv) {
+      if (i < 2 * pu && j < 2 * pv && !RAYCASTING_ONEDGE(mask, i, j, pu, pv)) {
         if (!(bound < e[RAYCASTING_D(i, j)])) pos = 0;
         if (!(-bound > e[RAYCASTING_D(i, j)])) neg = 0;
       }
