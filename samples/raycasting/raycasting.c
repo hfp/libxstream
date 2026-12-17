@@ -237,8 +237,8 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
     const size_t ntasks = (size_t)LIBXS_MAX(capacity, 1);
     result = libxstream_mem_allocate(&device->tasks, sizeof(int) * 4 * ntasks);
     if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->results, sizeof(float) * 3 * ntasks);
-    if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->counters, sizeof(int) * 2);
-    if (EXIT_SUCCESS == result) result = libxstream_mem_zero(device->counters, 0, sizeof(int) * 2, stream);
+    if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->counters, sizeof(int) * 3);
+    if (EXIT_SUCCESS == result) result = libxstream_mem_zero(device->counters, 0, sizeof(int) * 3, stream);
     if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->tbits, sizeof(int) * npixels);
     if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->winner, sizeof(int) * npixels);
     if (EXIT_SUCCESS == result) device->capacity = capacity;
@@ -354,7 +354,10 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
   size_t global[2];
   const int pass0 = (0 != continuation ? 1 : 0), pass1 = (0 != continuation ? 2 : 0);
   int result = EXIT_SUCCESS, pass, v;
-  if (device->maxitems < nitems) { /* grows with the number of items, never shrinks (frames in flight finish first) */
+  if (2 == solver && 0 < device->capacity) { /* most tasks a version asks for in this frame */
+    result = libxstream_mem_zero(device->counters, sizeof(int) * 2, sizeof(int), stream);
+  }
+  if (EXIT_SUCCESS == result && device->maxitems < nitems) { /* grows with the number of items, never shrinks (frames in flight finish first) */
     if (NULL != device->items) result = libxstream_stream_sync(stream);
     if (EXIT_SUCCESS == result && NULL != device->items) result = libxstream_mem_deallocate(device->items);
     device->items = NULL;
@@ -450,6 +453,43 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
     if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 10, sizeof(int), &width);
     if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 11, sizeof(int), &height);
     if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, global, NULL, 0, NULL, NULL);
+  }
+  return result;
+}
+
+
+/**
+ * Renders a frame again once the queue was too small for it (asked: the most tasks of a version): the
+ * queue grows by half again what was asked, and the frame renders synchronously (exact like any frame).
+ */
+static int raycasting_redo(libxstream_stream_t* stream, const raycasting_kernels_t* const kernels[],
+  const raycasting_kernels_t* shading, raycasting_device_t* device, raycasting_bins_t* bins, const float frame[],
+  unsigned char image[], int asked[3], int width, int height, int solver, int continuation);
+static int raycasting_redo(libxstream_stream_t* stream, const raycasting_kernels_t* const kernels[],
+  const raycasting_kernels_t* shading, raycasting_device_t* device, raycasting_bins_t* bins, const float frame[],
+  unsigned char image[], int asked[3], int width, int height, int solver, int continuation)
+{
+  int result = libxstream_stream_sync(stream), again = 1; /* frames in flight finish first */
+  while (EXIT_SUCCESS == result && 0 != again) {
+    if (device->capacity < asked[2]) {
+      const int capacity = asked[2] + asked[2] / 2;
+      result = libxstream_mem_deallocate(device->tasks);
+      if (EXIT_SUCCESS == result) result = libxstream_mem_deallocate(device->results);
+      device->tasks = device->results = NULL;
+      if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->tasks, sizeof(int) * 4 * capacity);
+      if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->results, sizeof(float) * 3 * capacity);
+      if (EXIT_SUCCESS == result) device->capacity = capacity;
+    }
+    if (EXIT_SUCCESS == result && 0 == bins->bvh) result = raycasting_bins_update(bins, frame, width, height);
+    if (EXIT_SUCCESS == result) {
+      result = raycasting_render(stream, kernels, shading, device, bins, frame, width, height, solver, continuation);
+    }
+    if (EXIT_SUCCESS == result) {
+      result = libxstream_mem_copy_d2h(device->image, image, (size_t)RAYCASTING_RGBA * width * height, stream);
+    }
+    if (EXIT_SUCCESS == result) result = libxstream_mem_copy_d2h(device->counters, asked, sizeof(int) * 3, stream);
+    if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
+    again = (device->capacity < asked[2] ? 1 : 0);
   }
   return result;
 }
@@ -557,6 +597,7 @@ int main(int argc, char* argv[])
   libxs_registry_t* registry = NULL;
   double duration = 0, binning = 0, nsteps = 0, nlanes = 0, reparam[2]; /* nlanes: work of the busiest of 16 pixels */
   float frames[2][RAYCASTING_FRAME]; /* camera of the two frames in flight */
+  int asked[2][3] = {{0, 0, 0}, {0, 0, 0}}, ran[2] = {0, 0}, nredo = 0; /* queue: tasks asked for, and capacity */
   libxs_timer_tick_t start = 0;
   size_t size[2];
   const int pipelined = (0 == check && 2 < nframes ? libxs_getenv_int("RAYCASTING_PIPELINE", 1) : 0); /* checks: no */
@@ -620,8 +661,8 @@ int main(int argc, char* argv[])
       if (NULL == shading) result = EXIT_FAILURE;
     }
   }
-  if (EXIT_SUCCESS == result) { /* queued certification (solver 2): tasks per pixel, zero solves inline */
-    const int perpixel = (2 == solver ? LIBXS_MAX(libxs_getenv_int("RAYCASTING_QUEUE", 2), 0) : 0);
+  if (EXIT_SUCCESS == result) { /* queued certification (solver 2): tasks per pixel, a queue too small grows */
+    const int perpixel = (2 == solver ? LIBXS_MAX(libxs_getenv_int("RAYCASTING_QUEUE", 2), 1) : 0);
     result = raycasting_upload(&device, &scene, &bins, npixels, perpixel * npixels, stream);
   }
   if (EXIT_SUCCESS == result) {
@@ -656,12 +697,26 @@ int main(int argc, char* argv[])
     if (EXIT_SUCCESS == result) {
       result = libxstream_mem_copy_d2h(device.image, image, (size_t)RAYCASTING_RGBA * npixels, stream);
     }
+    if (EXIT_SUCCESS == result && 2 == solver) { /* tasks asked for (a queue too small renders again) */
+      result = libxstream_mem_copy_d2h(device.counters, asked[s], sizeof(int) * 3, stream);
+      ran[s] = device.capacity;
+    }
     if (0 != pipelined && 0 < f) { /* show the previous frame while this one renders */
       if (EXIT_SUCCESS == result) result = libxstream_event_record(events[s], stream);
       if (EXIT_SUCCESS == result) result = libxstream_event_sync(events[1 - s]);
+      if (EXIT_SUCCESS == result && ran[1 - s] < asked[1 - s][2]) {
+        result = raycasting_redo(stream, kernels, shading, &device, &bins, frames[1 - s], images[1 - s], asked[1 - s],
+          width, height, solver, continuation);
+        ++nredo;
+      }
       if (EXIT_SUCCESS == result) result = raycasting_show(images[1 - s], size, f - 1, nframes, preview, png, &nrows);
       if (EXIT_SUCCESS == result && nframes == f + 1) { /* last frame */
         result = libxstream_event_sync(events[s]);
+        if (EXIT_SUCCESS == result && ran[s] < asked[s][2]) {
+          result = raycasting_redo(stream, kernels, shading, &device, &bins, frame, image, asked[s], width, height, solver,
+            continuation);
+          ++nredo;
+        }
         if (EXIT_SUCCESS == result) result = raycasting_show(image, size, f, nframes, preview, png, &nrows);
       }
       else raycasting_bins_swap(&bins); /* the next frame bins into the arrays of the frame shown */
@@ -669,6 +724,11 @@ int main(int argc, char* argv[])
     else if (EXIT_SUCCESS == result) { /* frame by frame, or the first frame (warm-up) shown by the next one */
       if (0 != pipelined) result = libxstream_event_record(events[s], stream);
       if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
+      if (EXIT_SUCCESS == result && ran[s] < asked[s][2]) {
+        result = raycasting_redo(stream, kernels, shading, &device, &bins, frame, image, asked[s], width, height, solver,
+          continuation);
+        ++nredo;
+      }
       if (EXIT_SUCCESS == result && NULL != ref) {
         result = raycasting_cpu_render(ref, aux, &scene, &bins, frame, width, height, solver, continuation);
         if (EXIT_SUCCESS == result) ndiff = LIBXS_MAX(ndiff, raycasting_diff(image, ref, npixels));
@@ -708,6 +768,7 @@ int main(int argc, char* argv[])
     printf("raycasting: %i frames %.3f ms/frame (%.1f fps) binning %.3f ms %i items (last frame)", nframes,
       1E3 * seconds, 0 < seconds ? (1.0 / seconds) : 0.0, 1E3 * binning / LIBXS_MAX(ntimed, 1), bins.nitems);
     if (NULL != ref) printf(" differing pixels=%i (%.2f%%)", ndiff, 100.0 * ndiff / npixels);
+    if (0 < nredo) printf(" queue of %i tasks (%i frames again)", device.capacity, nredo);
     printf("\n");
     if (2 <= check) { /* percentages of the surface pixels, steps per pixel of all frames */
       const double n = LIBXS_MAX(counts[3], 1);

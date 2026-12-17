@@ -1528,7 +1528,8 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
               tasks[4 * task + 2] = as_int(0 != st.probe ? st.ku : -1.0f);
               tasks[4 * task + 3] = as_int(st.kv);
             }
-            else { /* inline: no queue, or it is full */
+#if !defined(RAYCASTING_SOLVER)
+            else { /* inline: the host reference has no queue (a device queue too small grows instead) */
               st.t = (0 <= best ? tbest : -1.0f);
               st.pu = RAYCASTING_DEGU(p[1]);
               st.pv = RAYCASTING_DEGV(p[2]);
@@ -1543,6 +1544,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
                 innet = 1;
               }
             }
+#endif
           }
         }
       }
@@ -1647,7 +1649,10 @@ kernel void raycasting_settle(global int* restrict winner, global const float* r
 }
 
 
-/* Pixels whose queued root won: its t, patch, (u, v) within the candidate, and candidate; then the queue is empty again. */
+/**
+ * Pixels whose queued root won: its t, patch, (u, v) within the candidate, and candidate. Then the queue is
+ * empty again, and the most tasks a version asked for in this frame are kept (counters[2]: a queue too small).
+ */
 kernel void raycasting_resolve(global float* restrict info, global float* restrict hit, global int* restrict cand,
   global int* restrict counters, global const int* restrict winner, global const float* restrict results,
   global const int* restrict tasks, global const int* restrict patch, int npixels, int capacity)
@@ -1664,7 +1669,10 @@ kernel void raycasting_resolve(global float* restrict info, global float* restri
       hit[3 * i + 2] = 1.0f;
       cand[i] = c;
     }
-    if (0 == i) counters[0] = counters[1] = 0;
+    if (0 == i) {
+      counters[2] = max(counters[2], counters[0]);
+      counters[0] = counters[1] = 0;
+    }
   }
 }
 

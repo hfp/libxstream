@@ -62,8 +62,8 @@ well. The last frame is written to
   well. Both are exact.
 - `RAYCASTING_QUEUE=n`: solver 2 queues the candidates to be certified (n per
   pixel, 2 by default) after Newton, and work-items take the next one when done
-  with the last (`RAYCASTING_PERSIST` work-items, 32768 by default). A full queue
-  falls back to solving inline; 0 always solves inline.
+  with the last (`RAYCASTING_PERSIST` work-items, 32768 by default). A frame
+  that asked for more tasks renders again with a larger queue (reported).
 - `RAYCASTING_CONTINUE=1`: Newton (solvers 0 and 2) solves the pixels of even x
   and y first; the other pixels start from their neighbours' roots where these
   hit one patch, and skip the candidates then (continuation). Off by default:
