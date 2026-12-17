@@ -9,7 +9,8 @@
 ******************************************************************************/
 /* Reference intersections: subdivision of every patch until its control points lie within the
  * tolerance of the ray (convex hull, positive weights), excluding pieces whose plane distances
- * share a sign, and pieces behind the nearest intersection found so far. */
+ * share a sign, and pieces behind the nearest intersection found so far. A hit is refined on the extended
+ * surface (Newton) and dropped where that lies outside the patch. */
 #include "raycasting.h"
 #include <libxs/libxs_math.h>
 #include <string.h>
@@ -76,6 +77,80 @@ static void raycasting_ref_setup(raycasting_ref_ray_t* ray, const float eye[3], 
 }
 
 
+/* Homogeneous point of a patch (net in double) at (u, v), and its derivatives along u and v (NULL: not needed). */
+static void raycasting_ref_eval(double p[], double xu[], double xv[], const double net[], int pu, int pv, double u, double v);
+static void raycasting_ref_eval(double p[], double xu[], double xv[], const double net[], int pu, int pv, double u, double v)
+{
+  double row[2 * RAYCASTING_POINT * (RAYCASTING_MAXDEG + 1)], value[2 * RAYCASTING_POINT], deriv[2 * RAYCASTING_POINT];
+  int j, c;
+  for (j = 0; j <= pv; ++j) { /* every row at u: value and derivative (interleaved as points of dim 8) */
+    libxs_bezier_eval(value, deriv, net + RAYCASTING_POINT * (pu + 1) * j, pu, RAYCASTING_POINT, u);
+    for (c = 0; c < RAYCASTING_POINT; ++c) {
+      row[2 * RAYCASTING_POINT * j + c] = value[c];
+      row[2 * RAYCASTING_POINT * j + RAYCASTING_POINT + c] = deriv[c];
+    }
+  }
+  libxs_bezier_eval(value, deriv, row, pv, 2 * RAYCASTING_POINT, v); /* P and P_v, and P_u from the derivatives */
+  for (c = 0; c < RAYCASTING_POINT; ++c) {
+    p[c] = value[c];
+    if (NULL != xu) xu[c] = value[RAYCASTING_POINT + c];
+    if (NULL != xv) xv[c] = deriv[c];
+  }
+}
+
+
+/**
+ * Refines the parameters uv of a hit by Newton's method on the extended surface (the planes of the ray, f1 and f2,
+ * of the homogeneous patch): 0 if it converges outside the patch (the ray passes beside it, within the tolerance
+ * at most) unless the patch has the same point there (a collapsed edge), else 1 (also if it does not converge).
+ */
+static int raycasting_ref_refine(const raycasting_ref_ray_t* ray, const float points[], int pu, int pv, double uv[2]);
+static int raycasting_ref_refine(const raycasting_ref_ray_t* ray, const float points[], int pu, int pv, double uv[2])
+{
+  double net[RAYCASTING_REF_NET], u = uv[0], v = uv[1];
+  const int n = RAYCASTING_POINT * (pu + 1) * (pv + 1);
+  int result = 1, converged = 0, it, i, c;
+  for (i = 0; i < n; ++i) net[i] = points[i];
+  for (it = 0; it < 16 && 0 == converged; ++it) {
+    double p[RAYCASTING_POINT], xu[RAYCASTING_POINT], xv[RAYCASTING_POINT], f[2], fu[2], fv[2], det;
+    raycasting_ref_eval(p, xu, xv, net, pu, pv, u, v);
+    f[0] = ray->n1[0] * p[0] + ray->n1[1] * p[1] + ray->n1[2] * p[2] + ray->d1 * p[3];
+    f[1] = ray->n2[0] * p[0] + ray->n2[1] * p[1] + ray->n2[2] * p[2] + ray->d2 * p[3];
+    fu[0] = ray->n1[0] * xu[0] + ray->n1[1] * xu[1] + ray->n1[2] * xu[2] + ray->d1 * xu[3];
+    fu[1] = ray->n2[0] * xu[0] + ray->n2[1] * xu[1] + ray->n2[2] * xu[2] + ray->d2 * xu[3];
+    fv[0] = ray->n1[0] * xv[0] + ray->n1[1] * xv[1] + ray->n1[2] * xv[2] + ray->d1 * xv[3];
+    fv[1] = ray->n2[0] * xv[0] + ray->n2[1] * xv[1] + ray->n2[2] * xv[2] + ray->d2 * xv[3];
+    det = fu[0] * fv[1] - fu[1] * fv[0];
+    if (0 != det) {
+      const double du = (f[0] * fv[1] - f[1] * fv[0]) / det, dv = (fu[0] * f[1] - fu[1] * f[0]) / det;
+      u -= du;
+      v -= dv;
+      if (fabs(du) + fabs(dv) <= 1E-13) converged = 1;
+      else if (!(fabs(u) < 2 && fabs(v) < 2)) it = 16; /* far off: no decision */
+    }
+    else it = 16;
+  }
+  if (0 != converged) {
+    const double cu = LIBXS_CLMP(u, 0, 1), cv = LIBXS_CLMP(v, 0, 1);
+    if (cu != u || cv != v) { /* outside: the same point at the nearest parameters within (collapsed edge)? */
+      double a[RAYCASTING_POINT], b[RAYCASTING_POINT], dist = 0, size = 0;
+      raycasting_ref_eval(a, NULL, NULL, net, pu, pv, u, v);
+      raycasting_ref_eval(b, NULL, NULL, net, pu, pv, cu, cv);
+      for (c = 0; c < 3; ++c) {
+        dist += (a[c] / a[3] - b[c] / b[3]) * (a[c] / a[3] - b[c] / b[3]);
+        size += b[c] / b[3] * b[c] / b[3];
+      }
+      if (dist > 1E-20 * (1 + size)) result = 0;
+    }
+    if (0 != result) {
+      uv[0] = cu;
+      uv[1] = cv;
+    }
+  }
+  return result;
+}
+
+
 /**
  * Nearest intersection (t, or tbest if none is nearer) of the ray and one patch, and its
  * parameters (uv, unless NULL; kept if none is nearer); counts the nodes visited. With a scene,
@@ -116,15 +191,16 @@ static double raycasting_ref_patch(raycasting_ref_node_t stack[], const raycasti
     }
     else if ((fmax <= ray->tol && (thi - tlo) * sqrt(ray->dd) <= ray->tol) || RAYCASTING_REF_DEPTH <= node->depth) {
       const double t = 0.5 * (tlo + thi);
-      if (ray->tmin < t && (0 > tbest || t < tbest)
-          && (NULL == scene
-              || 0 != raycasting_scene_kept(scene, p, 0.5 * (node->domain[0] + node->domain[1]),
-                0.5 * (node->domain[2] + node->domain[3]))))
+      double at[2];
+      at[0] = 0.5 * (node->domain[0] + node->domain[1]);
+      at[1] = 0.5 * (node->domain[2] + node->domain[3]);
+      if (ray->tmin < t && (0 > tbest || t < tbest) && 0 != raycasting_ref_refine(ray, points, pu, pv, at)
+          && (NULL == scene || 0 != raycasting_scene_kept(scene, p, at[0], at[1])))
       {
         tbest = t;
         if (NULL != uv) {
-          uv[0] = 0.5 * (node->domain[0] + node->domain[1]);
-          uv[1] = 0.5 * (node->domain[2] + node->domain[3]);
+          uv[0] = at[0];
+          uv[1] = at[1];
         }
       }
       --top;
@@ -208,10 +284,11 @@ static void raycasting_ref_all(raycasting_ref_node_t stack[], const raycasting_r
     }
     else if ((fmax <= ray->tol && (thi - tlo) * sqrt(ray->dd) <= ray->tol) || RAYCASTING_REF_DEPTH <= node->depth) {
       const double t = 0.5 * (tlo + thi);
-      if (ray->tmin < t
-          && (NULL == scene
-              || 0 != raycasting_scene_kept(scene, p, 0.5 * (node->domain[0] + node->domain[1]),
-                0.5 * (node->domain[2] + node->domain[3]))))
+      double at[2];
+      at[0] = 0.5 * (node->domain[0] + node->domain[1]);
+      at[1] = 0.5 * (node->domain[2] + node->domain[3]);
+      if (ray->tmin < t && 0 != raycasting_ref_refine(ray, points, pu, pv, at)
+          && (NULL == scene || 0 != raycasting_scene_kept(scene, p, at[0], at[1])))
       {
         raycasting_ref_insert(roots, t, p);
       }
