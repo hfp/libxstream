@@ -8,8 +8,8 @@ control points) arranges once per scene: a pixel visits the nearer boxes first
 and skips a box its ray misses or enters beyond the nearest intersection found
 so far (or the candidates are binned into screen tiles per frame). A
 candidate is a starting point for Newton iteration unless its control points
-lie on one side of a plane through the ray, or the domain of the certified
-solver (`RAYCASTING_SOLVER=1`). The kernel is built for the degrees of
+lie on one side of a plane through the ray, and a certified solver checks
+Newton's result (`RAYCASTING_SOLVER`). The kernel is built for the degrees of
 the patches (versions), launched once per version, and the nearest intersection
 is shaded (Phong) by a last launch. Trim curves cut the surfaces: an
 intersection counts only where its parameters lie within an odd number of trim
@@ -49,16 +49,17 @@ well. The last frame is written to
 - `RAYCASTING_PREVIEW`: columns of a preview printed in 24-bit color (0: none;
   default: `COLUMNS` or 80 if the output is a terminal).
 - `RAYCASTING_UP`: axis that points up, 0 (x), 1 (y, default), or 2 (z).
-- `RAYCASTING_SOLVER=1`: intersects by the certified solver instead of Newton
-  (0, default). Two planes through the ray reduce the intersection to two
-  equations. A candidate is excluded where one of them has no root, split
-  where neither certificate holds, and otherwise solved along a curve of one
-  equation (monotone graph), where the other is monotone as well (Jacobian of
-  one sign). Every candidate is solved, hence there is no starting point.
-  `RAYCASTING_SOLVER=2` runs Newton, and checks it: a candidate where Newton
-  found a root is solved by the certified solver only if no certificate shows
-  that the candidate has one root at most, and a candidate where Newton failed
-  or left it is solved as well. Exact like the certified solver.
+- `RAYCASTING_SOLVER`: 2 (default) runs Newton, and checks it by the certified
+  solver; 0 runs Newton only (baseline), which can miss the nearest
+  intersection where it starts off; 1 runs the certified solver only. Two
+  planes through the ray reduce the intersection to two equations. A candidate
+  is excluded where one of them has no root, split where neither certificate
+  holds, and otherwise solved along a curve of one equation (monotone graph),
+  where the other is monotone as well (Jacobian of one sign). Every candidate
+  is solved, hence there is no starting point. Solver 2 certifies a candidate
+  where Newton found a root only if no certificate shows that the candidate
+  has one root at most, and a candidate where Newton failed or left it as
+  well. Both are exact.
 - `RAYCASTING_QUEUE=n`: solver 2 queues the candidates to be certified (n per
   pixel, 2 by default) after Newton, and work-items take the next one when done
   with the last (`RAYCASTING_PERSIST` work-items, 32768 by default). A full queue
@@ -108,7 +109,8 @@ well. The last frame is written to
   them in the image (red, blue, yellow).
 - `RAYCASTING_HARVEST=file`: writes the failing pixels of `RAYCASTING_CHECK=2`
   (implied) as cases: the ray, the reference and the device result, the patch
-  of the expected result, and the candidates the kernel tried on it.
+  of the expected result, and the candidates the kernel tried on it. The exact
+  solvers fail no pixel: harvest Newton's failures (`RAYCASTING_SOLVER=0`).
 - `RAYCASTING_HARVEST_ALL=1`: harvests every pixel instead, a case per patch
   among the candidates of the pixel's tile (to measure the work per pixel).
   The replay skips the cases that agree.

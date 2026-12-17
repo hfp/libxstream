@@ -537,7 +537,7 @@ int main(int argc, char* argv[])
   const char *const env_png = getenv("RAYCASTING_PNG"), *const env_reparam = getenv("RAYCASTING_REPARAM");
   const char *const env_harvest = getenv("RAYCASTING_HARVEST");
   const char* const env_defines = getenv("RAYCASTING_DEFINES"); /* extra -D flags of the kernel */
-  const int solver = libxs_getenv_int("RAYCASTING_SOLVER", 0), up = libxs_getenv_int("RAYCASTING_UP", 1);
+  const int solver = libxs_getenv_int("RAYCASTING_SOLVER", 2), up = libxs_getenv_int("RAYCASTING_UP", 1);
   const int continuation = (1 != solver ? libxs_getenv_int("RAYCASTING_CONTINUE", 0) : 0); /* Newton only */
   const int harvest = ((NULL != env_harvest && '\0' != *env_harvest) ? 1 : 0);
   const int check = LIBXS_MAX(libxs_getenv_int("RAYCASTING_CHECK", 0), 2 * harvest); /* harvesting compares */
