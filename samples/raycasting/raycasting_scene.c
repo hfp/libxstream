@@ -85,7 +85,9 @@ typedef struct raycasting_parser_t {
   raycasting_xfields_t xfields;
   int depth, nnames, coord_start, coord_count, material, nu, nv;
   const double* reparam;
-  int elevate; /* degrees raised to 1, 3, or RAYCASTING_MAXDEG (fewer versions of the kernel) */
+  int elevate; /* degrees raised to 1, 3, 7, or 15, up to maxdeg (fewer versions of the kernel) */
+  int maxdeg, nlower; /* higher degrees lowered to maxdeg (surfaces counted) */
+  double tolerance, lowerr; /* of lowering, relative to the extent of a surface, and the largest error */
   int normalize, repair, nrepair, uniform[2]; /* uniform: clamped uniform knots in u and v */
   /* profiles: coordinates (U, V, W), records (linkage, points, knots, then both), the profile being read */
   raycasting_array_t pcoords, profiles, pindex, pknots;
@@ -241,11 +243,13 @@ static int raycasting_material(raycasting_scene_t* scene)
 }
 
 
-/* Degree a patch is raised to (elevate): 1, 3, or RAYCASTING_MAXDEG, else as given. */
-static int raycasting_bucket(int degree, int elevate);
-static int raycasting_bucket(int degree, int elevate)
+/* Degree a patch is raised to (elevate): 1, 3, 7, or 15 but at most maxdeg, else as given. */
+static int raycasting_bucket(int degree, int elevate, int maxdeg);
+static int raycasting_bucket(int degree, int elevate, int maxdeg)
 {
-  return (0 != elevate ? (1 >= degree ? 1 : (3 >= degree ? 3 : RAYCASTING_MAXDEG)) : degree);
+  int bucket = 1;
+  while (bucket < degree) bucket = 2 * bucket + 1;
+  return (0 != elevate ? LIBXS_MIN(bucket, maxdeg) : degree);
 }
 
 
@@ -253,13 +257,17 @@ static int raycasting_bucket(int degree, int elevate)
  * Appends patch (a, b) of a grid of Bezier patches; weights must be positive (else skipped and counted). Its
  * knots (box: u0, u1, v0, v1) and the trim pieces of its surface (trim: first, count) map its (u, v) to the trim curves.
  * With elevate, the degrees are raised (raycasting_bucket): the same surface, by more control points.
+ * Degrees must be at most maxdeg.
  */
 static int raycasting_append(raycasting_scene_t* scene, const double* grid, int nu, int pu, int pv, int a, int b,
-  int material, const double reparam[2], int normalize, int elevate, const double box[4], const int trim[2], int* nskip);
+  int material, const double reparam[2], int normalize, int elevate, int maxdeg, const double box[4], const int trim[2],
+  int* nskip);
 static int raycasting_append(raycasting_scene_t* scene, const double* grid, int nu, int pu, int pv, int a, int b,
-  int material, const double reparam[2], int normalize, int elevate, const double box[4], const int trim[2], int* nskip)
+  int material, const double reparam[2], int normalize, int elevate, int maxdeg, const double box[4], const int trim[2],
+  int* nskip)
 {
-  const int eu = raycasting_bucket(pu, elevate), ev = raycasting_bucket(pv, elevate), npoints = (eu + 1) * (ev + 1);
+  const int eu = raycasting_bucket(pu, elevate, maxdeg), ev = raycasting_bucket(pv, elevate, maxdeg);
+  const int npoints = (eu + 1) * (ev + 1);
   double cu = reparam[0], cv = reparam[1];
   int result = EXIT_SUCCESS, valid = 1, i, j, c;
   for (j = 0; j <= pv; ++j) {
@@ -348,6 +356,203 @@ static int raycasting_append(raycasting_scene_t* scene, const double* grid, int 
     scene->npoints += npoints;
     ++scene->npatches;
   }
+  return result;
+}
+
+
+/* Binomial coefficient (exact up to well beyond the degrees of a patch). */
+static double raycasting_choose(int n, int k);
+static double raycasting_choose(int n, int k)
+{
+  double result = 1;
+  int i;
+  if (0 <= k && k <= n) {
+    for (i = 1; i <= LIBXS_MIN(k, n - k); ++i) result = result * (n - LIBXS_MIN(k, n - k) + i) / i;
+  }
+  else result = 0;
+  return result;
+}
+
+
+/**
+ * Curve of degree n (n + 1 points of dim components) to degree m < n: least squares of the control points
+ * raised back to degree n, end points kept (neighbouring patches stay closed). Output: m + 1 points.
+ */
+static int raycasting_reduce(double out[], const double in[], int n, int m, int dim);
+static int raycasting_reduce(double out[], const double in[], int n, int m, int dim)
+{
+  const int k = m - 1; /* unknowns: inner points */
+  double* const e = (double*)malloc(sizeof(double) * ((size_t)(n + 1) * (m + 1) + (size_t)k * k + (size_t)k * dim));
+  int result = (NULL != e ? EXIT_SUCCESS : EXIT_FAILURE), r, i, j, c;
+  if (EXIT_SUCCESS == result) {
+    double *const a = e + (size_t)(n + 1) * (m + 1), *const rhs = a + (size_t)k * k;
+    for (r = 0; r <= n; ++r) { /* raising from m to n: point r is the sum of e[r][i] times point i */
+      for (i = 0; i <= m; ++i) {
+        e[r * (m + 1) + i] = raycasting_choose(m, i) * raycasting_choose(n - m, r - i) / raycasting_choose(n, r);
+      }
+    }
+    memcpy(out, in, sizeof(double) * dim);
+    memcpy(out + (size_t)m * dim, in + (size_t)n * dim, sizeof(double) * dim);
+    for (i = 0; i < k; ++i) { /* normal equations of the inner points */
+      for (j = 0; j < k; ++j) {
+        double sum = 0;
+        for (r = 0; r <= n; ++r) sum += e[r * (m + 1) + i + 1] * e[r * (m + 1) + j + 1];
+        a[i * k + j] = sum;
+      }
+      for (c = 0; c < dim; ++c) {
+        double sum = 0;
+        for (r = 0; r <= n; ++r) {
+          const double fixed = e[r * (m + 1)] * out[c] + e[r * (m + 1) + m] * out[(size_t)m * dim + c];
+          sum += e[r * (m + 1) + i + 1] * (in[(size_t)r * dim + c] - fixed);
+        }
+        rhs[(size_t)i * dim + c] = sum;
+      }
+    }
+    for (i = 0; i < k && EXIT_SUCCESS == result; ++i) { /* Cholesky: a = L L^T (lower part) */
+      for (j = 0; j <= i; ++j) {
+        double sum = a[i * k + j];
+        for (r = 0; r < j; ++r) sum -= a[i * k + r] * a[j * k + r];
+        if (i != j) a[i * k + j] = sum / a[j * k + j];
+        else if (0 < sum) a[i * k + i] = sqrt(sum);
+        else result = EXIT_FAILURE;
+      }
+    }
+    for (c = 0; c < dim && EXIT_SUCCESS == result; ++c) {
+      for (i = 0; i < k; ++i) { /* forward */
+        double sum = rhs[(size_t)i * dim + c];
+        for (r = 0; r < i; ++r) sum -= a[i * k + r] * rhs[(size_t)r * dim + c];
+        rhs[(size_t)i * dim + c] = sum / a[i * k + i];
+      }
+      for (i = k - 1; 0 <= i; --i) { /* backward */
+        double sum = rhs[(size_t)i * dim + c];
+        for (r = i + 1; r < k; ++r) sum -= a[r * k + i] * rhs[(size_t)r * dim + c];
+        rhs[(size_t)i * dim + c] = sum / a[i * k + i];
+        out[(size_t)(i + 1) * dim + c] = rhs[(size_t)i * dim + c];
+      }
+    }
+  }
+  free(e);
+  return result;
+}
+
+
+/**
+ * Bound of the distance between the rational surfaces of two nets of the same degrees (n points each, homogeneous):
+ * the given one (p) and an approximation (q) raised back to the same degrees. Infinite unless all weights are positive.
+ */
+static double raycasting_deviation(const double p[], const double q[], int n);
+static double raycasting_deviation(const double p[], const double q[], int n)
+{
+  double center[3] = {0, 0, 0}, dxyz = 0, dw = 0, radius = 0, wmin = 0, result = HUGE_VAL;
+  int valid = 1, i, c;
+  for (i = 0; i < n && 0 != valid; ++i) {
+    if (0 < p[RAYCASTING_POINT * i + 3] && 0 < q[RAYCASTING_POINT * i + 3]) {
+      for (c = 0; c < 3; ++c) center[c] += p[RAYCASTING_POINT * i + c] / (n * p[RAYCASTING_POINT * i + 3]);
+    }
+    else valid = 0;
+  }
+  for (i = 0; i < n && 0 != valid; ++i) { /* p/w - q/v = ((p - q) - c (w - v)) / w + (q/v - c) (v - w) / w */
+    const double *const a = p + RAYCASTING_POINT * i, *const b = q + RAYCASTING_POINT * i;
+    double d2 = 0, r2 = 0;
+    for (c = 0; c < 3; ++c) {
+      const double d = (a[c] - b[c]) - center[c] * (a[3] - b[3]), r = b[c] / b[3] - center[c];
+      d2 += d * d;
+      r2 += r * r;
+    }
+    dxyz = LIBXS_MAX(dxyz, sqrt(d2));
+    dw = LIBXS_MAX(dw, fabs(a[3] - b[3]));
+    radius = LIBXS_MAX(radius, sqrt(r2));
+    wmin = (0 == i ? a[3] : LIBXS_MIN(wmin, a[3]));
+  }
+  if (0 != valid) result = (dxyz + radius * dw) / wmin;
+  return result;
+}
+
+
+/* Raises every curve (rows of count curves of degree m, dim components) to degree n: out holds n + 1 points each. */
+static void raycasting_raise(double out[], const double in[], int count, int m, int n, int dim);
+static void raycasting_raise(double out[], const double in[], int count, int m, int n, int dim)
+{
+  int i, d;
+  for (i = 0; i < count; ++i) {
+    double* const curve = out + (size_t)i * (n + 1) * dim;
+    memcpy(curve, in + (size_t)i * (m + 1) * dim, sizeof(double) * (m + 1) * dim);
+    for (d = m; d < n; ++d) libxs_bezier_elevate(curve, curve, d, dim);
+  }
+}
+
+
+/**
+ * Patch (net of degrees pu and pv, u fastest) above maxdeg: lowered to maxdeg and appended, or halved (in its
+ * knots, box) where the error exceeds tol (absolute), down to RAYCASTING_LOWERDEPTH halvings.
+ */
+static int raycasting_lower(raycasting_parser_t* parser, raycasting_scene_t* scene, const double net[], int pu, int pv,
+  const double box[4], const int trim[2], double tol, double extent, int depth);
+static int raycasting_lower(raycasting_parser_t* parser, raycasting_scene_t* scene, const double net[], int pu, int pv,
+  const double box[4], const int trim[2], double tol, double extent, int depth)
+{
+  const int mu = LIBXS_MIN(pu, parser->maxdeg), mv = LIBXS_MIN(pv, parser->maxdeg), nu = pu + 1, nv = pv + 1;
+  const size_t nnet = (size_t)RAYCASTING_POINT * nu * nv;
+  /* rows lowered (rows), then columns (low), each raised back (back), and halves (split) */
+  double* const rows = (double*)malloc(sizeof(double) * 5 * nnet);
+  double *const low = rows + nnet, *const back = low + nnet, *const split = back + nnet;
+  double erru = 0, errv = 0, err = HUGE_VAL;
+  int result = (NULL != rows ? EXIT_SUCCESS : EXIT_FAILURE), j;
+  for (j = 0; j < nv && EXIT_SUCCESS == result; ++j) { /* rows: degree pu to mu */
+    const double* const row = net + (size_t)RAYCASTING_POINT * nu * j;
+    if (mu < pu) result = raycasting_reduce(rows + (size_t)RAYCASTING_POINT * (mu + 1) * j, row, pu, mu, RAYCASTING_POINT);
+    else memcpy(rows + (size_t)RAYCASTING_POINT * (mu + 1) * j, row, sizeof(double) * RAYCASTING_POINT * nu);
+  }
+  if (EXIT_SUCCESS == result && mu < pu) {
+    raycasting_raise(back, rows, nv, mu, pu, RAYCASTING_POINT);
+    erru = raycasting_deviation(net, back, nu * nv);
+  }
+  if (EXIT_SUCCESS == result) { /* columns: degree pv to mv (a curve of rows) */
+    if (mv < pv) result = raycasting_reduce(low, rows, pv, mv, RAYCASTING_POINT * (mu + 1));
+    else memcpy(low, rows, sizeof(double) * RAYCASTING_POINT * (mu + 1) * nv);
+  }
+  if (EXIT_SUCCESS == result && mv < pv) {
+    raycasting_raise(back, low, 1, mv, pv, RAYCASTING_POINT * (mu + 1));
+    errv = raycasting_deviation(rows, back, (mu + 1) * nv);
+  }
+  if (EXIT_SUCCESS == result) { /* error of both: raised back to pu and pv */
+    raycasting_raise(back, low, 1, mv, pv, RAYCASTING_POINT * (mu + 1));
+    raycasting_raise(split, back, nv, mu, pu, RAYCASTING_POINT);
+    err = raycasting_deviation(net, split, nu * nv);
+  }
+  if (EXIT_SUCCESS == result && tol < err && RAYCASTING_LOWERDEPTH > depth) { /* halved where the error is larger */
+    double half[4];
+    int h;
+    memcpy(half, box, sizeof(half));
+    if (erru >= errv) { /* in u: every row */
+      for (j = 0; j < nv; ++j) {
+        libxs_bezier_split(split + (size_t)RAYCASTING_POINT * nu * j, back + (size_t)RAYCASTING_POINT * nu * j,
+          net + (size_t)RAYCASTING_POINT * nu * j, pu, RAYCASTING_POINT, 0.5);
+      }
+      half[1] = half[0] + 0.5 * (box[1] - box[0]);
+    }
+    else { /* in v: the net is a curve of rows */
+      libxs_bezier_split(split, back, net, pv, RAYCASTING_POINT * nu, 0.5);
+      half[3] = half[2] + 0.5 * (box[3] - box[2]);
+    }
+    for (h = 0; h < 2 && EXIT_SUCCESS == result; ++h) {
+      result = raycasting_lower(parser, scene, 0 == h ? split : back, pu, pv, half, trim, tol, extent, depth + 1);
+      if (erru >= errv) {
+        half[0] = half[1];
+        half[1] = box[1];
+      }
+      else {
+        half[2] = half[3];
+        half[3] = box[3];
+      }
+    }
+  }
+  else if (EXIT_SUCCESS == result) {
+    parser->lowerr = LIBXS_MAX(parser->lowerr, err / extent);
+    result = raycasting_append(scene, low, mu + 1, mu, mv, 0, 0, parser->material, parser->reparam, parser->normalize,
+      parser->elevate, parser->maxdeg, box, trim, &parser->nweights);
+  }
+  free(rows);
   return result;
 }
 
@@ -761,9 +966,9 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
 {
   const int nu = parser->nu, nv = parser->nv, pu = parser->uknots.size - nu - 1, pv = parser->vknots.size - nv - 1;
   const int first = scene->npatches;
-  double *vgrid = NULL, *tgrid = NULL, *ugrid = NULL, *moved = NULL;
+  double *vgrid = NULL, *tgrid = NULL, *ugrid = NULL, *moved = NULL, *net = NULL, extent = 1;
   int result = EXIT_SUCCESS, valid = 0, su = 0, sv = 0, i, j;
-  if (1 <= pu && RAYCASTING_MAXDEG >= pu && 1 <= pv && RAYCASTING_MAXDEG >= pv && 0 < nu && 0 < nv
+  if (1 <= pu && RAYCASTING_MAXLOWER >= pu && 1 <= pv && RAYCASTING_MAXLOWER >= pv && 0 < nu && 0 < nv
       && parser->coord_count >= nu * nv)
   {
     const double* src = parser->pool.data + RAYCASTING_POINT * (size_t)parser->coord_start;
@@ -813,6 +1018,26 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
           raycasting_breaks(breaks + su + 1, &parser->vknots, nv);
         }
         else result = EXIT_FAILURE;
+        if (EXIT_SUCCESS == result && (parser->maxdeg < pu || parser->maxdeg < pv)) { /* lowered: one patch at a time */
+          net = (double*)malloc(sizeof(double) * RAYCASTING_POINT * (pu + 1) * (pv + 1));
+          if (NULL != net) {
+            double lo[3], hi[3];
+            int k, c;
+            for (k = 0; k < nu2 * nv2; ++k) { /* extent of the surface (its control points) */
+              const double* const point = tgrid + RAYCASTING_POINT * (size_t)k;
+              for (c = 0; c < 3; ++c) {
+                const double value = point[c] / point[3];
+                lo[c] = (0 == k ? value : LIBXS_MIN(lo[c], value));
+                hi[c] = (0 == k ? value : LIBXS_MAX(hi[c], value));
+              }
+            }
+            extent = sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1])
+                          + (hi[2] - lo[2]) * (hi[2] - lo[2]));
+            if (!(0 < extent)) extent = 1;
+            ++parser->nlower;
+          }
+          else result = EXIT_FAILURE;
+        }
         for (j = 0; j < sv && EXIT_SUCCESS == result; ++j) {
           for (i = 0; i < su && EXIT_SUCCESS == result; ++i) {
             double box[4];
@@ -820,8 +1045,19 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
             box[1] = breaks[i + 1];
             box[2] = breaks[su + 1 + j];
             box[3] = breaks[su + 2 + j];
-            result = raycasting_append(scene, tgrid, nu2, pu, pv, i, j, parser->material, reparam, parser->normalize,
-              parser->elevate, box, trim, &parser->nweights);
+            if (NULL == net) {
+              result = raycasting_append(scene, tgrid, nu2, pu, pv, i, j, parser->material, reparam, parser->normalize,
+                parser->elevate, parser->maxdeg, box, trim, &parser->nweights);
+            }
+            else {
+              int k;
+              for (k = 0; k <= pv; ++k) {
+                memcpy(net + (size_t)RAYCASTING_POINT * (pu + 1) * k,
+                  tgrid + RAYCASTING_POINT * ((size_t)(j * pv + k) * nu2 + (size_t)i * pu),
+                  sizeof(double) * RAYCASTING_POINT * (pu + 1));
+              }
+              result = raycasting_lower(parser, scene, net, pu, pv, box, trim, parser->tolerance * extent, extent, 0);
+            }
           }
         }
         free(breaks);
@@ -838,6 +1074,7 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
   free(tgrid);
   free(ugrid);
   free(moved);
+  free(net);
   return result;
 }
 
@@ -1214,14 +1451,14 @@ static int raycasting_palette(raycasting_scene_t* scene, const int surface[], in
 
 
 int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize,
-  int repair, int trim, int palette, int elevate)
+  int repair, int trim, int palette, int elevate, int maxdeg, double tolerance)
 {
   FILE* const file = fopen(filename, "rb");
   raycasting_parser_t* const parser = (raycasting_parser_t*)calloc(1, sizeof(raycasting_parser_t));
   char* text = NULL;
   long size = -1;
-  int result = ((NULL != file && NULL != parser && NULL != scene && NULL != reparam && 0 < reparam[0] && 0 < reparam[1])
-                  ? EXIT_SUCCESS : EXIT_FAILURE);
+  int result = ((NULL != file && NULL != parser && NULL != scene && NULL != reparam && 0 < reparam[0] && 0 < reparam[1]
+                  && 1 <= maxdeg && RAYCASTING_MAXDEG >= maxdeg && 0 < tolerance) ? EXIT_SUCCESS : EXIT_FAILURE);
   if (NULL != scene) memset(scene, 0, sizeof(*scene));
   if (EXIT_SUCCESS == result && 0 == fseek(file, 0, SEEK_END)) size = ftell(file);
   if (0 < size && 0 == fseek(file, 0, SEEK_SET)) text = (char*)malloc(size);
@@ -1231,6 +1468,8 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
     parser->reparam = reparam;
     parser->normalize = normalize;
     parser->elevate = elevate;
+    parser->maxdeg = maxdeg;
+    parser->tolerance = tolerance;
     parser->repair = repair;
     parser->trim = trim;
     parser->material = raycasting_material(scene);
@@ -1243,6 +1482,10 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
   if (EXIT_SUCCESS == result && 0 != parser->nskip) {
     fprintf(stderr, "WARN: %i NurbsSurfaces skipped in \"%s\" (unclamped, degree, or control points)\n", parser->nskip,
       filename);
+  }
+  if (EXIT_SUCCESS == result && 0 != parser->nlower) {
+    fprintf(stderr, "WARN: %i NurbsSurfaces lowered to degree %i in \"%s\" (largest error %.1e of a surface's extent)\n",
+      parser->nlower, maxdeg, filename, parser->lowerr);
   }
   if (EXIT_SUCCESS == result && 0 != parser->nweights) {
     fprintf(stderr, "WARN: %i patches skipped in \"%s\" (weights must be positive)\n", parser->nweights, filename);

@@ -10,6 +10,11 @@
 #include "raycasting.h"
 #include <libxstream/libxstream_opencl.h>
 
+/* any degree of a patch */
+#if !defined(BEZIER_MAXDEG)
+# define BEZIER_MAXDEG RAYCASTING_MAXDEG
+#endif
+
 #include <libxstream/opencl/libxstream_cpu_begin.h>
 #include "kernels/raycasting.cl"
 #include <libxstream/opencl/libxstream_cpu_end.h>

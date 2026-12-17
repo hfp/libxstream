@@ -15,10 +15,14 @@
 #include <stdio.h>
 #include <math.h>
 
-/* highest degree of a Bezier patch in either direction */
+/* highest degree of a Bezier patch in either direction (the environment's RAYCASTING_MAXDEG is at most this) */
 #if !defined(RAYCASTING_MAXDEG)
-# define RAYCASTING_MAXDEG 7
+# define RAYCASTING_MAXDEG 15
 #endif
+/* highest degree of a surface read (above the chosen maximum, it is lowered) */
+#define RAYCASTING_MAXLOWER 63
+/* most halvings of a patch to lower it within the tolerance */
+#define RAYCASTING_LOWERDEPTH 8
 /* floats per control point: homogeneous (wx, wy, wz, w), w = 1 unless rational */
 #define RAYCASTING_POINT 4
 /* ints per patch: offset of the control points, degree in u, degree in v, material */
@@ -134,10 +138,12 @@ typedef struct raycasting_cases_t {
  * by a line, otherwise, such a surface is not trimmed. Palette: colors per surface (1), the
  * materials as given (0), or one gray if all of them are black (otherwise). The axis that points
  * up is z if an Info node says the file was converted from IGES, otherwise y (Open Inventor). Elevate:
- * the degrees of a patch are raised to 1, 3, or RAYCASTING_MAXDEG (the same surface; few versions of the kernel).
+ * the degrees of a patch are raised to 1, 3, 7, or 15 up to maxdeg (the same surface; few versions of the kernel).
+ * A patch above maxdeg (at most RAYCASTING_MAXDEG) is lowered to it, halved until within the tolerance, which
+ * is relative to the extent of its surface.
  */
 int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], const double reparam[2], int normalize,
-  int repair, int trim, int palette, int elevate);
+  int repair, int trim, int palette, int elevate, int maxdeg, double tolerance);
 void raycasting_scene_release(raycasting_scene_t* scene);
 
 /* Whether patch p keeps (u, v) of the patch: odd winding number of its trim loops (1 if not trimmed). */

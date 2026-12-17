@@ -624,6 +624,8 @@ int main(int argc, char* argv[])
   FILE* const text = (0 != vstdout ? stderr : stdout); /* text does not go into the frames */
   const int nroots = LIBXS_CLMP(libxs_getenv_int("RAYCASTING_ROOTS", 1), 1, RAYCASTING_MAXROOTS); /* in order */
   const char* const env_up = getenv("RAYCASTING_UP"); /* default: as the file suggests (scene) */
+  const char* const env_tolerance = getenv("RAYCASTING_TOLERANCE"); /* of lowering a patch (relative) */
+  const int maxdeg = libxs_getenv_int("RAYCASTING_MAXDEG", 7); /* above, patches are lowered */
   const int solver = (1 < nroots ? 1 : libxs_getenv_int("RAYCASTING_SOLVER", 2));
   const int continuation = (1 != solver ? libxs_getenv_int("RAYCASTING_CONTINUE", 0) : 0); /* Newton only */
   const int harvest = ((NULL != env_harvest && '\0' != *env_harvest) ? 1 : 0);
@@ -644,6 +646,7 @@ int main(int argc, char* argv[])
   const raycasting_kernels_t *kernels[RAYCASTING_MAXVERSIONS], *shading = NULL;
   libxs_registry_t* registry = NULL;
   double duration = 0, binning = 0, nsteps = 0, nlanes = 0, reparam[2]; /* nlanes: work of the busiest of 16 pixels */
+  double tolerance = 1E-4; /* of lowering a patch, relative to the extent of its surface */
   float frames[2][RAYCASTING_FRAME]; /* camera of the two frames in flight */
   int asked[2][3] = {{0, 0, 0}, {0, 0, 0}}, ran[2] = {0, 0}, nredo = 0; /* queue: tasks asked for, and capacity */
   libxs_timer_tick_t start = 0;
@@ -669,10 +672,21 @@ int main(int argc, char* argv[])
       result = EXIT_FAILURE;
     }
   }
+  if (EXIT_SUCCESS == result && (1 > maxdeg || RAYCASTING_MAXDEG < maxdeg)) {
+    fprintf(stderr, "ERROR: RAYCASTING_MAXDEG=%i is not within 1 and %i\n", maxdeg, RAYCASTING_MAXDEG);
+    result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result && NULL != env_tolerance && '\0' != *env_tolerance) {
+    tolerance = strtod(env_tolerance, &end);
+    if ('\0' != *end || !(0 < tolerance)) {
+      fprintf(stderr, "ERROR: RAYCASTING_TOLERANCE=\"%s\" is not positive\n", env_tolerance);
+      result = EXIT_FAILURE;
+    }
+  }
   if (EXIT_SUCCESS == result) {
     result = raycasting_scene_load(&scene, filename, reparam, libxs_getenv_int("RAYCASTING_NORMALIZE", 1),
       libxs_getenv_int("RAYCASTING_REPAIR", 1), libxs_getenv_int("RAYCASTING_TRIM", 1),
-      libxs_getenv_int("RAYCASTING_PALETTE", -1), libxs_getenv_int("RAYCASTING_ELEVATE", 1));
+      libxs_getenv_int("RAYCASTING_PALETTE", -1), libxs_getenv_int("RAYCASTING_ELEVATE", 1), maxdeg, tolerance);
   }
   else memset(&scene, 0, sizeof(scene));
   if (EXIT_SUCCESS == result) {
@@ -713,15 +727,15 @@ int main(int argc, char* argv[])
     if (NULL == registry) result = EXIT_FAILURE;
   }
   if (EXIT_SUCCESS == result) { /* a version per pair of degrees, and shading (any degrees, the same for every scene) */
-    const int maxdeg = raycasting_scene_maxdeg(&scene);
+    const int scenedeg = raycasting_scene_maxdeg(&scene);
     int v;
     for (v = 0; v < bins.nversions && EXIT_SUCCESS == result; ++v) {
-      kernels[v] = raycasting_kernels(registry, solver, bins.versions[2 * v], bins.versions[2 * v + 1], maxdeg,
+      kernels[v] = raycasting_kernels(registry, solver, bins.versions[2 * v], bins.versions[2 * v + 1], scenedeg,
         0 < scene.ncurves ? 1 : 0, nroots, env_defines);
       if (NULL == kernels[v]) result = EXIT_FAILURE;
     }
     if (EXIT_SUCCESS == result) {
-      shading = raycasting_kernels(registry, -1, 0, 0, RAYCASTING_MAXDEG, 0, nroots, env_defines);
+      shading = raycasting_kernels(registry, -1, 0, 0, maxdeg, 0, nroots, env_defines);
       if (NULL == shading) result = EXIT_FAILURE;
     }
   }
