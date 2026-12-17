@@ -1100,7 +1100,7 @@ int raycasting_scene_kept(const raycasting_scene_t* scene, int p, double u, doub
 
 void raycasting_camera(float frame[], const raycasting_scene_t* scene, double angle, int up, int width, int height)
 {
-  const double fov = 40.0 * 3.14159265358979323846 / 180.0, elevation = 20.0 * 3.14159265358979323846 / 180.0;
+  const double fov = 40.0 * M_PI / 180.0, elevation = 20.0 * M_PI / 180.0;
   const double t = tan(0.5 * fov), aspect = (double)width / height;
   const int a = (up % 3 + 3) % 3, b = (a + 1) % 3, c = (a + 2) % 3;
   double center[3], eye[3], fwd[3], right[3], vup[3], ext = 0, len;

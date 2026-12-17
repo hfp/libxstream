@@ -98,7 +98,7 @@ int main(int argc, char* argv[])
             tc[s] = tc[3];
             nc[s] = nc[3];
             for (q = 0; q < RAYCASTING_REPLAY_PLANES; ++q) {
-              const double angle = 3.14159265358979323846 * q / RAYCASTING_REPLAY_PLANES;
+              const double angle = M_PI * q / RAYCASTING_REPLAY_PLANES;
               float e[2], tq;
               int nq = 0;
               e[0] = (float)cos(angle);

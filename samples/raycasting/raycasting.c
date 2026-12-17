@@ -739,7 +739,7 @@ int main(int argc, char* argv[])
     libxs_timer_tick_t tick;
     if (1 == f || 1 == nframes) start = libxs_timer_tick();
     tick = libxs_timer_tick();
-    raycasting_camera(frame, &scene, 0.6 + 2 * 3.14159265358979323846 * f / nframes, up, width, height);
+    raycasting_camera(frame, &scene, 0.6 + 2.0 * M_PI * f / nframes, up, width, height);
     frame[14] = (float)nroots;
     if (0 == bins.bvh) result = raycasting_bins_update(&bins, frame, width, height); /* else nothing per frame */
     if (0 < f || 1 == nframes) binning += libxs_timer_duration(tick, libxs_timer_tick());
