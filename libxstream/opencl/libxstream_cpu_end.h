@@ -52,6 +52,7 @@ LIBXS_PRAGMA_DIAG_POP()
 #undef atomic_inc
 #undef atomic_cmpxchg
 #undef atom_cmpxchg
+#undef max
 #undef min
 #undef select
 #undef vload4

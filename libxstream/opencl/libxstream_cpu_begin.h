@@ -242,8 +242,9 @@ LIBXS_PRAGMA_DIAG_OFF("-Wmaybe-uninitialized")
 #define atomic_cmpxchg(A, E, V) libxstream_cpu_cmpxchg32((volatile int*)(A), E, V)
 #define atom_cmpxchg(A, E, V) libxstream_cpu_cmpxchg64((volatile long*)(A), E, V)
 
-/* The integer built-in, over the type its operands have in common. */
+/* The integer built-ins, over the type their operands have in common. */
 #define min(A, B) LIBXS_MIN(A, B)
+#define max(A, B) LIBXS_MAX(A, B)
 /* The scalar form (C nonzero selects B); the host's select(2) is a system call. */
 #define select(A, B, C) ((C) ? (B) : (A))
 /* Of floats only (libxstream_vectors.h). */
