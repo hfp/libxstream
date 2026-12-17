@@ -167,9 +167,9 @@ Supported are `Separator`, `Coordinate3`, `Coordinate4` (positive weights),
 `Scale`, `Transform`, `MatrixTransform`, and `TransformSeparator`), the shapes
 `Sphere`, `Cube`, `Cylinder`, and `Cone` (exact patches, `parts` included; a
 sphere's are of degree 4, i.e., lowered unless `RAYCASTING_MAXDEG` is 4 or more),
-`NurbsSurface` with clamped knot vectors, and its trim
+`NurbsSurface` (knot vectors clamped or not), and its trim
 curves: `ProfileCoordinate2`, `ProfileCoordinate3` (homogeneous, positive
-weights), `NurbsProfile` (clamped), and `LinearProfile`. The profiles of a loop
+weights), `NurbsProfile`, and `LinearProfile`. The profiles of a loop
 (linkage) are chained by their ends in either direction, and the orientation of
 a loop does not matter. The replay ignores trim curves.
 

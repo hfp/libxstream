@@ -595,22 +595,31 @@ static int raycasting_decompose(double** dst, int* nseg, const raycasting_array_
 }
 
 
-/* Ends of the Bezier segments of a knot vector (knots merged like libxs_bspline_bezier): nseg + 1 values. */
+/**
+ * Ends of the Bezier segments of a knot vector over its domain [k_p, k_ncontrol], clamped or not
+ * (knots merged like libxs_bspline_bezier): nseg + 1 values.
+ */
 static void raycasting_breaks(double breaks[], const raycasting_array_t* knots, int ncontrol);
 static void raycasting_breaks(double breaks[], const raycasting_array_t* knots, int ncontrol)
 {
   const double* const k = knots->data;
   const int n = knots->size, p = n - ncontrol - 1;
   const double eps = RAYCASTING_KNOTTOL * (k[n - 1] - k[0]);
-  double prev = k[0];
+  double prev = k[0], a = k[0], b = k[n - 1];
   int m = 1, i;
-  breaks[0] = k[0];
-  for (i = 1; i < n - p - 1; ++i) {
-    const double u = (k[i] - prev <= eps ? prev : k[i]);
-    if (p < i && u != prev) breaks[m++] = u;
+  for (i = 0; i < n; ++i) { /* domain of the merged knots */
+    const double u = (0 < i && k[i] - prev <= eps ? prev : k[i]);
+    if (p == i) a = u;
+    if (n - 1 - p == i) b = u;
     prev = u;
   }
-  breaks[m] = k[n - 1];
+  breaks[0] = a;
+  for (i = 0, prev = k[0]; i < n; ++i) {
+    const double u = (0 < i && k[i] - prev <= eps ? prev : k[i]);
+    if (a < u && u < b && (0 == i || u != prev)) breaks[m++] = u;
+    prev = u;
+  }
+  breaks[m] = b;
 }
 
 
@@ -1699,7 +1708,7 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
   }
   else result = EXIT_FAILURE;
   if (EXIT_SUCCESS == result && 0 != parser->nskip) {
-    fprintf(stderr, "WARN: %i NurbsSurfaces skipped in \"%s\" (unclamped, degree, or control points)\n", parser->nskip,
+    fprintf(stderr, "WARN: %i NurbsSurfaces skipped in \"%s\" (knots, degree, or control points)\n", parser->nskip,
       filename);
   }
   if (EXIT_SUCCESS == result && 0 != parser->nlower) {
