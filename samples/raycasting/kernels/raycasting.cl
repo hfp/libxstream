@@ -43,10 +43,6 @@
 #if !defined(RAYCASTING_COHERENT)
 # define RAYCASTING_COHERENT 1
 #endif
-/* margin (parameters of the candidate) of a known root from the edges of a piece that it certifies */
-#if !defined(RAYCASTING_KNOWN)
-# define RAYCASTING_KNOWN 1.0E-4f
-#endif
 /* steps to a root of an edge polynomial (Illinois), and the width of its bracket that ends them */
 #if !defined(RAYCASTING_NROOT)
 # define RAYCASTING_NROOT 12
@@ -179,8 +175,8 @@
  * piece within the candidate, and counts the work.
  */
 typedef struct raycasting_solve_t {
-  float n1[3], n2[3], dir[3], d[3], l[6], lnorm, dd, tmin, t, u, v, dom[4], ku, kv; /* (ku, kv): a known root */
-  int pu, pv, found, nodes, nevals, unresolved, probe; /* probe: a piece of one root at most has no other than (ku, kv) */
+  float n1[3], n2[3], dir[3], d[3], l[6], lnorm, dd, tmin, t, u, v, dom[4];
+  int pu, pv, found, nodes, nevals, unresolved;
   global const float* net; /* the candidate's control points (homogeneous): t of a root */
   global const float* curves; /* trimming (raycasting_keep) of candidate cand, none if trim is NULL */
   global const int *tcurve, *titems, *trim;
@@ -483,34 +479,6 @@ inline int raycasting_graph(const float* g, int pu, int pv, int dirn, float* w)
       w[1] = y * s;
     }
     else result = 0;
-  }
-  return result;
-}
-
-
-/**
- * Whether the zero set of h = w.g, increasing along dirn (raycasting_graph), is a single arc across the piece:
- * h of one sign on the lower edge and of the other on the upper edge (coefficients), so every line across
- * the piece holds exactly one zero of h. Without it, the piece may carry several arcs, each with its own root.
- */
-inline int raycasting_onearc(const float* g, int pu, int pv, int dirn, const float* w)
-{
-  int i, result = 1;
-  if (0 == dirn) { /* edges u = 0 and u = 1 */
-    RAYCASTING_UNROLL(RAYCASTING_MV + 1) for (i = 0; i <= RAYCASTING_MV; ++i) {
-      if (i <= pv) {
-        const int q = RAYCASTING_G(0, i), r = RAYCASTING_G(pu, i);
-        if (0.0f < w[0] * g[q] + w[1] * g[q + 1] || 0.0f > w[0] * g[r] + w[1] * g[r + 1]) result = 0;
-      }
-    }
-  }
-  else { /* edges v = 0 and v = 1 */
-    RAYCASTING_UNROLL(RAYCASTING_MU + 1) for (i = 0; i <= RAYCASTING_MU; ++i) {
-      if (i <= pu) {
-        const int q = RAYCASTING_G(i, 0), r = RAYCASTING_G(i, pv);
-        if (0.0f < w[0] * g[q] + w[1] * g[q + 1] || 0.0f > w[0] * g[r] + w[1] * g[r + 1]) result = 0;
-      }
-    }
   }
   return result;
 }
@@ -1186,8 +1154,7 @@ inline void raycasting_solve_init(raycasting_solve_t* st, const float* eye, cons
   st->dd = raycasting_dot(dir, dir);
   st->tmin = tmin;
   st->t = st->u = st->v = -1.0f;
-  st->nodes = st->nevals = st->unresolved = st->probe = st->cand = 0;
-  st->ku = st->kv = -1.0f;
+  st->nodes = st->nevals = st->unresolved = st->cand = 0;
   st->curves = st->tmap = 0;
   st->tcurve = st->titems = st->trim = 0;
 }
@@ -1285,11 +1252,7 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
 #else
           const int sign = (0 != jsign ? jsign : (0 != level ? raycasting_jsign(g, pu, pv) : 0));
 #endif
-          const int known = (0 != st->probe && st->dom[0] + RAYCASTING_KNOWN < st->ku /* within, by a margin */
-                             && st->ku < st->dom[1] - RAYCASTING_KNOWN && st->dom[2] + RAYCASTING_KNOWN < st->kv
-                             && st->kv < st->dom[3] - RAYCASTING_KNOWN);
-          if (0 != known && (1 == sign || -1 == sign) && 0 != raycasting_onearc(g, pu, pv, dirn, w)) {} /* one arc */
-          else if (0 != sign || RAYCASTING_SPLITS <= level) { /* at the depth limit: without the certificate of det J */
+          if (0 != sign || RAYCASTING_SPLITS <= level) { /* at the depth limit: without the certificate of det J */
 #if defined(RAYCASTING_FOLD)
             const int solved = raycasting_leaf(st, g, dirn, w, 2 == sign ? 1 : 0);
 #else
@@ -1553,14 +1516,9 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
           }
           if (2 == RAYCASTING_SOLVE(solver)) { /* certified below the nearest root so far (exact) */
             const int task = (0 < capacity ? atomic_inc(counters) : capacity); /* queued (raycasting_certify) */
-            st.probe = (0 <= tt ? 1 : 0); /* Newton's root: is it the only one of its piece? */
-            st.ku = (u - domain[4 * c + 0]) / (domain[4 * c + 1] - domain[4 * c + 0]); /* within the candidate */
-            st.kv = (v - domain[4 * c + 2]) / (domain[4 * c + 3] - domain[4 * c + 2]);
             if (task < capacity) {
-              tasks[4 * task + 0] = i;
-              tasks[4 * task + 1] = c;
-              tasks[4 * task + 2] = as_int(0 != st.probe ? st.ku : -1.0f);
-              tasks[4 * task + 3] = as_int(st.kv);
+              tasks[2 * task + 0] = i;
+              tasks[2 * task + 1] = c;
             }
 #if !defined(RAYCASTING_SOLVER)
             else { /* inline: the host reference has no queue (a device queue too small grows instead) */
@@ -1628,7 +1586,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
 
 
 /**
- * Certified solver over the queued candidates (pixel, candidate, and Newton's root in it if any):
+ * Certified solver over the queued candidates (pixel, candidate):
  * every work-item takes the next one when done with the last (load balance). The nearest root so
  * far of the pixel (tbits, lowered atomically) bounds it; a root goes into results (t, u, v).
  */
@@ -1643,8 +1601,8 @@ kernel void raycasting_certify(global float* restrict results, global const int*
   const float tmin = frame[13];
   int k = atomic_inc(counters + 1);
   while (k < n) {
-    const int i = tasks[4 * k + 0], c = tasks[4 * k + 1], x = i % width, y = i / width;
-    const float ku = as_float(tasks[4 * k + 2]), bound = as_float(tbits[i]);
+    const int i = tasks[2 * k + 0], c = tasks[2 * k + 1], x = i % width, y = i / width;
+    const float bound = as_float(tbits[i]);
     global const int* restrict const p = patches + 4 * patch[c];
     float eye[3], dir[3], n1[3], n2[3], d[2];
     raycasting_solve_t st;
@@ -1652,9 +1610,6 @@ kernel void raycasting_certify(global float* restrict results, global const int*
     raycasting_planes(eye, dir, n1, n2, d);
     raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
     if (0 != RAYCASTING_TRIMMED) raycasting_solve_trim(&st, curves, tcurve, titems, trim, tmap);
-    st.probe = (0.0f <= ku ? 1 : 0);
-    st.ku = ku;
-    st.kv = as_float(tasks[4 * k + 3]);
     st.t = (RAYCASTING_FAR > bound ? bound : -1.0f);
     st.pu = RAYCASTING_DEGU(p[1]);
     st.pv = RAYCASTING_DEGV(p[2]);
@@ -1677,7 +1632,7 @@ kernel void raycasting_settle(global int* restrict winner, global const float* r
   const int k = (int)get_global_id(0);
   if (k < min(counters[0], capacity)) {
     const float t = results[3 * k];
-    const int i = tasks[4 * k];
+    const int i = tasks[2 * k];
     if (0.0f <= t && as_int(t) == tbits[i]) atomic_min(winner + i, k);
   }
 }
@@ -1695,7 +1650,7 @@ kernel void raycasting_resolve(global float* restrict info, global float* restri
   if (i < npixels) {
     const int k = winner[i];
     if (k < capacity) {
-      const int c = tasks[4 * k + 1];
+      const int c = tasks[2 * k + 1];
       info[3 * i + 0] = results[3 * k + 0];
       info[3 * i + 2] = (float)patch[c];
       hit[3 * i + 0] = results[3 * k + 1];

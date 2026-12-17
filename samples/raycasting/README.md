@@ -47,7 +47,17 @@ well. The last frame is written to
 - `RAYCASTING_PNG`: file name of the image, where `%i` (any `printf` format)
   writes every frame (empty: no image).
 - `RAYCASTING_PREVIEW`: columns of a preview printed in 24-bit color (0: none;
-  default: `COLUMNS` or 80 if the output is a terminal).
+  default: `COLUMNS` or 80 if the output is a terminal). `LIBXS_TERM=sixel`
+  shows it at full resolution where the terminal supports Sixel graphics.
+- `RAYCASTING_VIDEO`: writes every frame as raw RGBA to a file or named pipe,
+  or to the standard output (`-`), for a video player, e.g.:
+
+  ```bash
+  RAYCASTING_VIDEO=- ./raycasting.x data/nrbduck.iv 1280 720 1000 | \
+    ffplay -f rawvideo -pixel_format rgba -video_size 1280x720 -i -
+  ```
+
+  With `-`, the text goes to the standard error and there is no preview.
 - `RAYCASTING_UP`: axis that points up, 0 (x), 1 (y, default), or 2 (z).
 - `RAYCASTING_SOLVER`: 2 (default) runs Newton, and checks it by the certified
   solver; 0 runs Newton only (baseline), which can miss the nearest
@@ -56,10 +66,9 @@ well. The last frame is written to
   is excluded where one of them has no root, split where neither certificate
   holds, and otherwise solved along a curve of one equation (monotone graph),
   where the other is monotone as well (Jacobian of one sign). Every candidate
-  is solved, hence there is no starting point. Solver 2 certifies a candidate
-  where Newton found a root only if no certificate shows that the candidate
-  has one root at most, and a candidate where Newton failed or left it as
-  well. Both are exact.
+  is solved, hence there is no starting point. Solver 2 certifies every
+  candidate that may hold an intersection nearer than Newton's nearest one.
+  Both are exact.
 - `RAYCASTING_QUEUE=n`: solver 2 queues the candidates to be certified (n per
   pixel, 2 by default) after Newton, and work-items take the next one when done
   with the last (`RAYCASTING_PERSIST` work-items, 32768 by default). A frame
