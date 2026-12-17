@@ -28,6 +28,27 @@
 #if !defined(BEZIER_MAXDIM)
 # define BEZIER_MAXDIM 4
 #endif
+/* loops bounded by the degree: unrolled up to degree 3 (beyond, forced unrolling stalls some builds) */
+#if !defined(BEZIER_UNROLL)
+# if (BEZIER_MAXDEG <= 3)
+#   define BEZIER_UNROLL(N) UNROLL_FORCE(N)
+# else
+#   define BEZIER_UNROLL(N) UNROLL_AUTO
+# endif
+#endif
+/* roots (bezier_roots): most levels of halving, steps of the refinement, and the width of a bracket that ends them */
+#if !defined(BEZIER_ISOLATE)
+# define BEZIER_ISOLATE 20
+#endif
+#if !defined(BEZIER_NSTEPS)
+# define BEZIER_NSTEPS 12
+#endif
+#if !defined(BEZIER_ROOTTOL)
+# define BEZIER_ROOTTOL ((BEZIER_REAL)1E-6)
+#endif
+#if (22 < BEZIER_ISOLATE)
+# error "BEZIER_ISOLATE too large for the codes of intervals"
+#endif
 
 
 /* Bernstein basis (b) and its derivative (d) of the given degree at t, BEZIER_MAXDEG + 1 values each (zero beyond the degree). */
@@ -101,6 +122,127 @@ inline void bezier_patch(global const BEZIER_REAL* restrict ctrl, int degree_u, 
       }
     }
   }
+}
+
+/* Polynomial (Bernstein form, degree + 1 of BEZIER_MAXDEG + 1 coefficients) over [t0, t1] instead of [0, 1], in place (de Casteljau). */
+inline void bezier_segment(BEZIER_REAL* c, int degree, BEZIER_REAL t0, BEZIER_REAL t1)
+{
+  int k, i;
+  if ((BEZIER_REAL)0 < t0) { /* right part at t0 */
+    BEZIER_UNROLL(BEZIER_MAXDEG) for (k = 1; k <= BEZIER_MAXDEG; ++k) {
+      BEZIER_UNROLL(BEZIER_MAXDEG) for (i = 0; i < BEZIER_MAXDEG; ++i) {
+        if (k <= degree && i <= degree - k) c[i] += t0 * (c[i + 1] - c[i]);
+      }
+    }
+  }
+  if ((BEZIER_REAL)1 > t1) { /* left part, relative to [t0, 1] */
+    const BEZIER_REAL s = (t1 - t0) / ((BEZIER_REAL)1 - t0);
+    BEZIER_UNROLL(BEZIER_MAXDEG) for (k = 1; k <= BEZIER_MAXDEG; ++k) {
+      BEZIER_UNROLL(BEZIER_MAXDEG) for (i = BEZIER_MAXDEG; i >= 1; --i) {
+        if (k <= degree && k <= i && i <= degree) c[i] = c[i - 1] + s * (c[i] - c[i - 1]);
+      }
+    }
+  }
+}
+
+
+/* Value at t of a polynomial in Bernstein form (degree + 1 of BEZIER_MAXDEG + 1 coefficients), by de Casteljau. */
+inline BEZIER_REAL bezier_value(const BEZIER_REAL* c, int degree, BEZIER_REAL t)
+{
+  BEZIER_REAL w[BEZIER_MAXDEG + 1];
+  int i, k;
+  BEZIER_UNROLL(BEZIER_MAXDEG + 1) for (i = 0; i <= BEZIER_MAXDEG; ++i) w[i] = c[i];
+  BEZIER_UNROLL(BEZIER_MAXDEG) for (k = 1; k <= BEZIER_MAXDEG; ++k) {
+    BEZIER_UNROLL(BEZIER_MAXDEG) for (i = 0; i < BEZIER_MAXDEG; ++i) {
+      if (k <= degree && i <= degree - k) w[i] += t * (w[i + 1] - w[i]);
+    }
+  }
+  return w[0];
+}
+
+
+/**
+ * Roots in [0, 1] of a polynomial in Bernstein form (as libxs_bezier_roots), in increasing order:
+ * intervals are halved until their coefficients change sign at most once (or BEZIER_ISOLATE
+ * levels), then Illinois refines the root in BEZIER_NSTEPS steps (the point of least value).
+ * Depth-first, the lower half first: an interval is its index and level, and the upper halves
+ * still to visit are a mask of their levels. Appends to out from n on (BEZIER_MAXDEG in total),
+ * and returns the count.
+ */
+inline int bezier_roots(const BEZIER_REAL* c, int degree, BEZIER_REAL* out, int n)
+{
+  BEZIER_REAL w[BEZIER_MAXDEG + 1];
+  int code = 0, pend = 0, active = 1, i, it; /* code: index | level << 24 */
+  while (0 != active) {
+    const int level = code >> 24, index = code & 0xFFFFFF;
+    const BEZIER_REAL size = (BEZIER_REAL)1 / (BEZIER_REAL)(1 << level), a = (BEZIER_REAL)index * size;
+    int var = 0, s = 0, descend = 0;
+    BEZIER_UNROLL(BEZIER_MAXDEG + 1) for (i = 0; i <= BEZIER_MAXDEG; ++i) w[i] = c[i];
+    bezier_segment(w, degree, a, a + size);
+    BEZIER_UNROLL(BEZIER_MAXDEG + 1) for (i = 0; i <= BEZIER_MAXDEG; ++i) { /* sign changes */
+      const int si = ((BEZIER_REAL)0 < w[i] ? 1 : ((BEZIER_REAL)0 > w[i] ? -1 : 0));
+      if (i <= degree && 0 != si) {
+        if (0 != s && si != s) ++var;
+        s = si;
+      }
+    }
+    if (0 != var && n < BEZIER_MAXDEG) {
+      if (1 == var || BEZIER_ISOLATE <= level) { /* Illinois (regula falsi) on the interval's polynomial */
+        BEZIER_REAL x0 = 0, x1 = 1, f0 = w[0], f1 = 0, x = (BEZIER_REAL)0.5, fx = -1; /* x: of the least |f| so far */
+        int side = 0; /* end kept last time: halves its value when kept again */
+        BEZIER_UNROLL(BEZIER_MAXDEG + 1) for (i = 0; i <= BEZIER_MAXDEG; ++i) { /* w[degree]: no indirect access */
+          if (i == degree) f1 = w[i];
+        }
+        if ((BEZIER_REAL)0 < f0 * f1) f1 = -f0; /* no sign change at the ends (several roots): bisection-like */
+        UNROLL_FORCE(1) for (it = 0; it < BEZIER_NSTEPS; ++it) { /* fixed count: an early exit was miscompiled */
+          if (BEZIER_ROOTTOL < x1 - x0 && (BEZIER_REAL)0 != f0 - f1) {
+            const BEZIER_REAL xs = x1 - f1 * (x1 - x0) / (f1 - f0);
+            const BEZIER_REAL xm = (x0 < xs && xs < x1) ? xs : (BEZIER_REAL)0.5 * (x0 + x1);
+            const BEZIER_REAL fm = bezier_value(w, degree, xm);
+            if ((BEZIER_REAL)0 > fx || fabs(fm) < fx) { /* a step that lands on the root leaves bisection the rest */
+              x = xm;
+              fx = fabs(fm);
+            }
+            if ((BEZIER_REAL)0 < fm * f0) {
+              x0 = xm;
+              f0 = fm;
+              if (1 == side) f1 *= (BEZIER_REAL)0.5;
+              side = 1;
+            }
+            else if ((BEZIER_REAL)0 != fm) {
+              x1 = xm;
+              f1 = fm;
+              if (-1 == side) f0 *= (BEZIER_REAL)0.5;
+              side = -1;
+            }
+            else x0 = x1 = xm; /* exact root */
+          }
+        }
+        x = a + size * x;
+        BEZIER_UNROLL(BEZIER_MAXDEG) for (i = 0; i < BEZIER_MAXDEG; ++i) {
+          if (i == n) out[i] = x;
+        }
+        ++n;
+      }
+      else { /* the lower half next, the upper one waits */
+        pend |= 1 << level;
+        code = (2 * index) | ((level + 1) << 24);
+        descend = 1;
+      }
+    }
+    if (0 == descend) { /* the upper half of the deepest waiting level */
+      if (0 != pend) {
+        int top = 0, l;
+        UNROLL_AUTO for (l = 0; l <= BEZIER_ISOLATE; ++l) {
+          if (0 != ((pend >> l) & 1)) top = l;
+        }
+        pend &= ~(1 << top);
+        code = (2 * (index >> (level - top)) + 1) | ((top + 1) << 24);
+      }
+      else active = 0;
+    }
+  }
+  return n;
 }
 
 #endif /*LIBXSTREAM_OPENCL_BEZIER_H*/

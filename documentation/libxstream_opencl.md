@@ -250,7 +250,7 @@ The headers in [`libxstream/opencl`](https://github.com/hfp/libxstream/tree/main
 | `libxstream_common.h` | Token pasting (`CAT`), `MIN`/`MAX`/`DIVUP`, loop unrolling (`UNROLL`, `UNROLL_FORCE`, `UNROLL_OUTER`, `UNROLL_AUTO`), `INLINE_FORCE`, IEEE helpers (`EXP2I`, `AS_UINT`), BF16 and FP16 conversion and rounding, and work-group and sub-group attributes and collectives (`REQD_WG`, `REQD_SG`, `SGID`/`SGLID`/`NSG`, `BCST_SG`/`BCST_WG`, `SHFL_SG`, `RADD_SG`, `RMIN_SG`/`RMAX_SG`, `ALL_SG`/`ANY_SG`) |
 | `libxstream_vectors.h` | Vector types where a compiler has none, and whole-vector operations that work on the device and on the host (`VEC_ZERO`, `VEC_ADD`, `VEC_SET4`) |
 | `libxstream_atomics.h` | Floating-point atomic add on global memory, native or emulated (`cmpxchg`, `xchg`); selected by the flags of `libxstream_opencl_flags_atomics` |
-| `libxstream_bezier.h` | Bezier curves and patches as LIBXS keeps them (`libxs_bezier_eval`): Bernstein basis and patch evaluation, with loops guarded by the degree up to `BEZIER_MAXDEG` |
+| `libxstream_bezier.h` | Bezier curves and patches as LIBXS keeps them (`libxs_bezier_eval`): Bernstein basis, patch evaluation, segments and values of polynomials, and their roots in [0, 1] in increasing order (`bezier_roots`, as `libxs_bezier_roots`), with loops guarded by the degree up to `BEZIER_MAXDEG` |
 | `libxstream_pack.h` | Decoding of integer streams written by `libxs_vpack` at level 1 |
 | `libxstream_ozaki.h` | BF16 splitting and DPAS building blocks of the Ozaki kernels |
 | `libxstream_cpu_begin.h`, `libxstream_cpu_end.h` | Translation of a kernel into host C (see below) |

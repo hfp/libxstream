@@ -32,10 +32,6 @@
 #if !defined(RAYCASTING_ASPECT)
 # define RAYCASTING_ASPECT 2
 #endif
-/* most levels of root isolation along an edge of a piece */
-#if !defined(RAYCASTING_ISOLATE)
-# define RAYCASTING_ISOLATE 20
-#endif
 /* most Newton iterations within a certified piece, and of a safeguarded 1D Newton */
 #if !defined(RAYCASTING_NLEAF)
 # define RAYCASTING_NLEAF 8
@@ -47,10 +43,7 @@
 #if !defined(RAYCASTING_COHERENT)
 # define RAYCASTING_COHERENT 1
 #endif
-/* steps to a root of an edge polynomial (Illinois), and the width of its bracket that ends them */
-#if !defined(RAYCASTING_NROOT)
-# define RAYCASTING_NROOT 12
-#endif
+/* width of the bracket that ends the steps to the crossing of a trim piece */
 #if !defined(RAYCASTING_ROOTTOL)
 # define RAYCASTING_ROOTTOL 1E-6f
 #endif
@@ -97,8 +90,8 @@
 #if !defined(RAYCASTING_MARGIN)
 # define RAYCASTING_MARGIN 1.0E-3f
 #endif
-#if (16 < RAYCASTING_SPLITS) || (22 < RAYCASTING_ISOLATE)
-# error "RAYCASTING_SPLITS or RAYCASTING_ISOLATE too large for the codes of pieces and intervals"
+#if (16 < RAYCASTING_SPLITS)
+# error "RAYCASTING_SPLITS too large for the codes of pieces"
 #endif
 #define RAYCASTING_EPS 1.1920929E-7f
 /* a kernel built for one solver (RAYCASTING_SOLVER) carries the other's code not */
@@ -179,7 +172,6 @@
 /* coefficient i of polynomial r: along u (r: v-index and component), along v (r: u-index and component) */
 #define RAYCASTING_GU(I, R) (RAYCASTING_G(I, (R) >> 2) + ((R) & 3))
 #define RAYCASTING_GV(I, R) (RAYCASTING_G((R) >> 2, I) + ((R) & 3))
-#define RAYCASTING_C1(I, R) (I)
 
 /* Highest set bit of a non-zero mask below 1 << n (n at most 32). */
 #define RAYCASTING_TOPBIT(MASK, N, RESULT) { \
@@ -406,13 +398,6 @@ inline float raycasting_branin(global const float* restrict cp, int pu, int pv, 
   }
   if (1 == done) result = raycasting_newton(cp, pu, pv, eye, dir, n1, n2, d, tol, tmin, u, v, nevals);
   return result;
-}
-
-
-/* In place: the segment [t0, t1] of a polynomial of the given degree (at most RAYCASTING_M). */
-inline void raycasting_segment(float* c, int degree, float t0, float t1)
-{
-  RAYCASTING_CUT(c, RAYCASTING_C1, degree, RAYCASTING_M, 1, 1, t0, t1)
 }
 
 
@@ -745,103 +730,6 @@ inline void raycasting_gj(raycasting_solve_t* st, const float* g, float u, float
   jac[2] = fu[1];
   jac[3] = fv[1];
   ++st->nevals;
-}
-
-
-/* Value at t of a polynomial (Bernstein coefficients, degree at most RAYCASTING_M). */
-inline float raycasting_value(const float* c, int degree, float t)
-{
-  float w[RAYCASTING_M + 1];
-  int i, k;
-  RAYCASTING_UNROLL(RAYCASTING_M + 1) for (i = 0; i <= RAYCASTING_M; ++i) w[i] = c[i];
-  RAYCASTING_UNROLL(RAYCASTING_M) for (k = 1; k <= RAYCASTING_M; ++k) {
-    RAYCASTING_UNROLL(RAYCASTING_M) for (i = 0; i < RAYCASTING_M; ++i) {
-      if (k <= degree && i <= degree - k) w[i] += t * (w[i + 1] - w[i]);
-    }
-  }
-  return w[0];
-}
-
-
-/**
- * Roots in [0, 1] of a polynomial (Bernstein coefficients): intervals are halved until their
- * coefficients change sign at most once (Descartes), then Illinois finds the root (the point of
- * least value seen). Depth-first, the
- * lower half first: an interval is its index and level, and the upper halves still to visit are
- * a mask of their levels. Appends to out from n on (RAYCASTING_M in total), in increasing order,
- * and returns the count.
- */
-inline int raycasting_roots(const float* c, int degree, float* out, int n)
-{
-  float w[RAYCASTING_M + 1];
-  int code = 0, pend = 0, active = 1, i, it; /* code: index | level << 24 */
-  while (0 != active) {
-    const int level = code >> 24, index = code & 0xFFFFFF;
-    const float size = 1.0f / (float)(1 << level), a = (float)index * size;
-    int var = 0, s = 0, descend = 0;
-    RAYCASTING_UNROLL(RAYCASTING_M + 1) for (i = 0; i <= RAYCASTING_M; ++i) w[i] = c[i];
-    raycasting_segment(w, degree, a, a + size);
-    RAYCASTING_UNROLL(RAYCASTING_M + 1) for (i = 0; i <= RAYCASTING_M; ++i) { /* sign changes */
-      const int si = (0.0f < w[i] ? 1 : (0.0f > w[i] ? -1 : 0));
-      if (i <= degree && 0 != si) {
-        if (0 != s && si != s) ++var;
-        s = si;
-      }
-    }
-    if (0 != var && n < RAYCASTING_M) {
-      if (1 == var || RAYCASTING_ISOLATE <= level) { /* Illinois (regula falsi) on the interval's polynomial */
-        float x0 = 0.0f, x1 = 1.0f, f0 = w[0], f1 = 0.0f, x = 0.5f, fx = -1.0f; /* x: of the least |f| so far */
-        int side = 0; /* end kept last time: halves its value when kept again */
-        RAYCASTING_UNROLL(RAYCASTING_M + 1) for (i = 0; i <= RAYCASTING_M; ++i) { /* w[degree]: no indirect access */
-          if (i == degree) f1 = w[i];
-        }
-        if (0.0f < f0 * f1) f1 = -f0; /* no sign change at the ends (several roots): bisection-like */
-        UNROLL_FORCE(1) for (it = 0; it < RAYCASTING_NROOT; ++it) { /* fixed count: an early exit was miscompiled */
-          if (RAYCASTING_ROOTTOL < x1 - x0 && 0.0f != f0 - f1) {
-            const float xs = x1 - f1 * (x1 - x0) / (f1 - f0);
-            const float xm = (x0 < xs && xs < x1) ? xs : 0.5f * (x0 + x1), fm = raycasting_value(w, degree, xm);
-            if (0.0f > fx || fabs(fm) < fx) { /* a step that lands on the root leaves bisection the rest */
-              x = xm;
-              fx = fabs(fm);
-            }
-            if (0.0f < fm * f0) {
-              x0 = xm;
-              f0 = fm;
-              if (1 == side) f1 *= 0.5f;
-              side = 1;
-            }
-            else if (0.0f != fm) {
-              x1 = xm;
-              f1 = fm;
-              if (-1 == side) f0 *= 0.5f;
-              side = -1;
-            }
-            else x0 = x1 = xm; /* exact root */
-          }
-        }
-        x = a + size * x;
-        RAYCASTING_UNROLL(RAYCASTING_M) for (i = 0; i < RAYCASTING_M; ++i) {
-          if (i == n) out[i] = x;
-        }
-        ++n;
-      }
-      else { /* the lower half next, the upper one waits */
-        pend |= 1 << level;
-        code = (2 * index) | ((level + 1) << 24);
-        descend = 1;
-      }
-    }
-    if (0 == descend) { /* the upper half of the deepest waiting level */
-      if (0 != pend) {
-        int top;
-        RAYCASTING_TOPBIT(pend, RAYCASTING_ISOLATE + 1, top)
-        pend &= ~(1 << top);
-        code = (2 * (index >> (level - top)) + 1) | ((top + 1) << 24);
-      }
-      else active = 0;
-    }
-  }
-  return n;
 }
 
 
@@ -1182,7 +1070,7 @@ inline int raycasting_leaf(raycasting_solve_t* st, const float* g, int dirn, con
     float ee[RAYCASTING_M + 1], rr[RAYCASTING_M];
     int nn;
     raycasting_edge(g, pu, pv, dirn, w, 1 + k, 0, ee);
-    nn = raycasting_roots(ee, nb, rr, 0);
+    nn = bezier_roots(ee, nb, rr, 0);
     RAYCASTING_UNROLL(RAYCASTING_M) for (i = 0; i < RAYCASTING_M; ++i) {
       if (0 == k) r0[i] = rr[i];
       else r1[i] = rr[i];
@@ -1216,18 +1104,18 @@ inline int raycasting_leaf(raycasting_solve_t* st, const float* g, int dirn, con
       }
       else {
         raycasting_edge(g, pu, pv, dirn, w, tc, 0, hh);
-        ac = (0 < raycasting_roots(hh, na, rr, 0) ? rr[0] : 0.5f);
+        ac = (0 < bezier_roots(hh, na, rr, 0) ? rr[0] : 0.5f);
         x = ac;
         deg = na;
       }
-      mc = raycasting_value(mm, deg, x);
+      mc = bezier_value(mm, deg, x);
       if (0 < k) {
         const float bm = 0.5f * (bp + bc);
         float h0, h1;
         raycasting_edge(g, pu, pv, dirn, w, 1, 0, hh);
-        h0 = raycasting_value(hh, nb, bm);
+        h0 = bezier_value(hh, nb, bm);
         raycasting_edge(g, pu, pv, dirn, w, 2, 0, hh);
-        h1 = raycasting_value(hh, nb, bm);
+        h1 = bezier_value(hh, nb, bm);
         if (bp < bc && !(0.0f < h0 * h1)) { /* the section crosses the piece over (bp, bc) */
           float bt = bc, at = ac, mt = mc; /* a turning point of mu, if any */
           int s, np = 2;
