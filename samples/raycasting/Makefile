@@ -14,6 +14,7 @@ BLAS = 0
 OMP = 1
 SYM = 0
 OCL = 2
+SSE = 0
 
 # arguments of raycasting.x for the test target: scene, width, height, frames, sub-patches
 TESTARG ?= data/utah_teapot.iv 256 192 4 3
