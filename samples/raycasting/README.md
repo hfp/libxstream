@@ -70,6 +70,11 @@ well. The last frame is written to
   candidate that may hold an intersection nearer than Newton's nearest one
   (away from trim curves and patch edges, else Newton only starts). Both are
   exact.
+- `RAYCASTING_ROOTS=k`: keeps the first k intersections of every pixel in
+  order (up to 8, certified solver), and blends them front to back with an
+  opacity of one half (transparency). Intersections closer than 1E-4 of their
+  distance are one. With `RAYCASTING_CHECK=2`, the intersections are compared
+  against a subdivision of every patch (differing and complete pixels).
 - `RAYCASTING_QUEUE=n`: solver 2 queues the candidates to be certified (n per
   pixel, 2 by default) after Newton, and work-items take the next one when done
   with the last (`RAYCASTING_PERSIST` work-items, 32768 by default). A frame

@@ -80,6 +80,7 @@ typedef struct raycasting_parser_t {
   int* prof; /* first double of every record in profiles; the current list of profiles is [pfirst, nprof) */
   int nprof, maxprof, pfirst, pc_start, pc_count, plinkage, pinvalid, plinear;
   int trim, repaired, ntrimskip; /* repaired: the knots of the current surface */
+  int nskip, nweights; /* surfaces skipped, and patches skipped (weights) */
 } raycasting_parser_t;
 
 
@@ -228,13 +229,13 @@ static int raycasting_material(raycasting_scene_t* scene)
 
 
 /**
- * Appends patch (a, b) of a grid of Bezier patches; weights must be positive. Its knots (box: u0, u1,
- * v0, v1) and the trim pieces of its surface (trim: first, count) map its (u, v) to the trim curves.
+ * Appends patch (a, b) of a grid of Bezier patches; weights must be positive (else skipped and counted). Its
+ * knots (box: u0, u1, v0, v1) and the trim pieces of its surface (trim: first, count) map its (u, v) to the trim curves.
  */
 static int raycasting_append(raycasting_scene_t* scene, const double* grid, int nu, int pu, int pv, int a, int b,
-  int material, const double reparam[2], int normalize, const double box[4], const int trim[2]);
+  int material, const double reparam[2], int normalize, const double box[4], const int trim[2], int* nskip);
 static int raycasting_append(raycasting_scene_t* scene, const double* grid, int nu, int pu, int pv, int a, int b,
-  int material, const double reparam[2], int normalize, const double box[4], const int trim[2])
+  int material, const double reparam[2], int normalize, const double box[4], const int trim[2], int* nskip)
 {
   const int npoints = (pu + 1) * (pv + 1);
   double cu = reparam[0], cv = reparam[1];
@@ -257,7 +258,7 @@ static int raycasting_append(raycasting_scene_t* scene, const double* grid, int 
     result = raycasting_grow((void**)&scene->points, &scene->maxpoints, RAYCASTING_POINT * scene->npoints,
       RAYCASTING_POINT * npoints, sizeof(float));
   }
-  else fprintf(stderr, "WARN: patch skipped (weights must be positive)\n");
+  else ++*nskip;
   if (EXIT_SUCCESS == result && 0 != valid) {
     result = raycasting_grow(
       (void**)&scene->patches, &scene->maxpatches, RAYCASTING_PATCH * scene->npatches, RAYCASTING_PATCH, sizeof(int));
@@ -667,16 +668,14 @@ static int raycasting_nurbs(raycasting_parser_t* parser, raycasting_scene_t* sce
             box[2] = breaks[su + 1 + j];
             box[3] = breaks[su + 2 + j];
             result = raycasting_append(
-              scene, tgrid, nu2, pu, pv, i, j, parser->material, reparam, parser->normalize, box, trim);
+              scene, tgrid, nu2, pu, pv, i, j, parser->material, reparam, parser->normalize, box, trim, &parser->nweights);
           }
         }
         free(breaks);
       }
     }
   }
-  if (EXIT_SUCCESS == result && 0 == valid) {
-    fprintf(stderr, "WARN: NurbsSurface skipped (unclamped, degree, or control points)\n");
-  }
+  if (EXIT_SUCCESS == result && 0 == valid) ++parser->nskip;
   free(vgrid);
   free(tgrid);
   free(ugrid);
@@ -959,6 +958,13 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
     else result = EXIT_FAILURE;
   }
   else result = EXIT_FAILURE;
+  if (EXIT_SUCCESS == result && 0 != parser->nskip) {
+    fprintf(stderr, "WARN: %i NurbsSurfaces skipped in \"%s\" (unclamped, degree, or control points)\n", parser->nskip,
+      filename);
+  }
+  if (EXIT_SUCCESS == result && 0 != parser->nweights) {
+    fprintf(stderr, "WARN: %i patches skipped in \"%s\" (weights must be positive)\n", parser->nweights, filename);
+  }
   if (EXIT_SUCCESS == result && 0 != parser->nrepair) {
     fprintf(stderr, "WARN: %i knot vectors repaired in \"%s\" (no numbers: clamped uniform, descending: mirrored)\n",
       parser->nrepair, filename);

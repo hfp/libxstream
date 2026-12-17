@@ -18,10 +18,11 @@
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
   const raycasting_bins_t* bins, const float frame[], int width, int height, int solver, int continuation)
 {
-  const int npixels = width * height;
+  const int npixels = width * height, nroots = LIBXS_CLMP((int)frame[14], 1, RAYCASTING_MAXROOTS);
   float* const hit = (float*)malloc(sizeof(float) * 3 * LIBXS_MAX(npixels, 1));
   int* const cand = (int*)malloc(sizeof(int) * LIBXS_MAX(npixels, 1));
-  const int result = ((NULL != hit && NULL != cand) ? EXIT_SUCCESS : EXIT_FAILURE);
+  float* const layers = (float*)malloc(sizeof(float) * RAYCASTING_LAYER * nroots * LIBXS_MAX(npixels, 1));
+  const int result = ((NULL != hit && NULL != cand && NULL != layers) ? EXIT_SUCCESS : EXIT_FAILURE);
   const int pass0 = (0 != continuation ? 1 : 0), pass1 = (0 != continuation ? 2 : 0);
   int pass, v, i;
   for (pass = pass0; pass <= pass1 && EXIT_SUCCESS == result; ++pass) { /* continuation: coarse pixels first */
@@ -37,7 +38,7 @@ int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_
           bins->depth, bins->bounds, bins->offset, bins->items, bins->version, frame, width, height, bins->tile,
           bins->ntiles_x, bins->nversions, v, solver, pass, scene->curves, scene->tcurve, bins->titems, bins->trim,
           bins->tmap, bins->box, bins->bvhbox, bins->bvhnode, bins->bvhitems, 0 != bins->bvh ? bins->bvhroot[v] : -1,
-          NULL /*tasks*/, NULL /*counters*/, NULL /*tbits*/, NULL /*winner*/, 0 /*capacity: inline*/);
+          NULL /*tasks*/, NULL /*counters*/, NULL /*tbits*/, NULL /*winner*/, 0 /*capacity: inline*/, layers);
       }
     }
   }
@@ -48,11 +49,12 @@ int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_
     for (i = 0; i < npixels; ++i) {
       LIBXSTREAM_CPU_WORKITEM(i % width, i / width, 0, 0, 0, 1, 1);
       raycasting_shade(image, hit, cand, scene->points, scene->patches, scene->materials, bins->patch, bins->nets,
-        bins->first, frame, width, height);
+        bins->first, frame, width, height, layers);
     }
   }
   free(hit);
   free(cand);
+  free(layers);
   return result;
 }
 

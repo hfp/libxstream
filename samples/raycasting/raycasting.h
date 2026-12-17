@@ -25,8 +25,13 @@
 #define RAYCASTING_PATCH 4
 /* floats per material: ambient, diffuse, and specular color, shininess */
 #define RAYCASTING_MATERIAL 10
-/* floats per frame: eye, right, up, forward (right and up span the image), tolerance, t_min */
+/* floats per frame: eye, right, up, forward (right and up span the image), tolerance, t_min, roots per pixel */
 #define RAYCASTING_FRAME 16
+/* most roots per pixel in order (RAYCASTING_ROOTS), and floats per root: t, (u, v) within the candidate, candidate */
+#define RAYCASTING_MAXROOTS 8
+#define RAYCASTING_LAYER 4
+/* roots closer than this (relative to t) are one intersection (kernel and reference) */
+#define RAYCASTING_MERGE 1E-4
 /* floats per candidate: u0, u1, v0, v1 */
 #define RAYCASTING_DOMAIN 4
 /* floats per cone of wedges: axis (six components), sine of the half-angle (with a margin), padding */
@@ -164,7 +169,8 @@ void raycasting_bins_release(raycasting_bins_t* bins);
 
 /**
  * Renders a frame on the host with the device kernel (reference): solver 0 (Newton), 1 (certified), or 2
- * (both), with continuation (coarse pixels first, their roots start Newton of the others) or not.
+ * (both), with continuation (coarse pixels first, their roots start Newton of the others) or not. Roots in
+ * order per pixel as asked by frame[14] (certified, at most RAYCASTING_MAXROOTS).
  */
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
   const raycasting_bins_t* bins, const float frame[], int width, int height, int solver, int continuation);
@@ -188,6 +194,13 @@ float raycasting_cpu_certified(const float eye[3], const float dir[3], float tmi
 
 /* Nearest intersections by subdivision of every patch (RAYCASTING_INFO per pixel; work: nodes visited). */
 int raycasting_ref_render(float info[], const raycasting_scene_t* scene, const float frame[], int width, int height);
+/**
+ * The first nroots intersections in order by subdivision of every patch (RAYCASTING_LAYER per root and pixel,
+ * root k of all pixels after root k - 1; t negative: none, the patch in place of the candidate). Leaves
+ * closer than RAYCASTING_MERGE are one intersection.
+ */
+int raycasting_ref_layers(float layers[], const raycasting_scene_t* scene, const float frame[], int width, int height,
+  int nroots);
 /* Nearest intersection of a ray and one patch by subdivision (negative: none), its parameters, and the nodes visited. */
 double raycasting_ref_intersect(const float eye[3], const float dir[3], double tol, double tmin, const float points[],
   int pu, int pv, double uv[2], int* nodes);

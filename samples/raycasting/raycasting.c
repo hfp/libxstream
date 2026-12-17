@@ -47,13 +47,14 @@ typedef struct raycasting_device_t {
   void *curves, *tcurve, *titems, *trim, *tmap; /* trimming */
   void *box, *bvhbox, *bvhnode, *bvhitems; /* trees of bounding volumes */
   void *tasks, *results, *counters, *tbits, *winner; /* queued certification (capacity tasks) */
+  void* layers; /* roots in order per pixel (RAYCASTING_ROOTS) */
   size_t maxitems;
   int capacity;
 } raycasting_device_t;
 
 /* A version of the kernel: solver, and degrees (zero: any up to maxdeg). */
 typedef struct raycasting_key_t {
-  int solver, pu, pv, maxdeg, trimmed;
+  int solver, pu, pv, maxdeg, trimmed, nroots;
 } raycasting_key_t;
 
 typedef struct raycasting_kernels_t {
@@ -63,9 +64,9 @@ typedef struct raycasting_kernels_t {
 
 /* Kernels of a version, built once per key (registry): degrees pu and pv fixed, or any up to maxdeg (zero). */
 static const raycasting_kernels_t* raycasting_kernels(
-  libxs_registry_t* registry, int solver, int pu, int pv, int maxdeg, int trimmed, const char defines[]);
+  libxs_registry_t* registry, int solver, int pu, int pv, int maxdeg, int trimmed, int nroots, const char defines[]);
 static const raycasting_kernels_t* raycasting_kernels(
-  libxs_registry_t* registry, int solver, int pu, int pv, int maxdeg, int trimmed, const char defines[])
+  libxs_registry_t* registry, int solver, int pu, int pv, int maxdeg, int trimmed, int nroots, const char defines[])
 {
   const raycasting_kernels_t* result;
   raycasting_key_t key;
@@ -75,6 +76,7 @@ static const raycasting_kernels_t* raycasting_kernels(
   key.pv = pv;
   key.maxdeg = (0 < pu ? LIBXS_MAX(pu, pv) : maxdeg);
   key.trimmed = trimmed;
+  key.nroots = nroots;
   result = (const raycasting_kernels_t*)libxs_registry_get(registry, &key, sizeof(key), NULL);
   if (NULL == result) {
     raycasting_kernels_t kernels = {NULL, NULL, NULL, NULL, NULL};
@@ -83,8 +85,9 @@ static const raycasting_kernels_t* raycasting_kernels(
     int nchars = (0 < pu ? LIBXS_SNPRINTF(degrees, sizeof(degrees), "-DRAYCASTING_PU=%i -DRAYCASTING_PV=%i", pu, pv) : 0);
     int ok = ((0 <= nchars && (int)sizeof(degrees) > nchars) ? EXIT_SUCCESS : EXIT_FAILURE);
     if (EXIT_SUCCESS == ok) {
-      nchars = LIBXS_SNPRINTF(flags, sizeof(flags), "-DRAYCASTING_SOLVER=%i -DBEZIER_MAXDEG=%i -DRAYCASTING_TRIMMED=%i %s %s",
-        solver, key.maxdeg, trimmed, degrees, NULL != defines ? defines : "");
+      nchars = LIBXS_SNPRINTF(flags, sizeof(flags),
+        "-DRAYCASTING_SOLVER=%i -DBEZIER_MAXDEG=%i -DRAYCASTING_TRIMMED=%i -DRAYCASTING_ROOTS=%i %s %s", solver, key.maxdeg,
+        trimmed, nroots, degrees, NULL != defines ? defines : "");
       if (0 >= nchars || (int)sizeof(flags) <= nchars) ok = EXIT_FAILURE;
     }
     if (EXIT_SUCCESS == ok) { /* Intel GPU: 128 registers per thread (twice the threads), unless LIBXSTREAM_BIGGRF */
@@ -148,9 +151,9 @@ static int raycasting_put(void** dev, const void* host, size_t size, libxstream_
 
 /* Copies the scene and the candidates, which stay the same over all frames. */
 static int raycasting_upload(raycasting_device_t* device, const raycasting_scene_t* scene,
-  const raycasting_bins_t* bins, int npixels, int capacity, libxstream_stream_t* stream);
+  const raycasting_bins_t* bins, int npixels, int capacity, int nroots, libxstream_stream_t* stream);
 static int raycasting_upload(raycasting_device_t* device, const raycasting_scene_t* scene,
-  const raycasting_bins_t* bins, int npixels, int capacity, libxstream_stream_t* stream)
+  const raycasting_bins_t* bins, int npixels, int capacity, int nroots, libxstream_stream_t* stream)
 {
   const size_t ntiles = (size_t)bins->ntiles_x * bins->ntiles_y;
   int result = raycasting_put(
@@ -233,6 +236,10 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
   }
   if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->hit, sizeof(float) * 3 * npixels);
   if (EXIT_SUCCESS == result) result = libxstream_mem_allocate(&device->cand, sizeof(int) * npixels);
+  if (EXIT_SUCCESS == result) { /* roots in order: only if more than the nearest one */
+    const size_t nlayers = (1 < nroots ? (size_t)nroots * npixels : 1);
+    result = libxstream_mem_allocate(&device->layers, sizeof(float) * RAYCASTING_LAYER * nlayers);
+  }
   if (EXIT_SUCCESS == result) { /* queue: tasks and their roots, counters (zero), and per pixel the bound and winner */
     const size_t ntasks = (size_t)LIBXS_MAX(capacity, 1);
     result = libxstream_mem_allocate(&device->tasks, sizeof(int) * 2 * ntasks);
@@ -281,6 +288,7 @@ static void raycasting_release(raycasting_device_t* device)
   if (NULL != device->counters) libxstream_mem_deallocate(device->counters);
   if (NULL != device->tbits) libxstream_mem_deallocate(device->tbits);
   if (NULL != device->winner) libxstream_mem_deallocate(device->winner);
+  if (NULL != device->layers) libxstream_mem_deallocate(device->layers);
   memset(device, 0, sizeof(*device));
 }
 
@@ -432,6 +440,7 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
         const int capacity = (2 == solver ? device->capacity : 0);
         result = clSetKernelArg(kernel, 37, sizeof(int), &capacity);
       }
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 38, device->layers);
       if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, grid, NULL, 0, NULL, NULL);
       if (EXIT_SUCCESS == result && 2 == solver && 0 < device->capacity) { /* the queue: certify, settle, resolve */
         result = raycasting_queue(stream, kernels[v], device, frame, width, height);
@@ -452,6 +461,7 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
     if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 9, device->frame);
     if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 10, sizeof(int), &width);
     if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 11, sizeof(int), &height);
+    if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 12, device->layers);
     if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, global, NULL, 0, NULL, NULL);
   }
   return result;
@@ -537,6 +547,26 @@ static void raycasting_compare(int counts[4], unsigned char image[], const float
 }
 
 
+/**
+ * Pixels whose roots in order (nroots) differ from the reference (raycasting_cases_kind of any root), and the
+ * pixels where the reference has as many roots as wanted (accumulated).
+ */
+static void raycasting_layers(int counts[2], const float layers[], const float ref[], int nroots, int npixels);
+static void raycasting_layers(int counts[2], const float layers[], const float ref[], int nroots, int npixels)
+{
+  int i, k;
+  for (i = 0; i < npixels; ++i) {
+    int differ = 0;
+    for (k = 0; k < nroots; ++k) {
+      const size_t r = (size_t)RAYCASTING_LAYER * ((size_t)k * npixels + i);
+      if (0 <= raycasting_cases_kind(layers[r], ref[r])) differ = 1;
+    }
+    counts[0] += differ;
+    if (0 <= ref[(size_t)RAYCASTING_LAYER * ((size_t)(nroots - 1) * npixels + i)]) ++counts[1];
+  }
+}
+
+
 /* Shows a frame: preview on the terminal (overdrawing the previous one), and the image as PNG. */
 static int raycasting_show(const unsigned char image[], const size_t size[2], int f, int nframes, int preview,
   const char* png, FILE* video, int* nrows);
@@ -585,7 +615,8 @@ int main(int argc, char* argv[])
   const int vstdout = ((NULL != env_video && 0 == strcmp("-", env_video)) ? 1 : 0);
   FILE* const video = (0 != vstdout ? stdout : ((NULL != env_video && '\0' != *env_video) ? fopen(env_video, "wb") : NULL));
   FILE* const text = (0 != vstdout ? stderr : stdout); /* text does not go into the frames */
-  const int solver = libxs_getenv_int("RAYCASTING_SOLVER", 2), up = libxs_getenv_int("RAYCASTING_UP", 1);
+  const int nroots = LIBXS_CLMP(libxs_getenv_int("RAYCASTING_ROOTS", 1), 1, RAYCASTING_MAXROOTS); /* in order */
+  const int solver = (1 < nroots ? 1 : libxs_getenv_int("RAYCASTING_SOLVER", 2)), up = libxs_getenv_int("RAYCASTING_UP", 1);
   const int continuation = (1 != solver ? libxs_getenv_int("RAYCASTING_CONTINUE", 0) : 0); /* Newton only */
   const int harvest = ((NULL != env_harvest && '\0' != *env_harvest) ? 1 : 0);
   const int check = LIBXS_MAX(libxs_getenv_int("RAYCASTING_CHECK", 0), 2 * harvest); /* harvesting compares */
@@ -595,6 +626,7 @@ int main(int argc, char* argv[])
   const int npixels = width * height;
   unsigned char *images[2] = {NULL, NULL}, *ref = NULL; /* a frame is shown while the next one renders */
   float *info = NULL, *aux = NULL; /* RAYCASTING_INFO per pixel: device, and host or reference */
+  float *dlayers = NULL, *rlayers = NULL; /* roots in order: device and reference */
   libxstream_stream_t* stream = NULL;
   libxstream_event_t* events[2] = {NULL, NULL};
   raycasting_device_t device;
@@ -610,7 +642,7 @@ int main(int argc, char* argv[])
   size_t size[2];
   const int pipelined = (0 == check && 2 < nframes ? libxs_getenv_int("RAYCASTING_PIPELINE", 1) : 0); /* checks: no */
   int result = libxstream_init(), f, nrows = 0, ndiff = 0, ntimed = 0;
-  int counts[4] = {0, 0, 0, 0};
+  int counts[4] = {0, 0, 0, 0}, nlayers[2] = {0, 0}; /* nlayers: pixels whose roots differ, and those with all roots */
   char* end = NULL;
   memset(&device, 0, sizeof(device));
   memset(&cases, 0, sizeof(cases));
@@ -645,6 +677,11 @@ int main(int argc, char* argv[])
     info = (float*)malloc(sizeof(float) * RAYCASTING_INFO * npixels);
     aux = (float*)malloc(sizeof(float) * RAYCASTING_INFO * npixels);
     if (NULL == ref || NULL == info || NULL == aux) result = EXIT_FAILURE;
+    if (EXIT_SUCCESS == result && 1 < nroots) {
+      dlayers = (float*)malloc(sizeof(float) * RAYCASTING_LAYER * nroots * npixels);
+      rlayers = (float*)malloc(sizeof(float) * RAYCASTING_LAYER * nroots * npixels);
+      if (NULL == dlayers || NULL == rlayers) result = EXIT_FAILURE;
+    }
   }
   if (EXIT_SUCCESS == result && 0 != harvest) {
     result = raycasting_cases_open(&cases, env_harvest, filename, reparam, libxs_getenv_int("RAYCASTING_HARVEST_ALL", 0));
@@ -665,17 +702,17 @@ int main(int argc, char* argv[])
     int v;
     for (v = 0; v < bins.nversions && EXIT_SUCCESS == result; ++v) {
       kernels[v] = raycasting_kernels(registry, solver, bins.versions[2 * v], bins.versions[2 * v + 1], maxdeg,
-        0 < scene.ncurves ? 1 : 0, env_defines);
+        0 < scene.ncurves ? 1 : 0, nroots, env_defines);
       if (NULL == kernels[v]) result = EXIT_FAILURE;
     }
     if (EXIT_SUCCESS == result) {
-      shading = raycasting_kernels(registry, solver, 0, 0, maxdeg, 0 < scene.ncurves ? 1 : 0, env_defines);
+      shading = raycasting_kernels(registry, solver, 0, 0, maxdeg, 0 < scene.ncurves ? 1 : 0, nroots, env_defines);
       if (NULL == shading) result = EXIT_FAILURE;
     }
   }
   if (EXIT_SUCCESS == result) { /* queued certification (solver 2): tasks per pixel, a queue too small grows */
     const int perpixel = (2 == solver ? LIBXS_MAX(libxs_getenv_int("RAYCASTING_QUEUE", 2), 1) : 0);
-    result = raycasting_upload(&device, &scene, &bins, npixels, perpixel * npixels, stream);
+    result = raycasting_upload(&device, &scene, &bins, npixels, perpixel * npixels, nroots, stream);
   }
   if (EXIT_SUCCESS == result) {
     int v;
@@ -687,6 +724,7 @@ int main(int argc, char* argv[])
     }
     if (0 < scene.ntrimmed) fprintf(text, ", %i trimmed surfaces (%i pieces)", scene.ntrimmed, scene.ncurves);
     if (0 != bins.bvh) fprintf(text, ", trees of %i nodes", bins.nnodes);
+    if (1 < nroots) fprintf(text, ", %i roots per pixel (certified)", nroots);
     fprintf(text, "\n");
   }
   /**
@@ -701,6 +739,7 @@ int main(int argc, char* argv[])
     if (1 == f || 1 == nframes) start = libxs_timer_tick();
     tick = libxs_timer_tick();
     raycasting_camera(frame, &scene, 0.6 + 2 * 3.14159265358979323846 * f / nframes, up, width, height);
+    frame[14] = (float)nroots;
     if (0 == bins.bvh) result = raycasting_bins_update(&bins, frame, width, height); /* else nothing per frame */
     if (0 < f || 1 == nframes) binning += libxs_timer_duration(tick, libxs_timer_tick());
     if (EXIT_SUCCESS == result) {
@@ -763,6 +802,12 @@ int main(int argc, char* argv[])
           }
           raycasting_compare(counts, image, info, aux, npixels);
         }
+        if (EXIT_SUCCESS == result && 1 < nroots) { /* all roots wanted against the reference */
+          result = libxstream_mem_copy_d2h(device.layers, dlayers, sizeof(float) * RAYCASTING_LAYER * nroots * npixels, stream);
+          if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream);
+          if (EXIT_SUCCESS == result) result = raycasting_ref_layers(rlayers, &scene, frame, width, height, nroots);
+          if (EXIT_SUCCESS == result) raycasting_layers(nlayers, dlayers, rlayers, nroots, npixels);
+        }
       }
       if (EXIT_SUCCESS == result && 0 == pipelined) result = raycasting_show(image, size, f, nframes, preview, png, video, &nrows);
       if (EXIT_SUCCESS == result && 0 == pipelined && (0 < f || 1 == nframes)) {
@@ -788,6 +833,10 @@ int main(int argc, char* argv[])
       fprintf(text, "%s: missed=%.2f%% false=%.2f%% other=%.2f%% %s/pixel=%.1f (busiest of 16: %.1f)\n", name,
         100.0 * counts[0] / n, 100.0 * counts[1] / n, 100.0 * counts[2] / n, 0 == solver ? "steps" : "pieces",
         nsteps / ((double)npixels * nframes), nlanes / ((double)npixels * nframes));
+      if (1 < nroots) { /* percentages of the surface pixels */
+        fprintf(text, "roots in order: differing=%.2f%% all %i found=%.2f%%\n", 100.0 * nlayers[0] / n, nroots,
+          100.0 * nlayers[1] / n);
+      }
     }
     if (0 != harvest) fprintf(text, "harvested: %i cases into %s\n", cases.ncases, env_harvest);
     if (NULL != ref && ndiff > npixels / 100) result = EXIT_FAILURE;
@@ -806,6 +855,8 @@ int main(int argc, char* argv[])
   free(ref);
   free(info);
   free(aux);
+  free(dlayers);
+  free(rlayers);
   if (NULL != video && stdout != video) fclose(video);
   if (EXIT_SUCCESS != result) fprintf(stderr, "ERROR: raycasting failed (%i)\n", result);
   return (EXIT_SUCCESS == result ? EXIT_SUCCESS : EXIT_FAILURE);
