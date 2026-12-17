@@ -3291,26 +3291,22 @@ static int raycasting_trimmed(raycasting_bins_t* bins, const raycasting_scene_t*
 
 
 /**
- * Box of every candidate (its control points: positive weights), and a tree of bounding volumes per version: the
- * candidates' centers split at the middle of their largest extent (libxs_kdtree_partition) down to leaves of at most
- * leaf candidates. Nodes are in preorder with the node after their subtree for each octant of ray directions, where
- * the child nearer along the split axis comes first, i.e., traversed near first and without a stack.
+ * Box of every candidate (its control points: positive weights), and a tree of bounding volumes per version
+ * (libxs_kdtree_bvh) with leaves of at most leaf candidates, walked near first and without a stack.
  */
 static int raycasting_bvh(raycasting_bins_t* bins, int leaf);
 static int raycasting_bvh(raycasting_bins_t* bins, int leaf)
 {
   const int n = bins->ncandidates, n1 = LIBXS_MAX(n, 1), nmax = 2 * n1;
-  double* const pts = (double*)malloc(sizeof(double) * 3 * n1);
-  int* const work = (int*)malloc(sizeof(int) * (4 * (size_t)n1 + 1));
-  libxs_kdtree_node_t* const nodes = (libxs_kdtree_node_t*)malloc(sizeof(libxs_kdtree_node_t) * nmax);
-  int *const idx = work, *const assign = work + n1, *const local = work + 2 * n1, *const start = work + 3 * n1;
+  float* const vbox = (float*)malloc(sizeof(float) * RAYCASTING_BOX * n1);
+  int* const local = (int*)malloc(sizeof(int) * n1);
   int result = EXIT_SUCCESS, nnodes = 0, nitems = 0, c, v, i, j;
   bins->box = (float*)malloc(sizeof(float) * RAYCASTING_BOX * n1);
   bins->bvhbox = (float*)malloc(sizeof(float) * RAYCASTING_BOX * nmax);
   bins->bvhnode = (int*)malloc(sizeof(int) * RAYCASTING_NODE * nmax);
   bins->bvhitems = (int*)malloc(sizeof(int) * n1);
-  if (NULL == pts || NULL == work || NULL == nodes || NULL == bins->box || NULL == bins->bvhbox
-      || NULL == bins->bvhnode || NULL == bins->bvhitems)
+  if (NULL == vbox || NULL == local || NULL == bins->box || NULL == bins->bvhbox || NULL == bins->bvhnode
+      || NULL == bins->bvhitems)
   {
     result = EXIT_FAILURE;
   }
@@ -3334,85 +3330,32 @@ static int raycasting_bvh(raycasting_bins_t* bins, int leaf)
     }
   }
   for (v = 0; v < bins->nversions && EXIT_SUCCESS == result; ++v) {
-    int m = 0;
+    int m = 0, nn = 0;
     for (c = 0; c < n; ++c) {
       if (v == bins->version[c]) {
-        const float* const box = bins->box + RAYCASTING_BOX * c;
-        for (j = 0; j < 3; ++j) pts[3 * m + j] = 0.5 * ((double)box[j] + box[3 + j]);
-        idx[m] = m;
+        memcpy(vbox + RAYCASTING_BOX * m, bins->box + RAYCASTING_BOX * c, sizeof(float) * RAYCASTING_BOX);
         local[m++] = c;
       }
     }
     bins->bvhroot[v] = -1;
     if (0 < m) {
-      libxs_kdtree_config_t config;
-      int nleaves, nn;
-      memset(&config, 0, sizeof(config));
-      config.split = libxs_kdtree_split_middle;
-      config.nodes = nodes;
-      config.min_leaf = leaf;
-      nleaves = libxs_kdtree_partition(pts, idx, m, 3, 3, assign, &config);
-      nn = 2 * nleaves - 1;
-      memset(start, 0, sizeof(int) * (nleaves + 1)); /* candidates grouped by leaf */
-      for (i = 0; i < m; ++i) ++start[assign[i] + 1];
-      for (i = 0; i < nleaves; ++i) start[i + 1] += start[i];
-      for (i = 0; i < m; ++i) bins->bvhitems[nitems + start[assign[i]]++] = local[i];
-      for (i = nleaves; 0 < i; --i) start[i] = start[i - 1]; /* filling advanced each start to the next leaf's */
-      start[0] = 0;
-      for (j = 0; j < 8; ++j) bins->bvhnode[RAYCASTING_NODE * nnodes + j] = -1; /* root: nothing after it */
-      for (i = 0; i < nn; ++i) { /* preorder: the nodes after a node's subtree are known before its children's */
-        int* const node = bins->bvhnode + RAYCASTING_NODE * (nnodes + i);
-        if (0 <= nodes[i].dim) { /* left child next, the right one at next */
-          const int left = nnodes + i + 1, right = nnodes + nodes[i].next;
-          for (j = 0; j < 8; ++j) { /* a ray of negative direction along the axis enters the right child first */
-            const int near = ((j >> nodes[i].dim) & 1) ? right : left, far = (left + right) - near;
-            bins->bvhnode[RAYCASTING_NODE * near + j] = far;
-            bins->bvhnode[RAYCASTING_NODE * far + j] = node[j];
-          }
-          node[8] = node[9] = 0;
-          node[10] = nodes[i].dim;
-          node[11] = right;
-        }
-        else {
-          node[8] = nitems + start[nodes[i].next];
-          node[9] = start[nodes[i].next + 1] - start[nodes[i].next];
-          node[10] = node[11] = -1;
-        }
+      result = libxs_kdtree_bvh(bins->bvhnode + RAYCASTING_NODE * nnodes, bins->bvhbox + RAYCASTING_BOX * nnodes,
+        bins->bvhitems + nitems, &nn, vbox, m, leaf);
+      for (i = nnodes; i < nnodes + nn && EXIT_SUCCESS == result; ++i) { /* after the other versions' trees */
+        int* const node = bins->bvhnode + RAYCASTING_NODE * i;
+        for (j = 0; j < 8; ++j) node[j] += (0 <= node[j] ? nnodes : 0);
+        if (0 < node[9]) node[8] += nitems;
+        else node[11] += nnodes;
       }
-      for (i = nn - 1; 0 <= i; --i) { /* boxes bottom-up: children follow their parent */
-        float* const box = bins->bvhbox + RAYCASTING_BOX * (nnodes + i);
-        const int* const node = bins->bvhnode + RAYCASTING_NODE * (nnodes + i);
-        if (0 <= nodes[i].dim) {
-          const float *const a = box + RAYCASTING_BOX, *const b = bins->bvhbox + RAYCASTING_BOX * (nnodes + nodes[i].next);
-          for (j = 0; j < 3; ++j) {
-            box[j] = LIBXS_MIN(a[j], b[j]);
-            box[3 + j] = LIBXS_MAX(a[3 + j], b[3 + j]);
-          }
-        }
-        else {
-          int k;
-          for (j = 0; j < 3; ++j) {
-            box[j] = 1E30f;
-            box[3 + j] = -1E30f;
-          }
-          for (k = node[8]; k < node[8] + node[9]; ++k) {
-            const float* const a = bins->box + RAYCASTING_BOX * bins->bvhitems[k];
-            for (j = 0; j < 3; ++j) {
-              box[j] = LIBXS_MIN(box[j], a[j]);
-              box[3 + j] = LIBXS_MAX(box[3 + j], a[3 + j]);
-            }
-          }
-        }
-      }
+      for (i = nitems; i < nitems + m && EXIT_SUCCESS == result; ++i) bins->bvhitems[i] = local[bins->bvhitems[i]];
       bins->bvhroot[v] = nnodes;
       nnodes += nn;
       nitems += m;
     }
   }
   bins->nnodes = nnodes;
-  free(pts);
-  free(work);
-  free(nodes);
+  free(vbox);
+  free(local);
   return result;
 }
 

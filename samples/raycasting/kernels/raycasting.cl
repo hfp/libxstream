@@ -11,6 +11,7 @@
 
 #include <opencl/libxstream_common.h>
 #include <opencl/libxstream_bezier.h>
+#include <opencl/libxstream_tree.h>
 
 /* most Newton iterations per candidate */
 #if !defined(RAYCASTING_NITER)
@@ -76,13 +77,6 @@
 /* intersections closer than this (relative to t) are one: met twice where pieces, candidates, or patches meet */
 #if !defined(RAYCASTING_MERGE)
 # define RAYCASTING_MERGE 1E-4f
-#endif
-/* box: least x, y, z, then largest x, y, z; node of a tree: nodes after its subtree (octants), items, axis, right */
-#if !defined(RAYCASTING_BOX)
-# define RAYCASTING_BOX 6
-#endif
-#if !defined(RAYCASTING_NODE)
-# define RAYCASTING_NODE 12
 #endif
 /* beyond any t: no root found yet */
 #define RAYCASTING_FAR 3.0E38f
@@ -170,12 +164,6 @@ typedef struct raycasting_solve_t {
   int rc[RAYCASTING_ROOTS], nroots, nkept; /* candidate of a root, roots wanted (one: t only), and kept */
 #endif
 } raycasting_solve_t;
-
-
-/* Candidates of a pixel: a tile's list (node < 0 from the start), or the leaves of a tree that the ray reaches. */
-typedef struct raycasting_iter_t {
-  int node, k, end, tree, octant; /* octant: signs of the ray's direction (x, y, z as bits) */
-} raycasting_iter_t;
 
 
 inline float raycasting_dot(const float* a, const float* b)
@@ -1382,48 +1370,6 @@ inline int raycasting_miss(global const float* restrict net, int pu, int pv, con
 }
 
 
-/* Where the ray (inverse direction) enters a box before tmax, or a negative value where it does not. */
-inline float raycasting_enter(global const float* restrict box, const float eye[3], const float inv[3], float tmax);
-inline float raycasting_enter(global const float* restrict box, const float eye[3], const float inv[3], float tmax)
-{
-  float t0 = 0.0f, t1 = tmax;
-  int k;
-  UNROLL_FORCE(3) for (k = 0; k < 3; ++k) {
-    const float a = (box[k] - eye[k]) * inv[k], b = (box[3 + k] - eye[k]) * inv[k];
-    const float near = (a < b ? a : b), far = (a < b ? b : a);
-    t0 = (near > t0 ? near : t0);
-    t1 = (far < t1 ? far : t1);
-  }
-  return (t0 <= t1 ? t0 : -1.0f);
-}
-
-
-/* Next candidate (negative: none): a tree's nodes are visited near first, a subtree skipped where its box is missed. */
-inline int raycasting_next(raycasting_iter_t* it, global const int* restrict items, global const float* restrict bvhbox,
-  global const int* restrict bvhnode, global const int* restrict bvhitems, const float eye[3], const float inv[3],
-  float tmax);
-inline int raycasting_next(raycasting_iter_t* it, global const int* restrict items, global const float* restrict bvhbox,
-  global const int* restrict bvhnode, global const int* restrict bvhitems, const float eye[3], const float inv[3],
-  float tmax)
-{
-  int result = -1;
-  while (it->k >= it->end && 0 <= it->node) { /* the next leaf the ray reaches */
-    global const int* restrict const node = bvhnode + RAYCASTING_NODE * it->node;
-    if (0 <= raycasting_enter(bvhbox + RAYCASTING_BOX * it->node, eye, inv, tmax)) {
-      if (0 < node[9]) { /* leaf */
-        it->k = node[8];
-        it->end = node[8] + node[9];
-        it->node = node[it->octant];
-      }
-      else it->node = (((it->octant >> node[10]) & 1) ? node[11] : (it->node + 1)); /* nearer child along the axis */
-    }
-    else it->node = node[it->octant]; /* missed: past the subtree */
-  }
-  if (it->k < it->end) result = (0 != it->tree ? bvhitems[it->k++] : items[it->k++]);
-  return result;
-}
-
-
 #if !defined(RAYCASTING_SHADING) /* shading only (its own program): no solver */
 /**
  * Nearest root of every pixel over the candidates of one version (degrees) in its tile, nearest
@@ -1457,7 +1403,8 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     float eye[3], dir[3], inv[3], n1[3], n2[3], d[2];
     float tbest = -1.0f, ubest = 0.0f, vbest = 0.0f, nsteps = 0.0f, limit = RAYCASTING_FAR; /* limit: no root beyond */
     int c, k, best = -1, innet = 0; /* (u, v) within the candidate's net, else of the patch */
-    raycasting_iter_t it;
+    tree_walk_t it;
+    int tree;
     if (0 < version) {
       best = cand[i];
       tbest = info[3 * i + 0];
@@ -1472,11 +1419,8 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     UNROLL_FORCE(3) for (k = 0; k < 3; ++k) { /* boxes: a direction without this component never leaves the slab */
       inv[k] = (1E-30f < dir[k] ? (1.0f / dir[k]) : (-1E-30f > dir[k] ? (1.0f / dir[k]) : 1E30f));
     }
-    it.node = (0 > root ? -1 : root);
-    it.k = (0 > root ? offset[t] : 0);
-    it.end = (0 > root ? offset[t + 1] : 0);
-    it.tree = (0 > root ? 0 : 1);
-    it.octant = (0 > dir[0] ? 1 : 0) | (0 > dir[1] ? 2 : 0) | (0 > dir[2] ? 4 : 0);
+    tree = (0 > root ? 0 : 1); /* by the tree, else the tile's list */
+    tree_begin(&it, root, 0 != tree ? 0 : offset[t], 0 != tree ? 0 : offset[t + 1], dir);
     if (1 != RAYCASTING_SOLVE(solver)) { /* Newton (solver 2: certified where it is in doubt) */
       raycasting_solve_t st;
       int count = 0, coherent = 0, s;
@@ -1531,12 +1475,12 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
         }
       }
       while (0 == coherent /* continuation trusted */
-             && 0 <= (c = raycasting_next(&it, items, bvhbox, bvhnode, bvhitems, eye, inv, limit)))
+             && 0 <= (c = tree_next(&it, bvhbox, bvhnode, 0 != tree ? bvhitems : items, eye, inv, limit)))
       {
-        if ((0 == it.tree /* tile: nearest first, i.e., no nearer root behind the limit, and the pixel within the bounds */
+        if ((0 == tree /* tile: nearest first, i.e., no nearer root behind the limit, and the pixel within the bounds */
                 ? (depth[c] <= limit && bounds[4 * c + 0] <= x && x <= bounds[4 * c + 1]
                     && bounds[4 * c + 2] <= y && y <= bounds[4 * c + 3])
-                : (0 <= raycasting_enter(box + RAYCASTING_BOX * c, eye, inv, limit)))
+                : (0 <= tree_enter(box + TREE_BOX * c, eye, inv, limit)))
             && 0 == raycasting_miss(nets + first[c], RAYCASTING_DEGU(patches[4 * patch[c] + 1]),
               RAYCASTING_DEGV(patches[4 * patch[c] + 2]), n1, n2, d))
         {
@@ -1619,13 +1563,13 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
         }
       }
 #endif
-      while (0 <= (c = raycasting_next(&it, items, bvhbox, bvhnode, bvhitems, eye, inv,
+      while (0 <= (c = tree_next(&it, bvhbox, bvhnode, 0 != tree ? bvhitems : items, eye, inv,
                      0 <= st.t ? st.t : RAYCASTING_FAR)))
       {
-        if (0 == it.tree /* tile: nearest first, i.e., no nearer root behind the bound, and the pixel within the bounds */
+        if (0 == tree /* tile: nearest first, i.e., no nearer root behind the bound, and the pixel within the bounds */
               ? ((0 > st.t || depth[c] <= st.t) && bounds[4 * c + 0] <= x && x <= bounds[4 * c + 1]
                   && bounds[4 * c + 2] <= y && y <= bounds[4 * c + 3])
-              : (0 <= raycasting_enter(box + RAYCASTING_BOX * c, eye, inv, 0 <= st.t ? st.t : RAYCASTING_FAR)))
+              : (0 <= tree_enter(box + TREE_BOX * c, eye, inv, 0 <= st.t ? st.t : RAYCASTING_FAR)))
         {
           global const int* restrict const p = patches + 4 * patch[c];
           st.pu = RAYCASTING_DEGU(p[1]);

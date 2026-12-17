@@ -11,6 +11,7 @@
 #define RAYCASTING_H
 
 #include <libxs/libxs_macros.h>
+#include <libxs/libxs_perm.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
@@ -56,11 +57,8 @@
 #define RAYCASTING_TMAP 16
 /* floats per box: least x, y, z, then largest x, y, z */
 #define RAYCASTING_BOX 6
-/**
- * ints per node of a tree (bounding volumes): the node after its subtree for each octant of ray directions (signs of x,
- * y, z as bits; -1: none), first and count of its items (leaf; count 0: inner node), axis of the split, right child
- */
-#define RAYCASTING_NODE 12
+/* ints per node of a tree of bounding volumes (libxs_kdtree_bvh) */
+#define RAYCASTING_NODE LIBXS_KDTREE_BVH
 /* characters of the names and counts of the shape nodes a scene ignores (ledger) */
 #define RAYCASTING_IGNORED 256
 /* candidates per leaf of a tree (at most, unless they coincide) */
