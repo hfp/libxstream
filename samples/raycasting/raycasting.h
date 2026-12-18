@@ -216,7 +216,9 @@ int raycasting_scene_stats(const raycasting_scene_t* scene, int stats[5]);
 int raycasting_scene_triangles(const raycasting_scene_t* scene, double eps, int up, int height, double counts[3]);
 
 /**
- * Splits every patch into nsub x nsub candidates (one if its degrees are 1 and 1); tiles are tile x tile pixels. A candidate that its
+ * Splits every patch into up to nsub x nsub candidates, as many as keep each within a number of pixels of an image of
+ * the given height at the patch's least distance to the camera (one if its degrees are 1 and 1); tiles are tile x tile
+ * pixels. A candidate that its
  * surface's trim loops cut is given the trim pieces that can matter within it, and one that they
  * trim away entirely is dropped. Candidates fall
  * into at most maxversions versions: one per pair of degrees (most candidates first), and one for

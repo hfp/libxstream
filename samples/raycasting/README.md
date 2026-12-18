@@ -35,8 +35,9 @@ the build supports (default: 15). Requires an OpenCL runtime and LIBXS in a sibl
 ./raycasting.x [scene [width [height [frames [sub-patches]]]]]
 ```
 
-Defaults: `data/utah_teapot.iv`, 320x240 pixels, one frame, and 3x3 sub-patches
-per patch. Several frames orbit the scene, and the first of them is not timed
+Defaults: `data/utah_teapot.iv`, 320x240 pixels, one frame, and up to 3x3
+sub-patches per patch: a patch is split only as far as it is large on the
+screen, so small patches stay whole. Several frames orbit the scene, and the first of them is not timed
 (warm-up). Of more than two frames, the next frame is started while the
 device renders the current one (double buffering; with tiles, the host bins
 meanwhile), and a frame is shown when the next one was started. Milliseconds

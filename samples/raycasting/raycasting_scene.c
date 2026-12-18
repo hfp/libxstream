@@ -23,6 +23,8 @@
 #define RAYCASTING_ORBIT 1.05
 /* levels of quarters a triangle count tries (raycasting_scene_triangles); more change no count of the test scenes */
 #define RAYCASTING_TRIDEPTH 4
+/* pixels across a candidate at most (raycasting_split): a patch smaller on the screen stays one candidate */
+#define RAYCASTING_SPLITPX 64
 #define RAYCASTING_DEPTH 64
 /* triangle of a mesh is degenerate if its area is below this (relative to its longest edge squared) */
 #define RAYCASTING_SLIVER 1E-12
@@ -3620,11 +3622,60 @@ static int raycasting_bvh(raycasting_bins_t* bins, int leaf)
 }
 
 
+/**
+ * Candidates per direction of every patch (split[npatches]): as many as keep each within RAYCASTING_SPLITPX pixels of
+ * an image of the given height at the patch's least distance to the camera (raycasting_camera), at most nsub, and one
+ * if its degrees are 1 and 1. Returns the number of candidates.
+ */
+static int raycasting_split(const raycasting_scene_t* scene, int nsub, int height, int split[]);
+static int raycasting_split(const raycasting_scene_t* scene, int nsub, int height, int split[])
+{
+  const double fov = RAYCASTING_FOV * M_PI / 180.0;
+  double center[3], ext = 0, len, pixel;
+  int result = 0, p, i, k;
+  for (i = 0; i < 3; ++i) {
+    const double d = scene->hi[i] - scene->lo[i];
+    center[i] = 0.5 * (scene->hi[i] + scene->lo[i]);
+    ext += d * d;
+  }
+  ext = 0.5 * sqrt(ext);
+  len = RAYCASTING_ORBIT * ext / sin(0.5 * fov); /* distance of the eye to the center */
+  pixel = 2 * tan(0.5 * fov) / LIBXS_MAX(height, 1); /* a pixel's height per distance */
+  for (p = 0; p < scene->npatches; ++p) {
+    const int* const patch = scene->patches + RAYCASTING_PATCH * p;
+    const float* const q = scene->points + RAYCASTING_POINT * patch[0];
+    double lo[3] = {1E300, 1E300, 1E300}, hi[3] = {-1E300, -1E300, -1E300}, far = 0, size = 0, near;
+    int ns = 1;
+    if (1 != patch[1] || 1 != patch[2]) {
+      for (k = 0; k < (patch[1] + 1) * (patch[2] + 1); ++k) { /* box and farthest point from the center (hull) */
+        double d2 = 0;
+        for (i = 0; i < 3; ++i) {
+          const double x = q[RAYCASTING_POINT * k + i] / q[RAYCASTING_POINT * k + 3];
+          lo[i] = LIBXS_MIN(lo[i], x);
+          hi[i] = LIBXS_MAX(hi[i], x);
+          d2 += (x - center[i]) * (x - center[i]);
+        }
+        far = LIBXS_MAX(far, sqrt(d2));
+      }
+      for (i = 0; i < 3; ++i) size += (hi[i] - lo[i]) * (hi[i] - lo[i]);
+      near = LIBXS_MAX(len - far, 1E-3 * len); /* least distance to the eye on its orbit */
+      size = sqrt(size) / (near * pixel); /* pixels across */
+      ns = (int)LIBXS_MIN(ceil(size / RAYCASTING_SPLITPX), (double)nsub);
+      ns = LIBXS_MAX(ns, 1);
+    }
+    split[p] = ns;
+    result += ns * ns;
+  }
+  return result;
+}
+
+
 int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scene, int nsub, int width, int height,
   int tile, int maxversions)
 {
-  const int ncandidates = scene->npatches * nsub * nsub;
-  int result = ((NULL != bins && 0 < nsub && 0 < tile) ? EXIT_SUCCESS : EXIT_FAILURE), p, i, j, k;
+  int* const split = (int*)malloc(sizeof(int) * LIBXS_MAX(scene->npatches, 1));
+  const int ncandidates = (NULL != split ? raycasting_split(scene, nsub, height, split) : 0);
+  int result = ((NULL != bins && 0 < nsub && 0 < tile && NULL != split) ? EXIT_SUCCESS : EXIT_FAILURE), p, i, j, k;
   size_t nfloats = 0;
   if (NULL != bins) memset(bins, 0, sizeof(*bins));
   if (EXIT_SUCCESS == result) result = raycasting_versions(bins, scene, maxversions);
@@ -3637,7 +3688,7 @@ int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scen
     bins->domain = (float*)malloc(sizeof(float) * RAYCASTING_DOMAIN * ncandidates);
     bins->patch = (int*)malloc(sizeof(int) * ncandidates);
     for (p = 0; p < scene->npatches; ++p) {
-      nfloats += (size_t)nsub * nsub * RAYCASTING_NETSIZE(scene->patches[RAYCASTING_PATCH * p + 1],
+      nfloats += (size_t)split[p] * split[p] * RAYCASTING_NETSIZE(scene->patches[RAYCASTING_PATCH * p + 1],
         scene->patches[RAYCASTING_PATCH * p + 2]);
     }
     bins->nets = (float*)malloc(sizeof(float) * LIBXS_MAX(nfloats, 1));
@@ -3660,7 +3711,7 @@ int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scen
   }
   for (p = 0, k = 0; p < scene->npatches && EXIT_SUCCESS == result; ++p) {
     const int* const patch = scene->patches + RAYCASTING_PATCH * p;
-    const int size = RAYCASTING_NETSIZE(patch[1], patch[2]), ns = (1 == patch[1] && 1 == patch[2] ? 1 : nsub);
+    const int size = RAYCASTING_NETSIZE(patch[1], patch[2]), ns = split[p];
     int version = bins->nversions - 1; /* any degrees, unless a version has the patch's */
     for (i = 0; i < bins->nversions; ++i) {
       if (patch[1] == bins->versions[2 * i] && patch[2] == bins->versions[2 * i + 1]) version = i;
@@ -3692,6 +3743,7 @@ int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scen
     result = raycasting_bvh(bins, RAYCASTING_LEAF);
   }
   if (EXIT_SUCCESS != result) raycasting_bins_release(bins);
+  free(split);
   return result;
 }
 
