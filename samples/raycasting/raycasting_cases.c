@@ -80,7 +80,7 @@ static int raycasting_cases_write(raycasting_cases_t* cases, const raycasting_sc
   for (k = bins->offset[t * bins->nversions]; k < bins->offset[(t + 1) * bins->nversions]; ++k) {
     if (patch == bins->patch[bins->items[k]]) ++ncand;
   }
-  raycasting_cpu_ray(eye, dir, frame, x, y, width, height);
+  raycasting_cpu_ray(eye, dir, frame, x, y);
   fprintf(cases->file, "case %i %i %i %i %i %i %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %i", kind, f, x, y, patch,
     (int)dev[2], exp[0], dev[0], frame[12], frame[13], eye[0], eye[1], eye[2], dir[0], dir[1], dir[2], ncand);
   for (k = bins->offset[t * bins->nversions]; k < bins->offset[(t + 1) * bins->nversions]; ++k) {

@@ -3056,6 +3056,8 @@ void raycasting_camera(float frame[], const raycasting_scene_t* scene, double an
   frame[12] = (float)(1E-5 * ext); /* Newton tolerance (distance to the ray) */
   frame[13] = (float)(1E-4 * ext); /* t_min */
   frame[14] = frame[15] = 0;
+  frame[16] = (float)width;
+  frame[17] = (float)height;
 }
 
 
@@ -3470,10 +3472,10 @@ static int raycasting_bounds(const float net[], int n, const float frame[], int 
     else result = -1;
   }
   if (0 < result) {
-    bounds[0] = (int)floor((x0 + 1) * 0.5 * width - 0.5);
-    bounds[1] = (int)ceil((x1 + 1) * 0.5 * width - 0.5);
-    bounds[2] = (int)floor((1 - y1) * 0.5 * height - 0.5);
-    bounds[3] = (int)ceil((1 - y0) * 0.5 * height - 0.5);
+    bounds[0] = (int)floor((x0 + 1) * 0.5 * frame[16] - 0.5); /* image asked for */
+    bounds[1] = (int)ceil((x1 + 1) * 0.5 * frame[16] - 0.5);
+    bounds[2] = (int)floor((1 - y1) * 0.5 * frame[17] - 0.5);
+    bounds[3] = (int)ceil((1 - y0) * 0.5 * frame[17] - 0.5);
     if (0 > bounds[1] || width <= bounds[0] || 0 > bounds[3] || height <= bounds[2]) result = 0;
   }
   else {

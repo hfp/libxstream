@@ -25,6 +25,22 @@
 #if !defined(RAYCASTING_NPATH)
 # define RAYCASTING_NPATH 64
 #endif
+/* work-group of the main kernel (x by y) and of the queue (both): the host pads the image to twice these */
+#if !defined(RAYCASTING_WGX)
+# define RAYCASTING_WGX 8
+#endif
+#if !defined(RAYCASTING_WGY)
+# define RAYCASTING_WGY 8
+#endif
+#define RAYCASTING_WG (RAYCASTING_WGX * RAYCASTING_WGY)
+/* state of the ray (planes, direction, offsets, l and its norm) in local memory, a slot per work-item (device) */
+#if !defined(RAYCASTING_SLM)
+# if defined(LIBXSTREAM_CPU)
+#   define RAYCASTING_SLM 0
+# else
+#   define RAYCASTING_SLM 1
+# endif
+#endif
 /* most levels of subdivision of a candidate (certified solver) */
 #if !defined(RAYCASTING_SPLITS)
 # define RAYCASTING_SPLITS 16
@@ -92,8 +108,8 @@
 #define RAYCASTING_UROUND 5.9604645E-8f
 /* RAYCASTING_RIGOROUS: decisions of the certificate only beyond bounds of their rounding errors (not by default) */
 #if defined(RAYCASTING_RIGOROUS)
-/* bound of the rounding error of an entry of component C of the current piece (raycasting_errors) */
-# define RAYCASTING_E(ST, C) ((ST)->err[C])
+/* bound of the rounding error of an entry of component C of the current piece: projection, then de Casteljau */
+# define RAYCASTING_E(ST, C) ((ST)->scale * (ST)->mag[C])
 #else
 # define RAYCASTING_E(ST, C) 0.0f
 #endif
@@ -153,6 +169,28 @@
 }
 
 
+/* state of the ray in a solver (raycasting_solve_t): offsets of n1, n2, dir, d, l, and lnorm, and its size */
+#define RAYCASTING_RN1 0
+#define RAYCASTING_RN2 3
+#define RAYCASTING_RDIR 6
+#define RAYCASTING_RD 9
+#define RAYCASTING_RL 12
+#define RAYCASTING_RLNORM 18
+#define RAYCASTING_NRAY 19
+#define RAYCASTING_N1(ST, C) RAYCASTING_R(ST, RAYCASTING_RN1 + (C))
+#define RAYCASTING_N2(ST, C) RAYCASTING_R(ST, RAYCASTING_RN2 + (C))
+#define RAYCASTING_DIR(ST, C) RAYCASTING_R(ST, RAYCASTING_RDIR + (C))
+#define RAYCASTING_OFS(ST, C) RAYCASTING_R(ST, RAYCASTING_RD + (C))
+#define RAYCASTING_L(ST, C) RAYCASTING_R(ST, RAYCASTING_RL + (C))
+#define RAYCASTING_LNORM(ST) RAYCASTING_R(ST, RAYCASTING_RLNORM)
+#if (0 != RAYCASTING_SLM)
+# define RAYCASTING_R(ST, I) ((ST)->ray[(I) * RAYCASTING_WG])
+/* a solver's state in a kernel: its ray in the work-item's slot of local array R (LID: local linear id) */
+# define RAYCASTING_SLOT(ST, R, LID) (ST).ray = (R) + (LID)
+#else
+# define RAYCASTING_R(ST, I) ((ST)->ray[I])
+# define RAYCASTING_SLOT(ST, R, LID) (void)(LID)
+#endif
 /**
  * Ray of the certified solver in ray space: planes (n1, d[0]) and (n2, d[1]), and the direction
  * with d[2] = -dir.eye, i.e., f3 = dir.X + d[2] W is t |dir|^2 W. The Pluecker coordinates l of
@@ -161,11 +199,15 @@
  * piece within the candidate, and counts the work.
  */
 typedef struct raycasting_solve_t {
-  float n1[3], n2[3], dir[3], d[3], l[6], lnorm, dd, tmin, t, u, v, dom[4];
+#if (0 != RAYCASTING_SLM)
+  local float* ray; /* n1, n2, dir, d, l, and lnorm (RAYCASTING_R): this work-item's slot, strided */
+#else
+  float ray[RAYCASTING_NRAY]; /* n1, n2, dir, d, l, and lnorm (RAYCASTING_R) */
+#endif
+  float dd, tmin, t, u, v, dom[4];
   int pu, pv, found, nodes, nevals, unresolved;
 #if defined(RAYCASTING_RIGOROUS)
-  float mag[4], err[4]; /* per component: magnitude of the projection, error of an entry of the current piece */
-  int levels; /* de Casteljau levels the current piece went through */
+  float mag[4], scale; /* per component: magnitude of the projection; scale * mag is the error of an entry */
 #endif
   global const float* net; /* the candidate's control points (homogeneous): t of a root */
   global const float* curves; /* trimming (raycasting_keep) of candidate cand, none if trim is NULL */
@@ -211,12 +253,14 @@ inline void raycasting_normalize(float* a)
 }
 
 
-/* Ray of pixel (x, y): the eye, and a direction (not normalized) as the frame spans the image. */
-inline void raycasting_ray(
-  global const float* restrict frame, int x, int y, int width, int height, float* eye, float* dir)
+/**
+ * Ray of pixel (x, y): the eye, and a direction (not normalized) as the frame spans the image asked for
+ * (frame[16] by frame[17]); pixels of a padded image beyond it extend the view.
+ */
+inline void raycasting_ray(global const float* restrict frame, int x, int y, float* eye, float* dir)
 {
-  const float sx = 2.0f * ((float)x + 0.5f) / (float)width - 1.0f;
-  const float sy = 1.0f - 2.0f * ((float)y + 0.5f) / (float)height;
+  const float sx = 2.0f * ((float)x + 0.5f) / frame[16] - 1.0f;
+  const float sy = 1.0f - 2.0f * ((float)y + 0.5f) / frame[17];
   int c;
   UNROLL_FORCE(3) for (c = 0; c < 3; ++c) {
     eye[c] = frame[c];
@@ -554,6 +598,9 @@ inline float raycasting_binom(int n, int k)
 inline float raycasting_jcoef(const float* g, int pu, int pv, int a, int b, float* mag, float* prop, float e0, float e1)
 {
   float sum = 0.0f, total = 0.0f, carried = 0.0f;
+#if defined(RAYCASTING_RIGOROUS)
+  const int carry = (0.0f != e0 || 0.0f != e1 ? 1 : 0); /* zero errors drop the work: x * 0 is not 0 for IEEE */
+#endif
   int i, j;
   RAYCASTING_UNROLL(RAYCASTING_MV + 1) for (j = 0; j <= RAYCASTING_MV; ++j) { /* f_u at (i, j), f_v at (k, l) */
     RAYCASTING_UNROLL(RAYCASTING_MU) for (i = 0; i < RAYCASTING_MU; ++i) {
@@ -569,7 +616,7 @@ inline float raycasting_jcoef(const float* g, int pu, int pv, int a, int b, floa
         sum += s * (x - y);
         total += s * (fabs(x) + fabs(y));
 #if defined(RAYCASTING_RIGOROUS)
-        carried += s * ((fabs(du0) + fabs(dv0)) * e1 + (fabs(du1) + fabs(dv1)) * e0);
+        if (0 != carry) carried += s * ((fabs(du0) + fabs(dv0)) * e1 + (fabs(du1) + fabs(dv1)) * e0);
 #endif
       }
     }
@@ -591,14 +638,18 @@ inline float raycasting_jcoef(const float* g, int pu, int pv, int a, int b, floa
  */
 inline int raycasting_collapsed(const float* g, int pu, int pv)
 {
-  int i, result = 15;
+  int i, k, result = 15; /* the last column and row (pu, pv) by constant indices: the net stays in registers */
   RAYCASTING_UNROLL(RAYCASTING_MV) for (i = 1; i <= RAYCASTING_MV; ++i) {
     if (i <= pv) {
       if (g[RAYCASTING_G(0, i)] != g[RAYCASTING_G(0, 0)] || g[RAYCASTING_G(0, i) + 1] != g[RAYCASTING_G(0, 0) + 1]) {
         result &= ~1;
       }
-      if (g[RAYCASTING_G(pu, i)] != g[RAYCASTING_G(pu, 0)] || g[RAYCASTING_G(pu, i) + 1] != g[RAYCASTING_G(pu, 0) + 1]) {
-        result &= ~2;
+      RAYCASTING_UNROLL(RAYCASTING_MU) for (k = 1; k <= RAYCASTING_MU; ++k) {
+        if (k == pu
+          && (g[RAYCASTING_G(k, i)] != g[RAYCASTING_G(k, 0)] || g[RAYCASTING_G(k, i) + 1] != g[RAYCASTING_G(k, 0) + 1]))
+        {
+          result &= ~2;
+        }
       }
     }
   }
@@ -607,8 +658,12 @@ inline int raycasting_collapsed(const float* g, int pu, int pv)
       if (g[RAYCASTING_G(i, 0)] != g[RAYCASTING_G(0, 0)] || g[RAYCASTING_G(i, 0) + 1] != g[RAYCASTING_G(0, 0) + 1]) {
         result &= ~4;
       }
-      if (g[RAYCASTING_G(i, pv)] != g[RAYCASTING_G(0, pv)] || g[RAYCASTING_G(i, pv) + 1] != g[RAYCASTING_G(0, pv) + 1]) {
-        result &= ~8;
+      RAYCASTING_UNROLL(RAYCASTING_MV) for (k = 1; k <= RAYCASTING_MV; ++k) {
+        if (k == pv
+          && (g[RAYCASTING_G(i, k)] != g[RAYCASTING_G(0, k)] || g[RAYCASTING_G(i, k) + 1] != g[RAYCASTING_G(0, k) + 1]))
+        {
+          result &= ~8;
+        }
       }
     }
   }
@@ -652,17 +707,7 @@ inline int raycasting_jsign(const float* g, int pu, int pv, float e0, float e1)
 # define RAYCASTING_NDIFF (2 * (RAYCASTING_MU + 1) * (RAYCASTING_MV + 1))
 
 
-/* Error of an entry of the current piece per component: projection, then three roundings per de Casteljau level. */
-inline void raycasting_errors(raycasting_solve_t* st)
-{
-  int c;
-  UNROLL_FORCE(4) for (c = 0; c < 4; ++c) {
-    st->err[c] = RAYCASTING_UROUND * (float)(4 + 3 * st->levels) * st->mag[c];
-  }
-}
-
-
-/* Magnitudes of the projection of a candidate's control points per component (raycasting_errors). */
+/* Magnitudes of the projection of a candidate's control points per component (RAYCASTING_E). */
 inline void raycasting_magnitudes(global const float* restrict net, raycasting_solve_t* st)
 {
   int i, j, c;
@@ -676,9 +721,12 @@ inline void raycasting_magnitudes(global const float* restrict net, raycasting_s
         } x;
         float m0, m1, m2;
         x.v = vload4(j * (st->pu + 1) + i, net);
-        m0 = fabs(st->n1[0] * x.s[0]) + fabs(st->n1[1] * x.s[1]) + fabs(st->n1[2] * x.s[2]) + fabs(st->d[0] * x.s[3]);
-        m1 = fabs(st->n2[0] * x.s[0]) + fabs(st->n2[1] * x.s[1]) + fabs(st->n2[2] * x.s[2]) + fabs(st->d[1] * x.s[3]);
-        m2 = fabs(st->dir[0] * x.s[0]) + fabs(st->dir[1] * x.s[1]) + fabs(st->dir[2] * x.s[2]) + fabs(st->d[2] * x.s[3]);
+        m0 = fabs(RAYCASTING_N1(st, 0) * x.s[0]) + fabs(RAYCASTING_N1(st, 1) * x.s[1]) + fabs(RAYCASTING_N1(st, 2) * x.s[2])
+          + fabs(RAYCASTING_OFS(st, 0) * x.s[3]);
+        m1 = fabs(RAYCASTING_N2(st, 0) * x.s[0]) + fabs(RAYCASTING_N2(st, 1) * x.s[1]) + fabs(RAYCASTING_N2(st, 2) * x.s[2])
+          + fabs(RAYCASTING_OFS(st, 1) * x.s[3]);
+        m2 = fabs(RAYCASTING_DIR(st, 0) * x.s[0]) + fabs(RAYCASTING_DIR(st, 1) * x.s[1])
+          + fabs(RAYCASTING_DIR(st, 2) * x.s[2]) + fabs(RAYCASTING_OFS(st, 2) * x.s[3]);
         st->mag[0] = fmax(st->mag[0], m0);
         st->mag[1] = fmax(st->mag[1], m1);
         st->mag[2] = fmax(st->mag[2], m2);
@@ -686,15 +734,14 @@ inline void raycasting_magnitudes(global const float* restrict net, raycasting_s
       }
     }
   }
-  st->levels = 0;
-  raycasting_errors(st);
+  st->scale = 4.0f * RAYCASTING_UROUND; /* projection */
 }
 
 
 /**
  * Differences of (f1, f2) of the current piece along dirn, from the differences of the candidate's control points:
  * projected, cut to the piece (a hodograph), and scaled by the piece's width. Their errors (into e) shrink with the
- * piece, unlike those of differences of the piece's net (raycasting_errors).
+ * piece, unlike those of differences of the piece's net (RAYCASTING_E).
  */
 inline void raycasting_diffs(const raycasting_solve_t* st, int dirn, float* dd, float* e)
 {
@@ -715,10 +762,14 @@ inline void raycasting_diffs(const raycasting_solve_t* st, int dirn, float* dd, 
         p.v = vload4(j * (pu + 1) + i, st->net);
         q.v = vload4(0 == dirn ? j * (pu + 1) + i + 1 : (j + 1) * (pu + 1) + i, st->net);
         UNROLL_FORCE(4) for (c = 0; c < 4; ++c) x[c] = q.s[c] - p.s[c];
-        dd[k] = st->n1[0] * x[0] + st->n1[1] * x[1] + st->n1[2] * x[2] + st->d[0] * x[3];
-        dd[k + 1] = st->n2[0] * x[0] + st->n2[1] * x[1] + st->n2[2] * x[2] + st->d[1] * x[3];
-        m0 = fmax(m0, fabs(st->n1[0] * x[0]) + fabs(st->n1[1] * x[1]) + fabs(st->n1[2] * x[2]) + fabs(st->d[0] * x[3]));
-        m1 = fmax(m1, fabs(st->n2[0] * x[0]) + fabs(st->n2[1] * x[1]) + fabs(st->n2[2] * x[2]) + fabs(st->d[1] * x[3]));
+        dd[k] = RAYCASTING_N1(st, 0) * x[0] + RAYCASTING_N1(st, 1) * x[1] + RAYCASTING_N1(st, 2) * x[2]
+          + RAYCASTING_OFS(st, 0) * x[3];
+        dd[k + 1] = RAYCASTING_N2(st, 0) * x[0] + RAYCASTING_N2(st, 1) * x[1] + RAYCASTING_N2(st, 2) * x[2]
+          + RAYCASTING_OFS(st, 1) * x[3];
+        m0 = fmax(m0, fabs(RAYCASTING_N1(st, 0) * x[0]) + fabs(RAYCASTING_N1(st, 1) * x[1])
+          + fabs(RAYCASTING_N1(st, 2) * x[2]) + fabs(RAYCASTING_OFS(st, 0) * x[3]));
+        m1 = fmax(m1, fabs(RAYCASTING_N2(st, 0) * x[0]) + fabs(RAYCASTING_N2(st, 1) * x[1])
+          + fabs(RAYCASTING_N2(st, 2) * x[2]) + fabs(RAYCASTING_OFS(st, 1) * x[3]));
       }
     }
   }
@@ -815,7 +866,7 @@ inline int raycasting_sjsign(const raycasting_solve_t* st, const float* g)
 inline int raycasting_signj(const raycasting_solve_t* st, const float* g)
 {
 #if defined(RAYCASTING_RIGOROUS)
-  const int result = raycasting_jsign(g, st->pu, st->pv, 2.0f * st->err[0], 2.0f * st->err[1]);
+  const int result = raycasting_jsign(g, st->pu, st->pv, 2.0f * RAYCASTING_E(st, 0), 2.0f * RAYCASTING_E(st, 1));
   return (2 != result ? result : raycasting_sjsign(st, g)); /* undecided: from the differences */
 #else
   return raycasting_jsign(g, st->pu, st->pv, 0.0f, 0.0f);
@@ -830,7 +881,7 @@ inline int raycasting_direction(const raycasting_solve_t* st, const float* g, fl
   int result = -1, k;
   UNROLL_FORCE(2) for (k = 0; k < 2; ++k) {
     if (0 > result) {
-      const int r = raycasting_graph(g, st->pu, st->pv, k, w, 2.0f * st->err[0], 2.0f * st->err[1]);
+      const int r = raycasting_graph(g, st->pu, st->pv, k, w, 2.0f * RAYCASTING_E(st, 0), 2.0f * RAYCASTING_E(st, 1));
       if (1 == r || (2 == r && 0 != raycasting_sgraph(st, k, w))) result = k; /* undecided: from the differences */
     }
   }
@@ -1147,7 +1198,8 @@ inline void raycasting_record(raycasting_solve_t* st, float u, float v)
   const float su = st->dom[0] + (st->dom[1] - st->dom[0]) * u, sv = st->dom[2] + (st->dom[3] - st->dom[2]) * v;
   float p[4], pu[4], pv[4], t;
   bezier_patch(st->net, st->pu, st->pv, 4, su, sv, p, pu, pv); /* the root on the candidate */
-  t = (raycasting_dot(st->dir, p) + st->d[2] * p[3]) / (p[3] * st->dd);
+  t = ((RAYCASTING_DIR(st, 0) * p[0] + RAYCASTING_DIR(st, 1) * p[1]
+    + RAYCASTING_DIR(st, 2) * p[2]) + RAYCASTING_OFS(st, 2) * p[3]) / (p[3] * st->dd);
   if (st->tmin < t && (0.0f > st->t || t < st->t)) {
 #if (0 != RAYCASTING_TRIMMED)
     if (0 == st->trim || 0 != raycasting_keep(st->curves, st->tcurve, st->titems, st->trim, st->tmap, 0, st->cand,
@@ -1316,7 +1368,7 @@ inline int raycasting_leaf(raycasting_solve_t* st, const float* g, int dirn, con
   float r0[RAYCASTING_M], r1[RAYCASTING_M], bp = 0.0f, ap = 0.0f, mp = 0.0f; /* the previous end: b, a, and mu */
   int i, k, n0 = 0, n1 = 0, done = 0, result = 1;
 #if defined(RAYCASTING_RIGOROUS) /* error of a value of an edge polynomial of h or mu */
-  const float eh = fabs(w[0]) * st->err[0] + fabs(w[1]) * st->err[1]
+  const float eh = fabs(w[0]) * RAYCASTING_E(st, 0) + fabs(w[1]) * RAYCASTING_E(st, 1)
     + RAYCASTING_UROUND * (float)(2 + 6 * RAYCASTING_M) * (fabs(w[0]) * st->mag[0] + fabs(w[1]) * st->mag[1]);
 #endif
   UNROLL_FORCE(1) for (k = 0; k < 2; ++k) { /* roots of h along the edges a = 0 and a = 1 */
@@ -1418,21 +1470,22 @@ inline void raycasting_solve_init(raycasting_solve_t* st, const float* eye, cons
   UNROLL_FORCE(3) for (c = 0; c < 3; ++c) {
     a[c] = n1[c];
     b[c] = n2[c];
-    st->n1[c] = n1[c];
-    st->n2[c] = n2[c];
-    st->dir[c] = dir[c];
+    RAYCASTING_N1(st, c) = n1[c];
+    RAYCASTING_N2(st, c) = n2[c];
+    RAYCASTING_DIR(st, c) = dir[c];
   }
-  a[3] = st->d[0] = d[0];
-  b[3] = st->d[1] = d[1];
-  st->d[2] = -raycasting_dot(dir, eye);
-  st->l[0] = a[0] * b[1] - a[1] * b[0]; /* same order as the wedges of raycasting_net */
-  st->l[1] = a[0] * b[2] - a[2] * b[0];
-  st->l[2] = a[0] * b[3] - a[3] * b[0];
-  st->l[3] = a[1] * b[2] - a[2] * b[1];
-  st->l[4] = a[1] * b[3] - a[3] * b[1];
-  st->l[5] = a[2] * b[3] - a[3] * b[2];
-  st->lnorm = sqrt(st->l[0] * st->l[0] + st->l[1] * st->l[1] + st->l[2] * st->l[2] + st->l[3] * st->l[3]
-                   + st->l[4] * st->l[4] + st->l[5] * st->l[5]);
+  a[3] = RAYCASTING_OFS(st, 0) = d[0];
+  b[3] = RAYCASTING_OFS(st, 1) = d[1];
+  RAYCASTING_OFS(st, 2) = -raycasting_dot(dir, eye);
+  RAYCASTING_L(st, 0) = a[0] * b[1] - a[1] * b[0]; /* same order as the wedges of raycasting_net */
+  RAYCASTING_L(st, 1) = a[0] * b[2] - a[2] * b[0];
+  RAYCASTING_L(st, 2) = a[0] * b[3] - a[3] * b[0];
+  RAYCASTING_L(st, 3) = a[1] * b[2] - a[2] * b[1];
+  RAYCASTING_L(st, 4) = a[1] * b[3] - a[3] * b[1];
+  RAYCASTING_L(st, 5) = a[2] * b[3] - a[3] * b[2];
+  RAYCASTING_LNORM(st) = sqrt(RAYCASTING_L(st, 0) * RAYCASTING_L(st, 0) + RAYCASTING_L(st, 1) * RAYCASTING_L(st, 1)
+    + RAYCASTING_L(st, 2) * RAYCASTING_L(st, 2) + RAYCASTING_L(st, 3) * RAYCASTING_L(st, 3)
+                   + RAYCASTING_L(st, 4) * RAYCASTING_L(st, 4) + RAYCASTING_L(st, 5) * RAYCASTING_L(st, 5));
   st->dd = raycasting_dot(dir, dir);
   st->tmin = tmin;
   st->t = st->u = st->v = -1.0f;
@@ -1473,9 +1526,12 @@ inline void raycasting_project(global const float* restrict net, const raycastin
         } x;
         float* const f = g + RAYCASTING_G(i, j);
         x.v = vload4(j * (pu + 1) + i, net);
-        f[0] = st->n1[0] * x.s[0] + st->n1[1] * x.s[1] + st->n1[2] * x.s[2] + st->d[0] * x.s[3];
-        f[1] = st->n2[0] * x.s[0] + st->n2[1] * x.s[1] + st->n2[2] * x.s[2] + st->d[1] * x.s[3];
-        f[2] = st->dir[0] * x.s[0] + st->dir[1] * x.s[1] + st->dir[2] * x.s[2] + st->d[2] * x.s[3];
+        f[0] = RAYCASTING_N1(st, 0) * x.s[0] + RAYCASTING_N1(st, 1) * x.s[1] + RAYCASTING_N1(st, 2) * x.s[2]
+          + RAYCASTING_OFS(st, 0) * x.s[3];
+        f[1] = RAYCASTING_N2(st, 0) * x.s[0] + RAYCASTING_N2(st, 1) * x.s[1] + RAYCASTING_N2(st, 2) * x.s[2]
+          + RAYCASTING_OFS(st, 1) * x.s[3];
+        f[2] = RAYCASTING_DIR(st, 0) * x.s[0] + RAYCASTING_DIR(st, 1) * x.s[1] + RAYCASTING_DIR(st, 2) * x.s[2]
+          + RAYCASTING_OFS(st, 2) * x.s[3];
         f[3] = x.s[3];
       }
     }
@@ -1556,14 +1612,17 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
         const int dirn = raycasting_direction(st, g, w);
         if (0 <= dirn && 2 == jsign) { /* sign of det J over the candidate: by the cone of its wedges if it decides */
           global const float* restrict const cone = net + 4 * (pu + 1) * (pv + 1);
-          const float la = st->l[0] * cone[0] + st->l[1] * cone[1] + st->l[2] * cone[2] + st->l[3] * cone[3]
-                         + st->l[4] * cone[4] + st->l[5] * cone[5];
+          const float la = RAYCASTING_L(st, 0) * cone[0] + RAYCASTING_L(st, 1) * cone[1] + RAYCASTING_L(st, 2) * cone[2]
+            + RAYCASTING_L(st, 3) * cone[3]
+                         + RAYCASTING_L(st, 4) * cone[4] + RAYCASTING_L(st, 5) * cone[5];
 #if defined(RAYCASTING_RIGOROUS) /* the margin of both dot products */
-          const float lb = st->lnorm * cone[6] + 10.0f * RAYCASTING_UROUND * (st->lnorm * cone[6] + fabs(st->l[0] * cone[0])
-            + fabs(st->l[1] * cone[1]) + fabs(st->l[2] * cone[2]) + fabs(st->l[3] * cone[3]) + fabs(st->l[4] * cone[4])
-            + fabs(st->l[5] * cone[5]));
+          const float lb = RAYCASTING_LNORM(st) * cone[6] + 10.0f * RAYCASTING_UROUND * (RAYCASTING_LNORM(st) * cone[6]
+            + fabs(RAYCASTING_L(st, 0) * cone[0])
+            + fabs(RAYCASTING_L(st, 1) * cone[1]) + fabs(RAYCASTING_L(st, 2) * cone[2]) + fabs(RAYCASTING_L(st, 3) * cone[3])
+            + fabs(RAYCASTING_L(st, 4) * cone[4])
+            + fabs(RAYCASTING_L(st, 5) * cone[5]));
 #else
-          const float lb = st->lnorm * cone[6];
+          const float lb = RAYCASTING_LNORM(st) * cone[6];
 #endif
           jsign = (lb < la ? 1 : (-lb > la ? -1 : (0 == level ? raycasting_signj(st, g) : 0)));
         }
@@ -1624,8 +1683,7 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
       }
       ++level;
 #if defined(RAYCASTING_RIGOROUS)
-      st->levels += 2 * m;
-      raycasting_errors(st);
+      st->scale += 6.0f * RAYCASTING_UROUND * (float)m; /* three roundings per level, 2 m levels */
 #endif
       if (0 == dirn) {
         BEZIER_CUT(g, RAYCASTING_GU, pu, RAYCASTING_MU, 4 * (pv + 1), 4 * (RAYCASTING_MV + 1),
@@ -1654,8 +1712,7 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
       raycasting_project(net, st, pu, pv, g);
       raycasting_piece(g, pu, pv, st->dom);
 #if defined(RAYCASTING_RIGOROUS)
-      st->levels = 2 * (pu + pv);
-      raycasting_errors(st);
+      st->scale = RAYCASTING_UROUND * (float)(4 + 6 * (pu + pv)); /* projection, then pu + pv halvings */
 #endif
     }
     else active = 0;
@@ -1705,6 +1762,7 @@ inline int raycasting_miss(global const float* restrict net, int pu, int pv, con
  * pixel (width x height work-items), pass 1 the pixels of even x and y (half each), and pass 2 the
  * others (one and a half width, half height), where the roots of the neighbours of pass 1 continue.
  */
+REQD_WG(RAYCASTING_WGX, RAYCASTING_WGY, 1)
 kernel void raycasting(global float* restrict info, global float* restrict hit, global int* restrict cand,
   global const float* restrict points, global const int* restrict patches, global const float* restrict domain,
   global const int* restrict patch, global const float* restrict nets, global const int* restrict first,
@@ -1718,9 +1776,13 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
   global float* restrict layers)
 {
   const int gx = (int)get_global_id(0), gy = (int)get_global_id(1); /* pass 2: odd row, then odd x of the even row */
+  const int lid = (int)(get_local_id(1) * RAYCASTING_WGX + get_local_id(0));
+#if (0 != RAYCASTING_SLM)
+  local float rays[RAYCASTING_NRAY * RAYCASTING_WG];
+#endif
   const int x = (1 == pass ? (2 * gx) : (2 == pass ? (gx < width ? gx : (2 * (gx - width) + 1)) : gx));
   const int y = (1 == pass ? (2 * gy) : (2 == pass ? (gx < width ? (2 * gy + 1) : (2 * gy)) : gy));
-  if (x < width && y < height) {
+  { /* every work-item is a pixel: the host pads the image to whole work-groups */
     const int i = y * width + x, t = ((y / tile) * ntiles_x + x / tile) * nversions + version;
     const float tol = frame[12], tmin = frame[13];
     float eye[3], dir[3], inv[3], n1[3], n2[3], d[2];
@@ -1737,7 +1799,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
       innet = (0.0f != hit[3 * i + 2] ? 1 : 0);
       if (0 <= best) limit = tbest;
     }
-    raycasting_ray(frame, x, y, width, height, eye, dir);
+    raycasting_ray(frame, x, y, eye, dir);
     raycasting_planes(eye, dir, n1, n2, d);
     UNROLL_FORCE(3) for (k = 0; k < 3; ++k) { /* boxes: a direction without this component never leaves the slab */
       inv[k] = (1E-30f < dir[k] ? (1.0f / dir[k]) : (-1E-30f > dir[k] ? (1.0f / dir[k]) : 1E30f));
@@ -1748,6 +1810,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
       raycasting_solve_t st;
       int count = 0, coherent = 0, s;
       if (2 == RAYCASTING_SOLVE(solver)) {
+        RAYCASTING_SLOT(st, rays, lid);
         raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
         if (0 != RAYCASTING_TRIMMED) raycasting_solve_trim(&st, curves, tcurve, titems, trim, tmap);
       }
@@ -1864,6 +1927,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
     }
     if (1 == RAYCASTING_SOLVE(solver)) { /* certified: (u, v) of the nearest root within its candidate */
       raycasting_solve_t st;
+      RAYCASTING_SLOT(st, rays, lid);
       raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
       if (0 != RAYCASTING_TRIMMED) raycasting_solve_trim(&st, curves, tcurve, titems, trim, tmap);
       st.t = (0 <= best ? tbest : -1.0f); /* a root of a version before bounds t */
@@ -1952,6 +2016,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
  * every work-item takes the next one when done with the last (load balance). The nearest root so
  * far of the pixel (tbits, lowered atomically) bounds it; a root goes into results (t, u, v).
  */
+REQD_WG(RAYCASTING_WG, 1, 1)
 kernel void raycasting_certify(global float* restrict results, global const int* restrict tasks,
   global int* restrict counters, global int* restrict tbits, global const int* restrict patches,
   global const int* restrict patch, global const float* restrict nets, global const int* restrict first,
@@ -1959,8 +2024,11 @@ kernel void raycasting_certify(global float* restrict results, global const int*
   global const int* restrict tcurve, global const int* restrict titems, global const int* restrict trim,
   global const float* restrict tmap)
 {
-  const int n = min(counters[0], capacity);
+  const int n = min(counters[0], capacity), lid = (int)get_local_id(0);
   const float tmin = frame[13];
+#if (0 != RAYCASTING_SLM)
+  local float rays[RAYCASTING_NRAY * RAYCASTING_WG];
+#endif
   int k = atomic_inc(counters + 1);
   while (k < n) {
     const int i = tasks[2 * k + 0], c = tasks[2 * k + 1], x = i % width, y = i / width;
@@ -1968,8 +2036,9 @@ kernel void raycasting_certify(global float* restrict results, global const int*
     global const int* restrict const p = patches + 4 * patch[c];
     float eye[3], dir[3], n1[3], n2[3], d[2];
     raycasting_solve_t st;
-    raycasting_ray(frame, x, y, width, height, eye, dir);
+    raycasting_ray(frame, x, y, eye, dir);
     raycasting_planes(eye, dir, n1, n2, d);
+    RAYCASTING_SLOT(st, rays, lid);
     raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
     if (0 != RAYCASTING_TRIMMED) raycasting_solve_trim(&st, curves, tcurve, titems, trim, tmap);
     st.t = (RAYCASTING_FAR > bound ? bound : -1.0f);
@@ -2098,10 +2167,10 @@ kernel void raycasting_shade(global uchar* restrict image, global const float* r
   const int x = (int)get_global_id(0), y = (int)get_global_id(1);
   if (x < width && y < height) {
     const int i = y * width + x, best = cand[i];
-    const float g = 0.5f + 0.5f * (1.0f - 2.0f * ((float)y + 0.5f) / (float)height);
+    const float g = 0.5f + 0.5f * (1.0f - 2.0f * ((float)y + 0.5f) / frame[17]); /* rows asked for, not padded */
     float color[3], eye[3], dir[3], opacity;
     int c;
-    raycasting_ray(frame, x, y, width, height, eye, dir);
+    raycasting_ray(frame, x, y, eye, dir);
 #if (1 < RAYCASTING_ROOTS)
     if (1 < (int)frame[14]) { /* front to back: what shines through is weighted by the opacity left */
       float through = 1.0f, layer[3];

@@ -357,7 +357,7 @@ int raycasting_ref_render(float info[], const raycasting_scene_t* scene, const f
       float eye[3], dir[3];
       double tbest = -1;
       int nodes = 0, best = -1, p;
-      raycasting_cpu_ray(eye, dir, frame, i % width, i / width, width, height); /* the kernel's ray */
+      raycasting_cpu_ray(eye, dir, frame, i % width, i / width); /* the kernel's ray */
       raycasting_ref_setup(&ray, eye, dir, frame[12], frame[13]);
       for (p = 0; p < scene->npatches; ++p) {
         const int* const patch = scene->patches + RAYCASTING_PATCH * p;
@@ -403,7 +403,7 @@ int raycasting_ref_layers(float layers[], const raycasting_scene_t* scene, const
       raycasting_ref_roots_t roots;
       float eye[3], dir[3];
       int nodes = 0, p, k;
-      raycasting_cpu_ray(eye, dir, frame, i % width, i / width, width, height); /* the kernel's ray */
+      raycasting_cpu_ray(eye, dir, frame, i % width, i / width); /* the kernel's ray */
       raycasting_ref_setup(&ray, eye, dir, frame[12], frame[13]);
       roots.merge = RAYCASTING_MERGE; /* leaves of one root spread along the ray where it meets the surface at a slant */
       roots.nroots = n;

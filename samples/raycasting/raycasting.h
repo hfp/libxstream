@@ -32,8 +32,14 @@
 #define RAYCASTING_MATERIAL 14
 /* floats of a patch's corner attributes (meshes): whether normals, whether colors, normals, diffuse colors */
 #define RAYCASTING_CORNERS 26
-/* floats per frame: eye, right, up, forward (they span the image), tolerance, t_min, roots, opacity (0: material) */
-#define RAYCASTING_FRAME 16
+/**
+ * Floats per frame: eye, right, up, forward (they span the image), tolerance, t_min, roots, opacity (0: material),
+ * columns and rows of the image asked for (a padded image extends it to the right and bottom).
+ */
+#define RAYCASTING_FRAME 18
+/* work-group of the main kernel (x by y) and of the queue (their product): the image is padded to twice these */
+#define RAYCASTING_WGX 8
+#define RAYCASTING_WGY 8
 /* most roots per pixel in order (RAYCASTING_ROOTS), and floats per root: t, (u, v) within the candidate, candidate */
 #define RAYCASTING_MAXROOTS 8
 #define RAYCASTING_LAYER 4
@@ -202,7 +208,7 @@ void raycasting_bins_release(raycasting_bins_t* bins);
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
   const raycasting_bins_t* bins, const float frame[], int width, int height, int solver, int continuation);
 /* The kernel's ray of a pixel (host). */
-void raycasting_cpu_ray(float eye[3], float dir[3], const float frame[], int x, int y, int width, int height);
+void raycasting_cpu_ray(float eye[3], float dir[3], const float frame[], int x, int y);
 /**
  * A solver of the kernel on one patch from the centers of ncand candidates: Newton (solver 0) or
  * Branin's method (solver 1, steps of length h, along the plane of e, or of the start if NULL).

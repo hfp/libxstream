@@ -90,8 +90,10 @@ static const raycasting_kernels_t* raycasting_kernels(
     int ok = ((0 <= nchars && (int)sizeof(degrees) > nchars) ? EXIT_SUCCESS : EXIT_FAILURE);
     if (EXIT_SUCCESS == ok) {
       nchars = LIBXS_SNPRINTF(flags, sizeof(flags),
-        "-DRAYCASTING_SOLVER=%i -DBEZIER_MAXDEG=%i -DRAYCASTING_TRIMMED=%i -DRAYCASTING_ROOTS=%i %s %s %s",
-        LIBXS_MAX(solver, 0), key.maxdeg, trimmed, nroots, degrees, 0 > solver ? "-DRAYCASTING_SHADING" : "",
+        "-DRAYCASTING_SOLVER=%i -DBEZIER_MAXDEG=%i -DRAYCASTING_TRIMMED=%i -DRAYCASTING_ROOTS=%i"
+        " -DRAYCASTING_WGX=%i -DRAYCASTING_WGY=%i %s %s %s",
+        LIBXS_MAX(solver, 0), key.maxdeg, trimmed, nroots, RAYCASTING_WGX, RAYCASTING_WGY, degrees,
+        0 > solver ? "-DRAYCASTING_SHADING" : "",
         NULL != defines ? defines : "");
       if (0 >= nchars || (int)sizeof(flags) <= nchars) ok = EXIT_FAILURE;
     }
@@ -109,6 +111,18 @@ static const raycasting_kernels_t* raycasting_kernels(
       if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting_certify", &kernels.certify);
       if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting_settle", &kernels.settle);
       if (EXIT_SUCCESS == ok) ok = libxstream_opencl_kernel_query(program, "raycasting_resolve", &kernels.resolve);
+      if (EXIT_SUCCESS == ok) { /* the work-groups the image is padded to (RAYCASTING_DEFINES may differ) */
+        const cl_device_id id = libxstream_opencl_config.devices[libxstream_opencl_config.device_id];
+        size_t wg[3] = {0, 0, 0}, wq[3] = {0, 0, 0};
+        if (CL_SUCCESS != clGetKernelWorkGroupInfo(kernels.solve, id, CL_KERNEL_COMPILE_WORK_GROUP_SIZE, sizeof(wg), wg, NULL)
+          || CL_SUCCESS != clGetKernelWorkGroupInfo(kernels.certify, id, CL_KERNEL_COMPILE_WORK_GROUP_SIZE, sizeof(wq), wq, NULL)
+          || RAYCASTING_WGX != wg[0] || RAYCASTING_WGY != wg[1] || RAYCASTING_WGX * RAYCASTING_WGY != wq[0])
+        {
+          fprintf(stderr, "ERROR: work-groups %ux%u and %u, not %ix%i and %i\n", (unsigned int)wg[0], (unsigned int)wg[1],
+            (unsigned int)wq[0], RAYCASTING_WGX, RAYCASTING_WGY, RAYCASTING_WGX * RAYCASTING_WGY);
+          ok = EXIT_FAILURE;
+        }
+      }
     }
     if (NULL != program) clReleaseProgram(program); /* the kernels keep what they need */
     if (EXIT_SUCCESS == ok) {
@@ -317,7 +331,8 @@ static int raycasting_queue(libxstream_stream_t* stream, const raycasting_kernel
   const raycasting_device_t* device, const float frame[], int width, int height)
 {
   const int npixels = width * height, capacity = device->capacity;
-  const size_t persist = (size_t)LIBXS_MAX(libxs_getenv_int("RAYCASTING_PERSIST", 32768), 1);
+  const size_t persist = LIBXS_UP((size_t)LIBXS_MAX(libxs_getenv_int("RAYCASTING_PERSIST", 32768), 1),
+    (size_t)RAYCASTING_WGX * RAYCASTING_WGY); /* whole work-groups */
   const size_t ntasks = (size_t)capacity, nall = (size_t)npixels;
   cl_kernel kernel = kernels->certify;
   int result = libxstream_opencl_set_kernel_ptr(kernel, 0, device->results);
@@ -587,15 +602,19 @@ static void raycasting_layers(int counts[2], const float layers[], const float r
 
 
 /* Shows a frame: preview on the terminal (overdrawing the previous one), and the image as PNG. */
-static int raycasting_show(const unsigned char image[], const size_t size[2], int f, int nframes, int preview,
-  const char* png, FILE* video, int* nrows);
-static int raycasting_show(const unsigned char image[], const size_t size[2], int f, int nframes, int preview,
-  const char* png, FILE* video, int* nrows)
+static int raycasting_show(const unsigned char image[], const size_t size[2], const size_t pitch[2], int f, int nframes,
+  int preview, const char* png, FILE* video, int* nrows);
+static int raycasting_show(const unsigned char image[], const size_t size[2], const size_t pitch[2], int f, int nframes,
+  int preview, const char* png, FILE* video, int* nrows)
 {
   int result = EXIT_SUCCESS;
-  if (NULL != video) { /* raw RGBA frames, e.g., for a player reading a pipe */
-    const size_t nbytes = (size_t)RAYCASTING_RGBA * size[0] * size[1];
-    if (nbytes != fwrite(image, 1, nbytes, video) || 0 != fflush(video)) result = EXIT_FAILURE;
+  if (NULL != video) { /* raw RGBA frames of the image asked for, e.g., for a player reading a pipe */
+    const size_t nbytes = (size_t)RAYCASTING_RGBA * size[0];
+    size_t y;
+    for (y = 0; y < size[1] && EXIT_SUCCESS == result; ++y) {
+      if (nbytes != fwrite(image + (size_t)RAYCASTING_RGBA * pitch[0] * y, 1, nbytes, video)) result = EXIT_FAILURE;
+    }
+    if (0 != fflush(video)) result = EXIT_FAILURE;
   }
   if (0 < preview) {
     libxs_term_info_t term;
@@ -603,7 +622,7 @@ static int raycasting_show(const unsigned char image[], const size_t size[2], in
     term.columns = preview;
     term.rewind = *nrows;
     term.mode = LIBXS_TERM_AUTO; /* Sixel where the terminal reports it */
-    *nrows = libxs_term_write(stdout, size, NULL, RAYCASTING_RGBA, LIBXS_DATATYPE_U8, image, &term);
+    *nrows = libxs_term_write(stdout, size, pitch, RAYCASTING_RGBA, LIBXS_DATATYPE_U8, image, &term);
     if (0 > *nrows) result = EXIT_FAILURE;
   }
   if (EXIT_SUCCESS == result && '\0' != *png && (NULL != strchr(png, '%') || nframes == f + 1)) {
@@ -612,7 +631,7 @@ static int raycasting_show(const unsigned char image[], const size_t size[2], in
     memset(&pnginfo, 0, sizeof(pnginfo));
     pnginfo.range[1] = 255; /* identity, i.e., no rescaling */
     if (0 < LIBXS_SNPRINTF(name, sizeof(name), png, f)) {
-      result = libxs_png_write(name, size, NULL, RAYCASTING_RGBA, LIBXS_DATATYPE_U8, image, &pnginfo);
+      result = libxs_png_write(name, size, pitch, RAYCASTING_RGBA, LIBXS_DATATYPE_U8, image, &pnginfo);
     }
     else result = EXIT_FAILURE;
   }
@@ -624,8 +643,10 @@ int main(int argc, char* argv[])
 {
   /* arguments and their defaults: scene, image width and height, frames (orbit), sub-patches per side */
   const char* const filename = (1 < argc ? argv[1] : "data/utah_teapot.iv");
-  const int width = LIBXS_MAX(2 < argc ? atoi(argv[2]) : 320, 1);
-  const int height = LIBXS_MAX(3 < argc ? atoi(argv[3]) : (width * 3 / 4), 1);
+  const int reqw = LIBXS_MAX(2 < argc ? atoi(argv[2]) : 320, 1);
+  const int reqh = LIBXS_MAX(3 < argc ? atoi(argv[3]) : (reqw * 3 / 4), 1);
+  /* rendered: at least the image asked for, in whole work-groups of every pass (continuation halves the grid) */
+  const int width = LIBXS_UP(reqw, 2 * RAYCASTING_WGX), height = LIBXS_UP(reqh, 2 * RAYCASTING_WGY);
   const int nframes = LIBXS_MAX(4 < argc ? atoi(argv[4]) : 1, 1);
   const int nsub = LIBXS_MAX(5 < argc ? atoi(argv[5]) : 3, 1);
   const char *const env_png = getenv("RAYCASTING_PNG"), *const env_reparam = getenv("RAYCASTING_REPARAM");
@@ -665,7 +686,7 @@ int main(int argc, char* argv[])
   float frames[2][RAYCASTING_FRAME]; /* camera of the two frames in flight */
   int asked[2][3] = {{0, 0, 0}, {0, 0, 0}}, ran[2] = {0, 0}, nredo = 0; /* queue: tasks asked for, and capacity */
   libxs_timer_tick_t start = 0;
-  size_t size[2];
+  size_t size[2], pitch[2];
   const int pipelined = (0 == check && 2 < nframes ? libxs_getenv_int("RAYCASTING_PIPELINE", 1) : 0); /* checks: no */
   int result = libxstream_init(), f, nrows = 0, ndiff = 0, ntimed = 0, up = 1;
   int counts[4] = {0, 0, 0, 0}, nlayers[2] = {0, 0}; /* nlayers: pixels whose roots differ, and those with all roots */
@@ -673,8 +694,10 @@ int main(int argc, char* argv[])
   char* end = NULL;
   memset(&device, 0, sizeof(device));
   memset(&cases, 0, sizeof(cases));
-  size[0] = (size_t)width;
-  size[1] = (size_t)height;
+  size[0] = (size_t)reqw; /* shown and written: the image asked for */
+  size[1] = (size_t)reqh;
+  pitch[0] = (size_t)width;
+  pitch[1] = (size_t)height;
   reparam[0] = reparam[1] = 1;
   if (NULL == video && NULL != env_video && '\0' != *env_video) {
     fprintf(stderr, "ERROR: RAYCASTING_VIDEO=\"%s\" cannot be written\n", env_video);
@@ -761,7 +784,7 @@ int main(int argc, char* argv[])
   }
   if (EXIT_SUCCESS == result) {
     int v;
-    fprintf(text, "%s %s %i %i %i %i: %i patches, %i candidates, versions", argv[0], filename, width, height, nframes, nsub,
+    fprintf(text, "%s %s %i %i %i %i: %i patches, %i candidates, versions", argv[0], filename, reqw, reqh, nframes, nsub,
       scene.npatches, bins.ncandidates);
     for (v = 0; v < bins.nversions; ++v) {
       if (0 < bins.versions[2 * v]) fprintf(text, " %ix%i", bins.versions[2 * v], bins.versions[2 * v + 1]);
@@ -797,7 +820,7 @@ int main(int argc, char* argv[])
     libxs_timer_tick_t tick;
     if (1 == f || 1 == nframes) start = libxs_timer_tick();
     tick = libxs_timer_tick();
-    raycasting_camera(frame, &scene, 0.6 + 2.0 * M_PI * f / nframes, up, width, height);
+    raycasting_camera(frame, &scene, 0.6 + 2.0 * M_PI * f / nframes, up, reqw, reqh);
     frame[14] = (float)nroots;
     frame[15] = alpha;
     if (0 == bins.bvh) result = raycasting_bins_update(&bins, frame, width, height); /* else nothing per frame */
@@ -820,7 +843,7 @@ int main(int argc, char* argv[])
           width, height, solver, continuation);
         ++nredo;
       }
-      if (EXIT_SUCCESS == result) result = raycasting_show(images[1 - s], size, f - 1, nframes, preview, png, video, &nrows);
+      if (EXIT_SUCCESS == result) result = raycasting_show(images[1 - s], size, pitch, f - 1, nframes, preview, png, video, &nrows);
       if (EXIT_SUCCESS == result && nframes == f + 1) { /* last frame */
         result = libxstream_event_sync(events[s]);
         if (EXIT_SUCCESS == result && ran[s] < asked[s][2]) {
@@ -828,7 +851,7 @@ int main(int argc, char* argv[])
             continuation);
           ++nredo;
         }
-        if (EXIT_SUCCESS == result) result = raycasting_show(image, size, f, nframes, preview, png, video, &nrows);
+        if (EXIT_SUCCESS == result) result = raycasting_show(image, size, pitch, f, nframes, preview, png, video, &nrows);
       }
       else raycasting_bins_swap(&bins); /* the next frame bins into the arrays of the frame shown */
     }
@@ -884,7 +907,9 @@ int main(int argc, char* argv[])
           if (EXIT_SUCCESS == result) raycasting_layers(nlayers, dlayers, rlayers, nroots, npixels);
         }
       }
-      if (EXIT_SUCCESS == result && 0 == pipelined) result = raycasting_show(image, size, f, nframes, preview, png, video, &nrows);
+      if (EXIT_SUCCESS == result && 0 == pipelined) {
+        result = raycasting_show(image, size, pitch, f, nframes, preview, png, video, &nrows);
+      }
       if (EXIT_SUCCESS == result && 0 == pipelined && (0 < f || 1 == nframes)) {
         duration += libxs_timer_duration(tick, libxs_timer_tick());
         ++ntimed;

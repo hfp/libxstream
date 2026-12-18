@@ -64,9 +64,9 @@ int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_
 }
 
 
-void raycasting_cpu_ray(float eye[3], float dir[3], const float frame[], int x, int y, int width, int height)
+void raycasting_cpu_ray(float eye[3], float dir[3], const float frame[], int x, int y)
 {
-  raycasting_ray(frame, x, y, width, height, eye, dir);
+  raycasting_ray(frame, x, y, eye, dir);
 }
 
 
