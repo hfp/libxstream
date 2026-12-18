@@ -186,7 +186,8 @@ inline BEZIER_REAL bezier_value(const BEZIER_REAL* c, int degree, BEZIER_REAL t)
 /**
  * Roots in [0, 1] of a polynomial in Bernstein form (as libxs_bezier_roots), in increasing order:
  * intervals are halved until their coefficients change sign at most once (or BEZIER_ISOLATE
- * levels), then Illinois refines the root in BEZIER_NSTEPS steps (the point of least value).
+ * levels), then Illinois refines the root in BEZIER_NSTEPS steps, and a secant on the values at
+ * the ends of the final bracket gives the root (the least value is no measure of distance).
  * Depth-first, the lower half first: an interval is its index and level, and the upper halves
  * still to visit are a mask of their levels. Appends to out from n on (BEZIER_MAXDEG in total),
  * and returns the count.
@@ -210,10 +211,10 @@ inline int bezier_roots(const BEZIER_REAL* c, int degree, BEZIER_REAL* out, int 
     }
     if (0 != var && n < BEZIER_MAXDEG) {
       if (1 == var || BEZIER_ISOLATE <= level) { /* Illinois (regula falsi) on the interval's polynomial */
-        BEZIER_REAL x0 = 0, x1 = 1, f0 = w[0], f1 = 0, x = (BEZIER_REAL)0.5, fx = -1; /* x: of the least |f| so far */
+        BEZIER_REAL x0 = 0, x1 = 1, f0 = w[0], f1 = 0, g0 = w[0], g1 = 0, x; /* g: values at the ends, not scaled */
         int side = 0; /* end kept last time: halves its value when kept again */
         BEZIER_UNROLL(BEZIER_MAXDEG + 1) for (i = 0; i <= BEZIER_MAXDEG; ++i) { /* w[degree]: no indirect access */
-          if (i == degree) f1 = w[i];
+          if (i == degree) f1 = g1 = w[i];
         }
         if ((BEZIER_REAL)0 < f0 * f1) f1 = -f0; /* no sign change at the ends (several roots): bisection-like */
         UNROLL_FORCE(1) for (it = 0; it < BEZIER_NSTEPS; ++it) { /* fixed count: an early exit was miscompiled */
@@ -221,25 +222,22 @@ inline int bezier_roots(const BEZIER_REAL* c, int degree, BEZIER_REAL* out, int 
             const BEZIER_REAL xs = x1 - f1 * (x1 - x0) / (f1 - f0);
             const BEZIER_REAL xm = (x0 < xs && xs < x1) ? xs : (BEZIER_REAL)0.5 * (x0 + x1);
             const BEZIER_REAL fm = bezier_value(w, degree, xm);
-            if ((BEZIER_REAL)0 > fx || fabs(fm) < fx) { /* a step that lands on the root leaves bisection the rest */
-              x = xm;
-              fx = fabs(fm);
-            }
             if ((BEZIER_REAL)0 < fm * f0) {
               x0 = xm;
-              f0 = fm;
+              f0 = g0 = fm;
               if (1 == side) f1 *= (BEZIER_REAL)0.5;
               side = 1;
             }
             else if ((BEZIER_REAL)0 != fm) {
               x1 = xm;
-              f1 = fm;
+              f1 = g1 = fm;
               if (-1 == side) f0 *= (BEZIER_REAL)0.5;
               side = -1;
             }
             else x0 = x1 = xm; /* exact root */
           }
         }
+        x = ((BEZIER_REAL)0 > g0 * g1 ? x0 - g0 * (x1 - x0) / (g1 - g0) : (fabs(g0) <= fabs(g1) ? x0 : x1));
         x = a + size * x;
         BEZIER_UNROLL(BEZIER_MAXDEG) for (i = 0; i < BEZIER_MAXDEG; ++i) {
           if (i == n) out[i] = x;
