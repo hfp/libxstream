@@ -1,0 +1,94 @@
+#Inventor V2.1 ascii
+
+Separator {
+  ProfileCoordinate2 {
+    point [ 0.03125 0,
+      0.0625 0,
+      0.0625 0.125,
+      0.03125 0.125,
+      0.03125 0 ]
+  }
+  NurbsProfile {
+    index [ 0, 1, 2, 3, 4 ]
+    linkage START_FIRST
+    knotVector [ 0, 0, 1, 2, 3, 4, 4 ]
+  }
+  ProfileCoordinate2 {
+    point [ 0.04 0.01,
+      0.04 0.09 ]
+  }
+  NurbsProfile {
+    index [ 0, 1 ]
+    linkage START_NEW
+    knotVector [ 0, 0, 1, 1 ]
+  }
+  ProfileCoordinate2 {
+    point [ 0.04 0.09,
+      0.045 0.02,
+      0.055 0.13,
+      0.06 0.09 ]
+  }
+  NurbsProfile {
+    index [ 0, 1, 2, 3 ]
+    linkage ADD_TO_CURRENT
+    knotVector [ 0, 0, 0, 0, 1, 1, 1, 1 ]
+  }
+  ProfileCoordinate2 {
+    point [ 0.06 0.09,
+      0.06 0.02 ]
+  }
+  NurbsProfile {
+    index [ 0, 1 ]
+    linkage ADD_TO_CURRENT
+    knotVector [ 0, 0, 1, 1 ]
+  }
+  ProfileCoordinate2 {
+    point [ 0.06 0.02,
+      0.056 0.05,
+      0.051 0.01,
+      0.046 0.07,
+      0.043 0.02,
+      0.04 0.01 ]
+  }
+  NurbsProfile {
+    index [ 0, 1, 2, 3, 4, 5 ]
+    linkage ADD_TO_CURRENT
+    knotVector [ 0, 0, 0, 0, 1, 2, 3, 3,
+      3, 3 ]
+  }
+  ProfileCoordinate2 {
+    point [ 0.055 0.05,
+      0.0525 0.075,
+      0.05 0.05,
+      0.055 0.05 ]
+  }
+  NurbsProfile {
+    index [ 0, 1, 2, 3 ]
+    linkage START_NEW
+    knotVector [ 0, 0, 1, 2, 3, 3 ]
+  }
+  Coordinate3 {
+    point [ 0.072 0.1152 2.05994e-08,
+      0.072 0.1152 0.04032,
+      0.04032 0.1152 0.072,
+      0 0.1152 0.072,
+      0.084 0.09 1.60933e-08,
+      0.084 0.09 0.04704,
+      0.04704 0.09 0.084,
+      0 0.09 0.084,
+      0.096 0.0648 1.15871e-08,
+      0.096 0.0648 0.05376,
+      0.05376 0.0648 0.096,
+      0 0.0648 0.096,
+      0.096 0.0432 7.72476e-09,
+      0.096 0.0432 0.05376,
+      0.05376 0.0432 0.096,
+      0 0.0432 0.096 ]
+  }
+  NurbsSurface {
+    numUControlPoints 4
+    numVControlPoints 4
+    uKnotVector [ 0.03125, 0.03125, 0.03125, 0.03125, 0.0625, 0.0625, 0.0625, 0.0625 ]
+    vKnotVector [ 0, 0, 0, 0, 0.125, 0.125, 0.125, 0.125 ]
+  }
+}
