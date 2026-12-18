@@ -1578,8 +1578,9 @@ inline int raycasting_across(const float* g, int pu, int pv)
  * Certified nearest root of the ray in a candidate (net: its homogeneous control points, global).
  * The net goes into ray space (f1, f2, f3, W); pieces are visited depth-first: a piece is excluded
  * if f1 or f2 has one sign, pruned if its t-range lies beyond the nearest root, solved if certified
- * (raycasting_graph along u or v, and det J of one sign over the candidate or the piece), and halved
- * otherwise (raycasting_across, at most RAYCASTING_ASPECT more halvings along u or v), in place.
+ * (raycasting_graph along u or v, and det J of one sign over the candidate, decided before the loop,
+ * or over the piece), and halved otherwise (raycasting_across, at most RAYCASTING_ASPECT more halvings
+ * along u or v), in place.
  * At the depth limit, a piece with a graph is solved as if det J had one sign (counted as
  * unresolved). The coefficients of det J follow the piece where their sign is not the candidate's.
  * The half whose control points are nearer goes next; the other half waits as a bit of its level,
@@ -1594,12 +1595,27 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
 #endif
   const int pu = st->pu, pv = st->pv;
   int iu = 0, iv = 0, nu = 0, nv = 0, level = 0, dirs = 0; /* piece: indices, halvings along u and v, v-halved levels */
-  int pend = 0, active = 1, jsign = 2, i, j; /* sign of det J over the candidate: 2 not yet known, 0 mixed */
+  int pend = 0, active = 1, jsign, i, j; /* jsign: sign of det J over the candidate, 0 if mixed */
   st->net = net;
   raycasting_project(net, st, pu, pv, g);
 #if defined(RAYCASTING_RIGOROUS)
   raycasting_magnitudes(net, st);
 #endif
+  { /* sign of det J over the candidate: by the cone of its wedges if it decides, else by its coefficients */
+    global const float* restrict const cone = net + 4 * (pu + 1) * (pv + 1);
+    const float la = RAYCASTING_L(st, 0) * cone[0] + RAYCASTING_L(st, 1) * cone[1] + RAYCASTING_L(st, 2) * cone[2]
+                   + RAYCASTING_L(st, 3) * cone[3] + RAYCASTING_L(st, 4) * cone[4] + RAYCASTING_L(st, 5) * cone[5];
+#if defined(RAYCASTING_RIGOROUS) /* the margin of both dot products */
+    const float lb = RAYCASTING_LNORM(st) * cone[6]
+                   + 10.0f * RAYCASTING_UROUND * (RAYCASTING_LNORM(st) * cone[6] + fabs(RAYCASTING_L(st, 0) * cone[0])
+                     + fabs(RAYCASTING_L(st, 1) * cone[1]) + fabs(RAYCASTING_L(st, 2) * cone[2])
+                     + fabs(RAYCASTING_L(st, 3) * cone[3]) + fabs(RAYCASTING_L(st, 4) * cone[4])
+                     + fabs(RAYCASTING_L(st, 5) * cone[5]));
+#else
+    const float lb = RAYCASTING_LNORM(st) * cone[6];
+#endif
+    jsign = (lb < la ? 1 : (-lb > la ? -1 : raycasting_signj(st, g)));
+  }
   raycasting_domain(iu, iv, nu, nv, st->dom);
   while (0 != active) {
     int split = 0, mixed = 0;
@@ -1610,22 +1626,6 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
       if (0 != raycasting_tspan(g, pu, pv, st->dd, st->tmin, st->t, RAYCASTING_E(st, 2), RAYCASTING_E(st, 3))) {
         float w[2];
         const int dirn = raycasting_direction(st, g, w);
-        if (0 <= dirn && 2 == jsign) { /* sign of det J over the candidate: by the cone of its wedges if it decides */
-          global const float* restrict const cone = net + 4 * (pu + 1) * (pv + 1);
-          const float la = RAYCASTING_L(st, 0) * cone[0] + RAYCASTING_L(st, 1) * cone[1] + RAYCASTING_L(st, 2) * cone[2]
-            + RAYCASTING_L(st, 3) * cone[3]
-                         + RAYCASTING_L(st, 4) * cone[4] + RAYCASTING_L(st, 5) * cone[5];
-#if defined(RAYCASTING_RIGOROUS) /* the margin of both dot products */
-          const float lb = RAYCASTING_LNORM(st) * cone[6] + 10.0f * RAYCASTING_UROUND * (RAYCASTING_LNORM(st) * cone[6]
-            + fabs(RAYCASTING_L(st, 0) * cone[0])
-            + fabs(RAYCASTING_L(st, 1) * cone[1]) + fabs(RAYCASTING_L(st, 2) * cone[2]) + fabs(RAYCASTING_L(st, 3) * cone[3])
-            + fabs(RAYCASTING_L(st, 4) * cone[4])
-            + fabs(RAYCASTING_L(st, 5) * cone[5]));
-#else
-          const float lb = RAYCASTING_LNORM(st) * cone[6];
-#endif
-          jsign = (lb < la ? 1 : (-lb > la ? -1 : (0 == level ? raycasting_signj(st, g) : 0)));
-        }
         if (0 <= dirn) {
 #if defined(RAYCASTING_FOLD)
           const int sign = (0 != jsign ? jsign : raycasting_detj(c, pu, pv, raycasting_jnet(g, pu, pv, c), g, dirn, w));
