@@ -66,9 +66,9 @@ jobs:
     # libcuda that PoCL's CUDA driver loads.
     - name: Setup simulator
       env:
-        VERSION: 0.2.2
-        TARBALL: pantheonsim-0.2.2-linux-x86_64-ubuntu24.04-cuda12.6-cffa48741c4a8fa6161c.tar.gz
-        SHA256: 5b4c5e689b264149790c7eb4a932dfba1fac9e47c7fa7dbb0a1052f65fbfb0f3
+        VERSION: 0.2.3
+        TARBALL: pantheonsim-0.2.3-linux-x86_64-ubuntu24.04-cuda12.6-5720ea1f13a9c40df947.tar.gz
+        SHA256: 6b5ca5e361ad98721093aa8b758a059b4f500935f0926650086f25c8bc56fc66
       run: |
         DIR=${RUNNER_TEMP}/pantheonsim
         mkdir -p "${DIR}"
@@ -177,7 +177,7 @@ jobs:
         # an empty input leaves what the environment input set (CASES, DUMP)
         CASES: ${{ github.event.inputs.cases || env.CASES }}
         DUMP: ${{ github.event.inputs.dump || env.DUMP }}
-        META: "PoCL 7.2 with LLVM ${{ env.POCL_LLVM }}, PantheonSim 0.2.2"
+        META: "PoCL 7.2 with LLVM ${{ env.POCL_LLVM }}, PantheonSim 0.2.3"
       run: |
         STATUS=0
         tests/ozaki.sh || STATUS=$?
