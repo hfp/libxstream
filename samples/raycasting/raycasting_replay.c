@@ -119,7 +119,7 @@ int main(int argc, char* argv[])
             if (NULL == nets) result = EXIT_FAILURE;
           }
           for (k = 0; k < c->ncand && EXIT_SUCCESS == result; ++k) {
-            raycasting_net(nets + size * k, points, p[1], p[2], domain + RAYCASTING_DOMAIN * k, NULL);
+            raycasting_net(nets + size * k, points, p[1], p[2], domain + RAYCASTING_DOMAIN * k, 1, NULL);
           }
           if (EXIT_SUCCESS == result) { /* pruned by the nearest root of the pixel's other patches */
             tc[s] = raycasting_cpu_certified(c->eye, c->dir, c->tmin, nets, p[1], p[2], c->ncand, (float)t[s], nc + s,

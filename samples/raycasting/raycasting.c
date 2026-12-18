@@ -184,13 +184,48 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
 static int raycasting_upload(raycasting_device_t* device, const raycasting_scene_t* scene,
   const raycasting_bins_t* bins, int npixels, int capacity, int nroots, libxstream_stream_t* stream)
 {
-  const size_t ntiles = (size_t)bins->ntiles_x * bins->ntiles_y;
-  int result = raycasting_put(
-    &device->points, scene->points, sizeof(float) * RAYCASTING_POINT * scene->npoints, &device->nbytes, stream);
+  const size_t ntiles = (size_t)bins->ntiles_x * bins->ntiles_y, nnets = (size_t)bins->first[bins->ncandidates];
+  int* const patches = (int*)malloc(sizeof(int) * RAYCASTING_PATCH * LIBXS_MAX(scene->npatches, 1));
+  size_t nfloats = nnets;
+  float* nets = NULL;
+  int result = (NULL != patches ? EXIT_SUCCESS : EXIT_FAILURE), p;
+  /**
+   * One buffer of the nets, then of the control points of the patches whose net is not theirs (several candidates,
+   * or a scene not normalized): the patches point into it, and the kernels take it as points and as nets.
+   */
+  for (p = 0; p < scene->npatches && EXIT_SUCCESS == result; ++p) {
+    const int* const patch = scene->patches + RAYCASTING_PATCH * p;
+    if (0 > bins->shared[p]) nfloats += (size_t)RAYCASTING_POINT * (patch[1] + 1) * (patch[2] + 1);
+  }
+  if (EXIT_SUCCESS == result) {
+    nets = (float*)malloc(sizeof(float) * LIBXS_MAX(nfloats, 1));
+    if (NULL == nets) result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result) {
+    assert(0 == nnets % RAYCASTING_POINT);
+    if (0 < nnets) memcpy(nets, bins->nets, sizeof(float) * nnets);
+    for (p = 0, nfloats = nnets; p < scene->npatches; ++p) {
+      const int* const patch = scene->patches + RAYCASTING_PATCH * p;
+      int* const dst = patches + RAYCASTING_PATCH * p;
+      memcpy(dst, patch, sizeof(int) * RAYCASTING_PATCH);
+      if (0 > bins->shared[p]) {
+        const size_t n = (size_t)RAYCASTING_POINT * (patch[1] + 1) * (patch[2] + 1);
+        memcpy(nets + nfloats, scene->points + RAYCASTING_POINT * patch[0], sizeof(float) * n);
+        dst[0] = (int)(nfloats / RAYCASTING_POINT);
+        nfloats += n;
+      }
+      else dst[0] = bins->first[bins->shared[p]] / RAYCASTING_POINT;
+    }
+    result = raycasting_put(&device->nets, nets, sizeof(float) * LIBXS_MAX(nfloats, 1), &device->nbytes, stream);
+    device->points = device->nets;
+  }
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(
-      &device->patches, scene->patches, sizeof(int) * RAYCASTING_PATCH * scene->npatches, &device->nbytes, stream);
+      &device->patches, patches, sizeof(int) * RAYCASTING_PATCH * LIBXS_MAX(scene->npatches, 1), &device->nbytes, stream);
   }
+  if (EXIT_SUCCESS == result) result = libxstream_stream_sync(stream); /* the copies are done before the host frees */
+  free(patches);
+  free(nets);
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(
       &device->materials, scene->materials, sizeof(float) * RAYCASTING_MATERIAL * scene->nmaterials, &device->nbytes, stream);
@@ -209,10 +244,6 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
   }
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(&device->patch, bins->patch, sizeof(int) * bins->ncandidates, &device->nbytes, stream);
-  }
-  if (EXIT_SUCCESS == result) {
-    result = raycasting_put(
-      &device->nets, bins->nets, sizeof(float) * LIBXS_MAX(bins->first[bins->ncandidates], 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(&device->first, bins->first, sizeof(int) * (bins->ncandidates + 1), &device->nbytes, stream);
@@ -299,7 +330,7 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
 static void raycasting_release(raycasting_device_t* device);
 static void raycasting_release(raycasting_device_t* device)
 {
-  if (NULL != device->points) libxstream_mem_deallocate(device->points);
+  if (NULL != device->points && device->points != device->nets) libxstream_mem_deallocate(device->points);
   if (NULL != device->patches) libxstream_mem_deallocate(device->patches);
   if (NULL != device->materials) libxstream_mem_deallocate(device->materials);
   if (NULL != device->corner) libxstream_mem_deallocate(device->corner);

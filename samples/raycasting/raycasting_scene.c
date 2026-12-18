@@ -2867,6 +2867,7 @@ int raycasting_scene_load(raycasting_scene_t* scene, const char filename[], cons
     raycasting_goto(parser, 0, 0);
     parser->reparam = reparam;
     parser->normalize = normalize;
+    scene->normalized = normalize;
     parser->elevate = elevate;
     parser->maxdeg = maxdeg;
     parser->tolerance = tolerance;
@@ -3081,7 +3082,7 @@ static double raycasting_binom(int n, int k)
 }
 
 
-void raycasting_net(float net[], const float points[], int pu, int pv, const float domain[], double scale[2])
+void raycasting_net(float net[], const float points[], int pu, int pv, const float domain[], int normalize, double scale[2])
 {
   const int n = (pu + 1) * (pv + 1), nu = 2 * pu;
   double x[RAYCASTING_POINT * RAYCASTING_HULL], w[24 * RAYCASTING_DEGLIMIT * RAYCASTING_DEGLIMIT];
@@ -3096,8 +3097,8 @@ void raycasting_net(float net[], const float points[], int pu, int pv, const flo
 #define RAYCASTING_X(I, J) (x + RAYCASTING_POINT * ((J) * (pu + 1) + (I)))
   for (j = 0; j <= pv; ++j) lu += log(RAYCASTING_X(0, j)[3] / RAYCASTING_X(pu, j)[3]);
   for (i = 0; i <= pu; ++i) lv += log(RAYCASTING_X(i, 0)[3] / RAYCASTING_X(i, pv)[3]);
-  if (0 < pu) cu = exp(lu / ((pv + 1) * (double)pu));
-  if (0 < pv) cv = exp(lv / ((pu + 1) * (double)pv));
+  if (0 < pu && 0 != normalize) cu = exp(lu / ((pv + 1) * (double)pu));
+  if (0 < pv && 0 != normalize) cv = exp(lv / ((pu + 1) * (double)pv));
   if (NULL != scale) {
     scale[0] = cu;
     scale[1] = cv;
@@ -3379,7 +3380,7 @@ static int raycasting_piece(const float points[], int pu, int pv, const float do
   const int b = (a + 1) % 3, c = (a + 2) % 3;
   double lo[3], hi[3], m[3], tol = eps, nu, nv;
   int result;
-  raycasting_net(net, points, pu, pv, domain, NULL);
+  raycasting_net(net, points, pu, pv, domain, 1, NULL);
   result = raycasting_curvature(net, pu, pv, lo, hi, m);
   if (EXIT_SUCCESS == result && 0 < pixel) { /* least distance of the box to the orbit: along the up axis, radially */
     const double h = LIBXS_MAX(LIBXS_MAX(lo[a] - ha, ha - hi[a]), 0);
@@ -3702,6 +3703,8 @@ int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scen
     bins->spare.offset = (int*)malloc(sizeof(int) * (bins->ntiles_x * bins->ntiles_y * bins->nversions + 1));
     bins->trim = (int*)calloc(RAYCASTING_TRIM * (size_t)LIBXS_MAX(ncandidates, 1), sizeof(int));
     bins->tmap = (float*)calloc(RAYCASTING_TMAP * (size_t)LIBXS_MAX(ncandidates, 1), sizeof(float));
+    bins->shared = (int*)malloc(sizeof(int) * LIBXS_MAX(scene->npatches, 1));
+    if (NULL == bins->shared) result = EXIT_FAILURE;
     if (NULL == bins->domain || NULL == bins->patch || NULL == bins->nets || NULL == bins->first || NULL == bins->depth
         || NULL == bins->version || NULL == bins->bounds || NULL == bins->offset || NULL == bins->trim
         || NULL == bins->tmap || NULL == bins->spare.depth || NULL == bins->spare.bounds || NULL == bins->spare.offset)
@@ -3729,10 +3732,12 @@ int raycasting_bins_init(raycasting_bins_t* bins, const raycasting_scene_t* scen
         bins->version[k] = version;
         if (0 == k) bins->first[0] = 0;
         bins->first[k + 1] = bins->first[k] + size;
-        raycasting_net(
-          bins->nets + bins->first[k], scene->points + RAYCASTING_POINT * patch[0], patch[1], patch[2], domain, scale);
+        /* a patch of one candidate in a normalized scene: its net is its control points (stored once) */
+        raycasting_net(bins->nets + bins->first[k], scene->points + RAYCASTING_POINT * patch[0], patch[1], patch[2], domain,
+          1 != ns || 0 == scene->normalized, scale);
         if (0 < scene->trims[2 * p + 1]) result = raycasting_trimmed(bins, scene, p, k, scale, &keep);
         else memset(bins->trim + RAYCASTING_TRIM * k, 0, sizeof(int) * RAYCASTING_TRIM);
+        bins->shared[p] = ((1 == ns && 0 != scene->normalized && 0 != keep) ? k : -1);
         if (0 != keep) ++k; /* else trimmed away: dropped */
       }
     }
@@ -3912,6 +3917,7 @@ void raycasting_bins_release(raycasting_bins_t* bins)
     free(bins->trim);
     free(bins->tmap);
     free(bins->titems);
+    free(bins->shared);
     memset(bins, 0, sizeof(*bins));
   }
 }

@@ -99,6 +99,7 @@ typedef struct raycasting_scene_t {
   int npoints, npatches, nmaterials, ncurves, ncurvefloats, ntrimmed, ngaps, nattribs, maxattribs;
   int transparent; /* a patch's material lets light through */
   int up; /* axis that points up as the file suggests: 1 (y, Open Inventor), or 2 (z, converted from IGES) */
+  int normalized; /* patches normalized when read (raycasting_scene_load) */
   int maxpoints, maxpatches, maxmaterials, maxcurves, maxtcurve, maxtrims, maxtmaps;
   float lo[3], hi[3];
   /* ledger: surface of every patch (NurbsSurface or shape, in the order of the file), surfaces in the file, read
@@ -129,6 +130,7 @@ typedef struct raycasting_bins_t {
   int* bvhitems; /* candidates of the leaves */
   int bvhroot[RAYCASTING_MAXVERSIONS]; /* a tree per version (-1: none) */
   int nnodes, bvh; /* bvh: candidates by the trees instead of the tiles */
+  int* shared; /* per patch: its only candidate if that one's net is the patch's control points, else -1 */
   struct {
     float* depth;
     int *bounds, *offset, *items, nitems, maxitems;
@@ -190,12 +192,12 @@ void raycasting_camera(float frame[], const raycasting_scene_t* scene, double an
 
 /**
  * Net of the candidate domain[RAYCASTING_DOMAIN] of a patch (RAYCASTING_NETSIZE floats): its control
- * points (homogeneous) normalized like a patch (weights times cu^i cv^j such that the end weights
- * agree on average), then a cone (RAYCASTING_CONE) around the wedges of its derivatives P_u ^ P_v
+ * points (homogeneous), normalized like a patch unless normalize is zero (weights times cu^i cv^j such that the end
+ * weights agree on average), then a cone (RAYCASTING_CONE) around the wedges of its derivatives P_u ^ P_v
  * (six components, Bernstein coefficients of degree 2 pu - 1 by 2 pv - 1): det J = l.(P_u ^ P_v) of
  * a ray (Pluecker coordinates l) has the sign of l.a over the candidate where |l.a| > |l| sin. The factors (cu, cv) go into scale unless it is NULL.
  */
-void raycasting_net(float net[], const float points[], int pu, int pv, const float domain[], double scale[2]);
+void raycasting_net(float net[], const float points[], int pu, int pv, const float domain[], int normalize, double scale[2]);
 /* Highest degree of the patches in either direction. */
 int raycasting_scene_maxdeg(const raycasting_scene_t* scene);
 /**
