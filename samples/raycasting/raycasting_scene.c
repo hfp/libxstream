@@ -3193,6 +3193,50 @@ int raycasting_scene_maxdeg(const raycasting_scene_t* scene)
 }
 
 
+int raycasting_scene_stats(const raycasting_scene_t* scene, int stats[5])
+{
+  char* const mark = (char*)calloc((size_t)LIBXS_MAX(scene->nfile, 1), 1); /* bit 1: collapsed, 2: in space only */
+  const double extent = LIBXS_MAX(LIBXS_MAX(scene->hi[0] - scene->lo[0], scene->hi[1] - scene->lo[1]),
+    scene->hi[2] - scene->lo[2]);
+  int result = (NULL != mark ? EXIT_SUCCESS : EXIT_FAILURE), p, k;
+  for (k = 0; k < 5; ++k) stats[k] = 0;
+  for (p = 0; p < scene->npatches && EXIT_SUCCESS == result; ++p) {
+    const int* const patch = scene->patches + RAYCASTING_PATCH * p;
+    const int pu = patch[1], pv = patch[2], s = (NULL != scene->surface ? scene->surface[p] : -1);
+    const float* const q = scene->points + RAYCASTING_POINT * patch[0];
+    int rational = 0, kind = 0, e;
+    for (k = 1; k < (pu + 1) * (pv + 1); ++k) {
+      if (q[RAYCASTING_POINT * k + 3] != q[3]) rational = 1;
+    }
+    for (e = 0; e < 4; ++e) { /* edges u = 0, u = 1, v = 0, v = 1: the first point against the others */
+      const int n = (2 > e ? pv : pu), first = (0 == e ? 0 : (1 == e ? pu : (2 == e ? 0 : pv * (pu + 1))));
+      const int step = (2 > e ? pu + 1 : 1);
+      int same = 1, near = 1, i, c;
+      for (i = 1; i <= n; ++i) {
+        const float* const a = q + RAYCASTING_POINT * first;
+        const float* const b = q + RAYCASTING_POINT * (first + i * step);
+        for (c = 0; c < RAYCASTING_POINT; ++c) if (a[c] != b[c]) same = 0;
+        for (c = 0; c < 3; ++c) { /* in space: x / w */
+          if (1E-6 * extent < fabs((double)a[c] / a[3] - (double)b[c] / b[3])) near = 0;
+        }
+      }
+      if (0 != same) kind |= 1;
+      else if (0 != near) kind |= 2;
+    }
+    stats[0] += rational;
+    if (0 != (kind & 1)) ++stats[1];
+    if (0 != (kind & 2)) ++stats[3];
+    if (0 <= s && s < scene->nfile) mark[s] = (char)(mark[s] | kind);
+  }
+  for (k = 0; k < scene->nfile && EXIT_SUCCESS == result; ++k) {
+    if (0 != (mark[k] & 1)) ++stats[2];
+    if (0 != (mark[k] & 2)) ++stats[4];
+  }
+  free(mark);
+  return result;
+}
+
+
 /* Versions of the kernel: a pair of degrees each (most candidates first), and any degrees if pairs remain. */
 static int raycasting_versions(raycasting_bins_t* bins, const raycasting_scene_t* scene, int maxversions)
 {

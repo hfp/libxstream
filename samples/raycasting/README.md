@@ -127,7 +127,9 @@ well. The last frame is written to
   but the parameters of their points change, hence Newton's starting points.
   The normalization undoes this, i.e., it needs `RAYCASTING_NORMALIZE=0`.
 - `RAYCASTING_CHECK=1`: renders every frame on the host as well, and fails if
-  more than 1% of the pixels differ. `RAYCASTING_CHECK=2` also compares with
+  more than 1% of the pixels differ. With solvers 1 and 2, it also reports how
+  the certified solver decided on the host (candidates, levels of halving).
+  `RAYCASTING_CHECK=2` also compares with
   the exact intersections: it reports the surface pixels Newton missed, the
   false ones, and the ones not at the nearest intersection (other), and marks
   them in the image (red, blue, yellow). `RAYCASTING_CHECK=3` also takes a

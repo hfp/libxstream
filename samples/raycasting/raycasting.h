@@ -53,6 +53,20 @@
 #define RAYCASTING_NETSIZE(PU, PV) (RAYCASTING_POINT * ((PU) + 1) * ((PV) + 1) + RAYCASTING_CONE)
 /* floats per pixel: t of the nearest intersection (negative: none), the work spent, and the patch (negative: none) */
 #define RAYCASTING_INFO 3
+/**
+ * Counters of the certificate in the host's reference (raycasting_cpu_tally): candidates solved, of which det J's
+ * sign the cone of the wedges decided, its coefficients, or none (mixed), pieces at the depth limit without a
+ * certificate, signs within their errors (RAYCASTING_RIGOROUS), then pieces per level of halving.
+ */
+#define RAYCASTING_TALLY_CAND 0
+#define RAYCASTING_TALLY_CONE 1
+#define RAYCASTING_TALLY_COEF 2
+#define RAYCASTING_TALLY_MIXED 3
+#define RAYCASTING_TALLY_LIMIT 4
+#define RAYCASTING_TALLY_SIGN 5
+#define RAYCASTING_TALLY_DEPTH 6
+#define RAYCASTING_TALLY_NDEPTH 24
+#define RAYCASTING_NTALLY (RAYCASTING_TALLY_DEPTH + RAYCASTING_TALLY_NDEPTH)
 /* most versions of the kernel (degrees of the candidates) per frame */
 #define RAYCASTING_MAXVERSIONS 16
 /* floats per trim piece before its control points (U, V, W): degree, least and largest u, v at both ends */
@@ -184,6 +198,12 @@ void raycasting_camera(float frame[], const raycasting_scene_t* scene, double an
 void raycasting_net(float net[], const float points[], int pu, int pv, const float domain[], double scale[2]);
 /* Highest degree of the patches in either direction. */
 int raycasting_scene_maxdeg(const raycasting_scene_t* scene);
+/**
+ * Statistics of the patches (stats[5]): rational ones (weights not all equal), ones with an edge collapsed to a point
+ * (homogeneous control points equal), the surfaces these belong to, ones with an edge collapsed in space only
+ * (unequal weights), and their surfaces.
+ */
+int raycasting_scene_stats(const raycasting_scene_t* scene, int stats[5]);
 
 /**
  * Splits every patch into nsub x nsub candidates (one if its degrees are 1 and 1); tiles are tile x tile pixels. A candidate that its
@@ -207,6 +227,10 @@ void raycasting_bins_release(raycasting_bins_t* bins);
  */
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
   const raycasting_bins_t* bins, const float frame[], int width, int height, int solver, int continuation);
+/* Adds the counters of the certificate of a solver state (NULL: none), the kernel's RAYCASTING_TALLY on the host. */
+void raycasting_cpu_add(const void* st);
+/* Sums of the counters of the certificate (RAYCASTING_NTALLY) over the reference's frames since the last reset. */
+void raycasting_cpu_tally(double tally[], int reset);
 /* The kernel's ray of a pixel (host). */
 void raycasting_cpu_ray(float eye[3], float dir[3], const float frame[], int x, int y);
 /**

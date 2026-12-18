@@ -800,6 +800,14 @@ int main(int argc, char* argv[])
       fprintf(text, ", %i unaccounted", scene.nfile - scene.nread - scene.nskipped - scene.nempty);
     }
     fprintf(text, "; shape nodes ignored: %s\n", 0 != scene.nignored ? scene.ignored : "none");
+    { /* patches: rational, and collapsed edges (equal homogeneous points, or in space only) */
+      int stats[5];
+      if (EXIT_SUCCESS == raycasting_scene_stats(&scene, stats)) {
+        fprintf(text, "patches: %i (%i rational, degrees up to %i), an edge collapsed: %i (%i surfaces), in space only:"
+          " %i (%i surfaces)\n", scene.npatches, stats[0], raycasting_scene_maxdeg(&scene), stats[1], stats[2], stats[3],
+          stats[4]);
+      }
+    }
     if (0 != scene.transparent && 1 == nroots) {
       fprintf(stderr, "WARN: \"%s\" has transparent materials (seen through with RAYCASTING_ROOTS=4)\n", filename);
     }
@@ -927,6 +935,19 @@ int main(int argc, char* argv[])
     if (NULL != ref) fprintf(text, " differing pixels=%i (%.2f%%)", ndiff, 100.0 * ndiff / npixels);
     if (0 < nredo) fprintf(text, " queue of %i tasks (%i frames again)", device.capacity, nredo);
     fprintf(text, "\n");
+    if (NULL != ref && 0 != solver) { /* the host's reference: decisions of the certificate, all frames */
+      double tally[RAYCASTING_NTALLY], ncand;
+      int k, last = RAYCASTING_TALLY_DEPTH;
+      raycasting_cpu_tally(tally, 0);
+      ncand = LIBXS_MAX(tally[RAYCASTING_TALLY_CAND], 1);
+      fprintf(text, "certificate: candidates=%.0f cone=%.1f%% coefficients=%.1f%% mixed=%.1f%% limit=%.0f signs=%.0f"
+        " pieces per level:", tally[RAYCASTING_TALLY_CAND], 100.0 * tally[RAYCASTING_TALLY_CONE] / ncand,
+        100.0 * tally[RAYCASTING_TALLY_COEF] / ncand, 100.0 * tally[RAYCASTING_TALLY_MIXED] / ncand,
+        tally[RAYCASTING_TALLY_LIMIT], tally[RAYCASTING_TALLY_SIGN]);
+      for (k = RAYCASTING_TALLY_DEPTH; k < RAYCASTING_NTALLY; ++k) if (0 < tally[k]) last = k;
+      for (k = RAYCASTING_TALLY_DEPTH; k <= last; ++k) fprintf(text, " %.0f", tally[k]);
+      fprintf(text, "\n");
+    }
     if (2 <= check) { /* percentages of the surface pixels, steps per pixel of all frames */
       const double n = LIBXS_MAX(counts[3], 1);
       const char* const name = (0 == solver ? "newton" : (1 == solver ? "certified" : "newton+certified"));

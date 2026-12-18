@@ -15,9 +15,43 @@
 # define BEZIER_MAXDEG RAYCASTING_DEGLIMIT
 #endif
 
+/* counters of the certificate: summed per pixel (raycasting_cpu_add) */
+#if !defined(RAYCASTING_TALLY)
+# define RAYCASTING_TALLY(ST) raycasting_cpu_add(ST)
+#endif
+
 #include <libxstream/opencl/libxstream_cpu_begin.h>
 #include "kernels/raycasting.cl"
 #include <libxstream/opencl/libxstream_cpu_end.h>
+
+static double raycasting_cpu_sums[RAYCASTING_NTALLY];
+
+
+void raycasting_cpu_add(const void* st)
+{
+  if (NULL != st) {
+    const int* const tally = ((const raycasting_solve_t*)st)->tally;
+    int k;
+    for (k = 0; k < RAYCASTING_NTALLY; ++k) {
+      if (0 != tally[k]) {
+#if defined(_OPENMP)
+#       pragma omp atomic
+#endif
+        raycasting_cpu_sums[k] += tally[k];
+      }
+    }
+  }
+}
+
+
+void raycasting_cpu_tally(double tally[], int reset)
+{
+  int k;
+  for (k = 0; k < RAYCASTING_NTALLY; ++k) {
+    if (NULL != tally) tally[k] = raycasting_cpu_sums[k];
+    if (0 != reset) raycasting_cpu_sums[k] = 0;
+  }
+}
 
 
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,

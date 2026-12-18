@@ -191,6 +191,14 @@
 # define RAYCASTING_R(ST, I) ((ST)->ray[I])
 # define RAYCASTING_SLOT(ST, R, LID) (void)(LID)
 #endif
+/* counters of the certificate where the host asks for them (RAYCASTING_TALLY), nothing on a device */
+#if defined(RAYCASTING_TALLY)
+# define RAYCASTING_COUNT(ST, I) ++(ST)->tally[I]
+# define RAYCASTING_SUM(ST) RAYCASTING_TALLY(ST)
+#else
+# define RAYCASTING_COUNT(ST, I) (void)0
+# define RAYCASTING_SUM(ST) (void)0
+#endif
 /**
  * Ray of the certified solver in ray space: planes (n1, d[0]) and (n2, d[1]), and the direction
  * with d[2] = -dir.eye, i.e., f3 = dir.X + d[2] W is t |dir|^2 W. The Pluecker coordinates l of
@@ -214,6 +222,9 @@ typedef struct raycasting_solve_t {
   global const int *tcurve, *titems, *trim;
   global const float* tmap;
   int cand;
+#if defined(RAYCASTING_TALLY)
+  int tally[RAYCASTING_NTALLY]; /* RAYCASTING_TALLY_*, raycasting.h */
+#endif
 #if (1 < RAYCASTING_ROOTS)
   float rt[RAYCASTING_ROOTS], ru[RAYCASTING_ROOTS], rv[RAYCASTING_ROOTS]; /* roots in order */
   int rc[RAYCASTING_ROOTS], nroots, nkept; /* candidate of a root, roots wanted (one: t only), and kept */
@@ -1422,7 +1433,10 @@ inline int raycasting_leaf(raycasting_solve_t* st, const float* g, int dirn, con
         raycasting_edge(g, pu, pv, dirn, w, 2, 0, hh);
         h1 = bezier_value(hh, nb, bm);
 #if defined(RAYCASTING_RIGOROUS)
-        if (bp < bc && !(eh < fabs(h0) && eh < fabs(h1))) ++st->unresolved; /* a sign within its error */
+        if (bp < bc && !(eh < fabs(h0) && eh < fabs(h1))) { /* a sign within its error */
+          ++st->unresolved;
+          RAYCASTING_COUNT(st, RAYCASTING_TALLY_SIGN);
+        }
 #endif
         if (bp < bc && !(0.0f < h0 * h1)) { /* the section crosses the piece over (bp, bc) */
           float bt = bc, at = ac, mt = mc; /* a turning point of mu, if any */
@@ -1443,7 +1457,10 @@ inline int raycasting_leaf(raycasting_solve_t* st, const float* g, int dirn, con
             const float b1 = (0 == s && 3 == np ? bt : bc), a1 = (0 == s && 3 == np ? at : ac);
             const float u1 = (0 == s && 3 == np ? mt : mc);
 #if defined(RAYCASTING_RIGOROUS)
-            if ((0 == s || 3 == np) && !(eh < fabs(u0) && eh < fabs(u1))) ++st->unresolved; /* within its error */
+            if ((0 == s || 3 == np) && !(eh < fabs(u0) && eh < fabs(u1))) { /* within its error */
+              ++st->unresolved;
+              RAYCASTING_COUNT(st, RAYCASTING_TALLY_SIGN);
+            }
 #endif
             if ((0 == s || 3 == np) && !(0.0f < u0 * u1)) {
               if (0 == raycasting_arcroot(st, g, dirn, w, b0, a0, u0, b1, a1, u1)) result = 0;
@@ -1490,6 +1507,9 @@ inline void raycasting_solve_init(raycasting_solve_t* st, const float* eye, cons
   st->tmin = tmin;
   st->t = st->u = st->v = -1.0f;
   st->nodes = st->nevals = st->unresolved = st->cand = 0;
+#if defined(RAYCASTING_TALLY)
+  memset(st->tally, 0, sizeof(st->tally));
+#endif
   st->curves = st->tmap = 0;
   st->tcurve = st->titems = st->trim = 0;
 #if (1 < RAYCASTING_ROOTS)
@@ -1615,11 +1635,15 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
     const float lb = RAYCASTING_LNORM(st) * cone[6];
 #endif
     jsign = (lb < la ? 1 : (-lb > la ? -1 : raycasting_signj(st, g)));
+    RAYCASTING_COUNT(st, RAYCASTING_TALLY_CAND);
+    RAYCASTING_COUNT(st, (lb < la || -lb > la) ? RAYCASTING_TALLY_CONE
+      : (0 != jsign ? RAYCASTING_TALLY_COEF : RAYCASTING_TALLY_MIXED));
   }
   raycasting_domain(iu, iv, nu, nv, st->dom);
   while (0 != active) {
     int split = 0, mixed = 0;
     ++st->nodes;
+    RAYCASTING_COUNT(st, RAYCASTING_TALLY_DEPTH + min(level, RAYCASTING_TALLY_NDEPTH - 1)); /* pieces per level */
     if (0 == raycasting_onesign(g, 0, pu, pv, RAYCASTING_E(st, 0))
       && 0 == raycasting_onesign(g, 1, pu, pv, RAYCASTING_E(st, 1)))
     {
@@ -1639,12 +1663,18 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
             const int solved = raycasting_leaf(st, g, dirn, w, 0);
 #endif
             if (0 != sign && 0 == solved && RAYCASTING_SPLITS > level) split = 1; /* an arc's Newton left its bracket */
-            else if (0 == sign || 0 == solved) ++st->unresolved;
+            else if (0 == sign || 0 == solved) {
+              ++st->unresolved;
+              if (0 == sign) RAYCASTING_COUNT(st, RAYCASTING_TALLY_LIMIT);
+            }
           }
           else split = mixed = 1;
         }
         else if (RAYCASTING_SPLITS > level) split = 1;
-        else ++st->unresolved;
+        else {
+          ++st->unresolved;
+          RAYCASTING_COUNT(st, RAYCASTING_TALLY_LIMIT);
+        }
       }
     }
     if (0 != split) { /* halves along u or v: the fewer so far (u first), or across det J's change if it is mixed */
@@ -1924,6 +1954,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
         }
       }
       nsteps += (float)count + (2 == RAYCASTING_SOLVE(solver) ? (float)st.nodes : 0.0f);
+      RAYCASTING_SUM(2 == RAYCASTING_SOLVE(solver) ? &st : NULL);
     }
     if (1 == RAYCASTING_SOLVE(solver)) { /* certified: (u, v) of the nearest root within its candidate */
       raycasting_solve_t st;
@@ -1995,6 +2026,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
       }
 #endif
       nsteps += (float)st.nodes;
+      RAYCASTING_SUM(&st);
     }
     info[3 * i + 0] = (0 <= best ? tbest : -1.0f);
     info[3 * i + 1] = nsteps;
