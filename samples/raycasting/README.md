@@ -146,6 +146,13 @@ well. The last frame is written to
 - `RAYCASTING_HARVEST_ALL=1`: harvests every pixel instead, a case per patch
   among the candidates of the pixel's tile (to measure the work per pixel).
   The replay skips the cases that agree.
+- `RAYCASTING_TRIANGLES="0.1% 0.5px"`: the triangles a tessellation within
+  each tolerance needs, an upper bound from uniform grids per patch (Filip et
+  al., rational patches included), with their vertices and memory (positions,
+  normals, 32-bit indices). A tolerance is in the scene's units, in percent of
+  its diagonal (`%`), or in pixels of the image at a patch's least distance to
+  the camera over the frames (`px`). The patches are counted untrimmed. The
+  memory the scene takes on the device is printed in any case.
 
 ## Bench
 

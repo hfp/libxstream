@@ -50,6 +50,7 @@ typedef struct raycasting_device_t {
   void* layers; /* roots in order per pixel (RAYCASTING_ROOTS) */
   void *corner, *attribs; /* corner attributes of the patches (normals, colors) */
   size_t maxitems;
+  size_t nbytes; /* scene and candidates as uploaded (raycasting_put) */
   int capacity;
 } raycasting_device_t;
 
@@ -166,12 +167,13 @@ static void raycasting_kernels_release(libxs_registry_t* registry)
 }
 
 
-/* Allocates device memory and copies size bytes of host into it. */
-static int raycasting_put(void** dev, const void* host, size_t size, libxstream_stream_t* stream);
-static int raycasting_put(void** dev, const void* host, size_t size, libxstream_stream_t* stream)
+/* Allocates device memory and copies size bytes of host into it; adds the size to nbytes. */
+static int raycasting_put(void** dev, const void* host, size_t size, size_t* nbytes, libxstream_stream_t* stream);
+static int raycasting_put(void** dev, const void* host, size_t size, size_t* nbytes, libxstream_stream_t* stream)
 {
   int result = libxstream_mem_allocate(dev, size);
   if (EXIT_SUCCESS == result) result = libxstream_mem_copy_h2d(host, *dev, size, stream);
+  if (EXIT_SUCCESS == result) *nbytes += size;
   return result;
 }
 
@@ -184,74 +186,79 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
 {
   const size_t ntiles = (size_t)bins->ntiles_x * bins->ntiles_y;
   int result = raycasting_put(
-    &device->points, scene->points, sizeof(float) * RAYCASTING_POINT * scene->npoints, stream);
+    &device->points, scene->points, sizeof(float) * RAYCASTING_POINT * scene->npoints, &device->nbytes, stream);
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(
-      &device->patches, scene->patches, sizeof(int) * RAYCASTING_PATCH * scene->npatches, stream);
+      &device->patches, scene->patches, sizeof(int) * RAYCASTING_PATCH * scene->npatches, &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(
-      &device->materials, scene->materials, sizeof(float) * RAYCASTING_MATERIAL * scene->nmaterials, stream);
+      &device->materials, scene->materials, sizeof(float) * RAYCASTING_MATERIAL * scene->nmaterials, &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
-    result = raycasting_put(&device->corner, scene->corner, sizeof(int) * scene->npatches, stream);
+    result = raycasting_put(&device->corner, scene->corner, sizeof(int) * scene->npatches, &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
     const float none = 0;
     result = raycasting_put(&device->attribs, 0 < scene->nattribs ? scene->attribs : &none,
-      sizeof(float) * LIBXS_MAX(scene->nattribs, 1), stream);
+      sizeof(float) * LIBXS_MAX(scene->nattribs, 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(
-      &device->domain, bins->domain, sizeof(float) * RAYCASTING_DOMAIN * bins->ncandidates, stream);
+      &device->domain, bins->domain, sizeof(float) * RAYCASTING_DOMAIN * bins->ncandidates, &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
-    result = raycasting_put(&device->patch, bins->patch, sizeof(int) * bins->ncandidates, stream);
+    result = raycasting_put(&device->patch, bins->patch, sizeof(int) * bins->ncandidates, &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(
-      &device->nets, bins->nets, sizeof(float) * LIBXS_MAX(bins->first[bins->ncandidates], 1), stream);
+      &device->nets, bins->nets, sizeof(float) * LIBXS_MAX(bins->first[bins->ncandidates], 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
-    result = raycasting_put(&device->first, bins->first, sizeof(int) * (bins->ncandidates + 1), stream);
+    result = raycasting_put(&device->first, bins->first, sizeof(int) * (bins->ncandidates + 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
-    result = raycasting_put(&device->versions, bins->version, sizeof(int) * LIBXS_MAX(bins->ncandidates, 1), stream);
+    result = raycasting_put(&device->versions, bins->version,
+      sizeof(int) * LIBXS_MAX(bins->ncandidates, 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) { /* trimming: buffers also without trim curves (the kernel needs them) */
     const float none = 0;
     result = raycasting_put(&device->curves, 0 < scene->ncurves ? scene->curves : &none,
-      sizeof(float) * LIBXS_MAX(scene->ncurvefloats, 1), stream);
+      sizeof(float) * LIBXS_MAX(scene->ncurvefloats, 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
     const int none = 0;
     result = raycasting_put(&device->tcurve, 0 < scene->ncurves ? scene->tcurve : &none,
-      sizeof(int) * (0 < scene->ncurves ? scene->ncurves + 1 : 1), stream);
+      sizeof(int) * (0 < scene->ncurves ? scene->ncurves + 1 : 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
     const int none = 0;
     result = raycasting_put(&device->titems, 0 < bins->ntitems ? bins->titems : &none,
-      sizeof(int) * LIBXS_MAX(bins->ntitems, 1), stream);
+      sizeof(int) * LIBXS_MAX(bins->ntitems, 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(
-      &device->trim, bins->trim, sizeof(int) * RAYCASTING_TRIM * LIBXS_MAX(bins->ncandidates, 1), stream);
+      &device->trim, bins->trim, sizeof(int) * RAYCASTING_TRIM * LIBXS_MAX(bins->ncandidates, 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(
-      &device->tmap, bins->tmap, sizeof(float) * RAYCASTING_TMAP * LIBXS_MAX(bins->ncandidates, 1), stream);
+      &device->tmap, bins->tmap, sizeof(float) * RAYCASTING_TMAP * LIBXS_MAX(bins->ncandidates, 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
-    result = raycasting_put(&device->box, bins->box, sizeof(float) * RAYCASTING_BOX * LIBXS_MAX(bins->ncandidates, 1), stream);
+    result = raycasting_put(&device->box, bins->box,
+      sizeof(float) * RAYCASTING_BOX * LIBXS_MAX(bins->ncandidates, 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
-    result = raycasting_put(&device->bvhbox, bins->bvhbox, sizeof(float) * RAYCASTING_BOX * LIBXS_MAX(bins->nnodes, 1), stream);
+    result = raycasting_put(&device->bvhbox, bins->bvhbox,
+      sizeof(float) * RAYCASTING_BOX * LIBXS_MAX(bins->nnodes, 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
-    result = raycasting_put(&device->bvhnode, bins->bvhnode, sizeof(int) * RAYCASTING_NODE * LIBXS_MAX(bins->nnodes, 1), stream);
+    result = raycasting_put(&device->bvhnode, bins->bvhnode,
+      sizeof(int) * RAYCASTING_NODE * LIBXS_MAX(bins->nnodes, 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
-    result = raycasting_put(&device->bvhitems, bins->bvhitems, sizeof(int) * LIBXS_MAX(bins->ncandidates, 1), stream);
+    result = raycasting_put(&device->bvhitems, bins->bvhitems,
+      sizeof(int) * LIBXS_MAX(bins->ncandidates, 1), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
     result = libxstream_mem_allocate(&device->depth, sizeof(float) * LIBXS_MAX(bins->ncandidates, 1));
@@ -645,6 +652,46 @@ static int raycasting_show(const unsigned char image[], const size_t size[2], co
 }
 
 
+/**
+ * Triangles a tessellation of the scene needs per tolerance of a list (raycasting_scene_triangles): in the scene's
+ * units, in percent of its diagonal (suffix %), or in pixels of an image of the given height (suffix px).
+ */
+static int raycasting_triangles(FILE* text, const raycasting_scene_t* scene, const char list[], int up, int height);
+static int raycasting_triangles(FILE* text, const raycasting_scene_t* scene, const char list[], int up, int height)
+{
+  char buffer[256], *token;
+  double diagonal = 0;
+  int result = (NULL != list && sizeof(buffer) > strlen(list) ? EXIT_SUCCESS : EXIT_FAILURE), i;
+  for (i = 0; i < 3; ++i) diagonal += (scene->hi[i] - scene->lo[i]) * (scene->hi[i] - scene->lo[i]);
+  diagonal = sqrt(diagonal);
+  if (EXIT_SUCCESS == result) {
+    strcpy(buffer, list);
+    token = strtok(buffer, " ,;");
+  }
+  else token = NULL;
+  for (; NULL != token && EXIT_SUCCESS == result; token = strtok(NULL, " ,;")) {
+    char* end = NULL;
+    const double value = strtod(token, &end);
+    const int px = (0 == strcmp(end, "px")), percent = (0 == strcmp(end, "%"));
+    double counts[3];
+    if (end != token && (0 != px || 0 != percent || '\0' == *end)) {
+      result = raycasting_scene_triangles(scene, 0 != percent ? (value * 0.01 * diagonal) : value, up,
+        0 != px ? height : 0, counts);
+    }
+    else result = EXIT_FAILURE;
+    if (EXIT_SUCCESS == result) {
+      fprintf(text, "triangles at %s (%g of a diagonal of %g): %.0f, %.0f vertices, %.2f MB (positions, normals, indices)",
+        token, 0 != px ? 0 : ((0 != percent ? value * 0.01 * diagonal : value) / diagonal), diagonal, counts[0], counts[1],
+        (24 * counts[1] + 12 * counts[0]) / 1048576.0);
+      if (0 < counts[2]) fprintf(text, ", %.0f patches not counted", counts[2]);
+      fprintf(text, "\n");
+    }
+    else fprintf(stderr, "ERROR: RAYCASTING_TRIANGLES=\"%s\" has no tolerance \"%s\"\n", list, token);
+  }
+  return result;
+}
+
+
 int main(int argc, char* argv[])
 {
   /* arguments and their defaults: scene, image width and height, frames (orbit), sub-patches per side */
@@ -813,6 +860,11 @@ int main(int argc, char* argv[])
           " %i (%i surfaces)\n", scene.npatches, stats[0], raycasting_scene_maxdeg(&scene), stats[1], stats[2], stats[3],
           stats[4]);
       }
+    }
+    fprintf(text, "stored: %.2f MB on the device (nets and cones of the candidates: %.2f MB)\n", device.nbytes / 1048576.0,
+      sizeof(float) * bins.first[bins.ncandidates] / 1048576.0);
+    if (NULL != getenv("RAYCASTING_TRIANGLES")) {
+      result = raycasting_triangles(text, &scene, getenv("RAYCASTING_TRIANGLES"), up, reqh);
     }
     if (0 != scene.transparent && 1 == nroots) {
       fprintf(stderr, "WARN: \"%s\" has transparent materials (seen through with RAYCASTING_ROOTS=4)\n", filename);

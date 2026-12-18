@@ -16,6 +16,13 @@
 #include <ctype.h>
 
 #define RAYCASTING_TOKEN 256
+/* field of view (vertical) and elevation of the camera (raycasting_camera), in degrees */
+#define RAYCASTING_FOV 40.0
+#define RAYCASTING_ELEVATION 20.0
+/* least distance of the camera to the scene: its bounding sphere times this, at the edge of the view */
+#define RAYCASTING_ORBIT 1.05
+/* levels of quarters a triangle count tries (raycasting_scene_triangles); more change no count of the test scenes */
+#define RAYCASTING_TRIDEPTH 4
 #define RAYCASTING_DEPTH 64
 /* triangle of a mesh is degenerate if its area is below this (relative to its longest edge squared) */
 #define RAYCASTING_SLIVER 1E-12
@@ -3021,7 +3028,7 @@ int raycasting_scene_kept(const raycasting_scene_t* scene, int p, double u, doub
 
 void raycasting_camera(float frame[], const raycasting_scene_t* scene, double angle, int up, int width, int height)
 {
-  const double fov = 40.0 * M_PI / 180.0, elevation = 20.0 * M_PI / 180.0;
+  const double fov = RAYCASTING_FOV * M_PI / 180.0, elevation = RAYCASTING_ELEVATION * M_PI / 180.0;
   const double t = tan(0.5 * fov), aspect = (double)width / height;
   const int a = (up % 3 + 3) % 3, b = (a + 1) % 3, c = (a + 2) % 3;
   double center[3], eye[3], fwd[3], right[3], vup[3], ext = 0, len;
@@ -3032,7 +3039,7 @@ void raycasting_camera(float frame[], const raycasting_scene_t* scene, double an
     ext += d * d;
   }
   ext = 0.5 * sqrt(ext); /* radius of the bounding sphere */
-  len = 1.05 * ext / sin(0.5 * fov);
+  len = RAYCASTING_ORBIT * ext / sin(0.5 * fov);
   eye[a] = center[a] + len * sin(elevation);
   eye[b] = center[b] + len * cos(elevation) * sin(angle);
   eye[c] = center[c] + len * cos(elevation) * cos(angle);
@@ -3233,6 +3240,213 @@ int raycasting_scene_stats(const raycasting_scene_t* scene, int stats[5])
     if (0 != (mark[k] & 2)) ++stats[4];
   }
   free(mark);
+  return result;
+}
+
+
+/**
+ * Least nu x nv (product) such that (muu / nu^2 + 2 muv / (nu nv) + mvv / nv^2) / 8 <= eps; returns nu * nv. For a
+ * given nu, the least nv follows from the quadratic in 1 / nv; nu grows until no nv can make the product smaller.
+ */
+static double raycasting_grid(double muu, double muv, double mvv, double eps, double* nu, double* nv);
+static double raycasting_grid(double muu, double muv, double mvv, double eps, double* nu, double* nv)
+{
+  const double nvmin = LIBXS_MAX(ceil(sqrt(mvv / (8 * eps))), 1);
+  double best = -1, u = LIBXS_MAX(ceil(sqrt(muu / (8 * eps))), 1);
+  *nu = *nv = 1;
+  for (; best < 0 || u * nvmin < best; ++u) {
+    const double c = eps - muu / (8 * u * u); /* left for the other terms */
+    if (0 < c) {
+      const double a = mvv / 8, b = muv / (4 * u), d = b + sqrt(b * b + 4 * a * c);
+      const double v = (0 < d ? LIBXS_MAX(ceil(d / (2 * c) * (1 - 1E-12)), 1) : 1); /* 1 / x of the root x */
+      if (best < 0 || u * v < best) {
+        best = u * v;
+        *nu = u;
+        *nv = v;
+      }
+    }
+  }
+  return best;
+}
+
+
+/**
+ * Bounds of the second derivatives of a patch (m: uu, uv, vv) in space, rational or not, and the box of its control
+ * points (lo, hi); x = X / w with X = w (x - c): x_u = (X_u - w_u (x - c)) / w, and x_uu, x_uv likewise, where
+ * |x - c| <= r (hull) and w >= wmin. Fails for weights not all positive.
+ */
+static int raycasting_curvature(const float q[], int pu, int pv, double lo[3], double hi[3], double m[3]);
+static int raycasting_curvature(const float q[], int pu, int pv, double lo[3], double hi[3], double m[3])
+{
+  const int n = (pu + 1) * (pv + 1);
+  double mid[3], r = 0, wmin = 1E300, su, sv;
+  double du[2] = {0, 0}, dv[2] = {0, 0}, duu[2] = {0, 0}, dvv[2] = {0, 0}, duv[2] = {0, 0}; /* of X - c w, and w */
+  int result = EXIT_SUCCESS, i, j, k;
+  for (i = 0; i < 3; ++i) {
+    lo[i] = 1E300;
+    hi[i] = -1E300;
+  }
+  for (k = 0; k < n && EXIT_SUCCESS == result; ++k) {
+    const double w = q[RAYCASTING_POINT * k + 3];
+    if (0 < w) {
+      for (i = 0; i < 3; ++i) {
+        const double x = q[RAYCASTING_POINT * k + i] / w;
+        lo[i] = LIBXS_MIN(lo[i], x);
+        hi[i] = LIBXS_MAX(hi[i], x);
+      }
+      wmin = LIBXS_MIN(wmin, w);
+    }
+    else result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result) {
+    for (i = 0; i < 3; ++i) mid[i] = 0.5 * (lo[i] + hi[i]);
+    for (k = 0; k < n; ++k) {
+      const double w = q[RAYCASTING_POINT * k + 3];
+      double d2 = 0;
+      for (i = 0; i < 3; ++i) d2 += (q[RAYCASTING_POINT * k + i] / w - mid[i]) * (q[RAYCASTING_POINT * k + i] / w - mid[i]);
+      r = LIBXS_MAX(r, sqrt(d2));
+    }
+    for (j = 0; j <= pv; ++j) { /* largest differences of the net of (X - c w, w) */
+      for (k = 0; k <= pu; ++k) {
+        /* points (k, j), (k + 1, j), (k + 2, j), (k, j + 1), (k, j + 2), (k + 1, j + 1); differences du, duu, dv, dvv, duv */
+        static const double cf[5][4] = {{-1, 1, 0, 0}, {1, -2, 1, 0}, {-1, 1, 0, 0}, {1, -2, 1, 0}, {1, -1, -1, 1}};
+        static const int at[5][4] = {{0, 1, 0, 0}, {0, 1, 2, 0}, {0, 3, 0, 0}, {0, 3, 4, 0}, {0, 1, 3, 5}};
+        int o[6], ok[5], t, c;
+        double* dst[5];
+        o[0] = k + (pu + 1) * j;
+        o[1] = o[0] + 1;
+        o[2] = o[0] + 2;
+        o[3] = o[0] + pu + 1;
+        o[4] = o[0] + 2 * (pu + 1);
+        o[5] = o[3] + 1;
+        ok[0] = (k + 1 <= pu);
+        ok[1] = (k + 2 <= pu);
+        ok[2] = (j + 1 <= pv);
+        ok[3] = (j + 2 <= pv);
+        ok[4] = (0 != ok[0] && 0 != ok[2]);
+        dst[0] = du;
+        dst[1] = duu;
+        dst[2] = dv;
+        dst[3] = dvv;
+        dst[4] = duv;
+        for (t = 0; t < 5; ++t) {
+          if (0 != ok[t]) {
+            double y[4] = {0, 0, 0, 0};
+            for (c = 0; c < 4; ++c) {
+              if (0 != cf[t][c]) {
+                const float* const x = q + RAYCASTING_POINT * o[at[t][c]];
+                for (i = 0; i < 3; ++i) y[i] += cf[t][c] * (x[i] - mid[i] * x[3]);
+                y[3] += cf[t][c] * x[3];
+              }
+            }
+            dst[t][0] = LIBXS_MAX(dst[t][0], sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]));
+            dst[t][1] = LIBXS_MAX(dst[t][1], fabs(y[3]));
+          }
+        }
+      }
+    }
+    for (i = 0; i < 2; ++i) { /* Bernstein: a derivative is within the degree(s) times the differences */
+      du[i] *= pu;
+      dv[i] *= pv;
+      duu[i] *= pu * (pu - 1);
+      dvv[i] *= pv * (pv - 1);
+      duv[i] *= pu * pv;
+    }
+    su = (du[0] + du[1] * r) / wmin;
+    sv = (dv[0] + dv[1] * r) / wmin;
+    m[0] = (duu[0] + 2 * du[1] * su + duu[1] * r) / wmin;
+    m[1] = (duv[0] + du[1] * sv + dv[1] * su + duv[1] * r) / wmin;
+    m[2] = (dvv[0] + 2 * dv[1] * sv + dvv[1] * r) / wmin;
+  }
+  return result;
+}
+
+
+/**
+ * Triangles and vertices (counts[2]) of a piece (domain) of a patch within the tolerance eps, or with pixel > 0, of eps
+ * pixels of that height per distance at the piece's least distance to the orbit (height ha along axis a, radius, about
+ * center): the least uniform grid of the piece, or of its quarters (depth more levels) if they take fewer triangles.
+ * Fails for weights not all positive or a piece on the orbit.
+ */
+static int raycasting_piece(const float points[], int pu, int pv, const float domain[], double eps, double pixel,
+  const double center[3], double ha, double radius, int a, int depth, double counts[2]);
+static int raycasting_piece(const float points[], int pu, int pv, const float domain[], double eps, double pixel,
+  const double center[3], double ha, double radius, int a, int depth, double counts[2])
+{
+  float net[RAYCASTING_NETSIZE(RAYCASTING_DEGLIMIT, RAYCASTING_DEGLIMIT)];
+  const int b = (a + 1) % 3, c = (a + 2) % 3;
+  double lo[3], hi[3], m[3], tol = eps, nu, nv;
+  int result;
+  raycasting_net(net, points, pu, pv, domain, NULL);
+  result = raycasting_curvature(net, pu, pv, lo, hi, m);
+  if (EXIT_SUCCESS == result && 0 < pixel) { /* least distance of the box to the orbit: along the up axis, radially */
+    const double h = LIBXS_MAX(LIBXS_MAX(lo[a] - ha, ha - hi[a]), 0);
+    const double x0 = lo[b] - center[b], x1 = hi[b] - center[b], y0 = lo[c] - center[c], y1 = hi[c] - center[c];
+    const double nx = (0 < x0 ? x0 : (0 > x1 ? x1 : 0)), ny = (0 < y0 ? y0 : (0 > y1 ? y1 : 0));
+    const double fx = LIBXS_MAX(fabs(x0), fabs(x1)), fy = LIBXS_MAX(fabs(y0), fabs(y1));
+    const double rmin = sqrt(nx * nx + ny * ny), rmax = sqrt(fx * fx + fy * fy);
+    const double dr = (radius < rmin ? rmin - radius : (rmax < radius ? radius - rmax : 0));
+    tol = eps * pixel * sqrt(h * h + dr * dr);
+    if (0 >= tol) result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result) {
+    raycasting_grid(m[0], m[1], m[2], tol, &nu, &nv);
+    counts[0] = 2 * nu * nv;
+    counts[1] = (nu + 1) * (nv + 1);
+    if (0 < depth && 1 < nu * nv) { /* quarters */
+      const float um = 0.5f * (domain[0] + domain[1]), vm = 0.5f * (domain[2] + domain[3]);
+      double sum[2] = {0, 0}, part[2];
+      int q;
+      for (q = 0; q < 4 && EXIT_SUCCESS == result; ++q) {
+        float sub[RAYCASTING_DOMAIN];
+        sub[0] = (0 == (q & 1) ? domain[0] : um);
+        sub[1] = (0 == (q & 1) ? um : domain[1]);
+        sub[2] = (0 == (q & 2) ? domain[2] : vm);
+        sub[3] = (0 == (q & 2) ? vm : domain[3]);
+        result = raycasting_piece(points, pu, pv, sub, eps, pixel, center, ha, radius, a, depth - 1, part);
+        sum[0] += part[0];
+        sum[1] += part[1];
+      }
+      if (EXIT_SUCCESS == result && sum[0] < counts[0]) {
+        counts[0] = sum[0];
+        counts[1] = sum[1];
+      }
+      result = EXIT_SUCCESS; /* the piece's own grid stands */
+    }
+  }
+  return result;
+}
+
+
+int raycasting_scene_triangles(const raycasting_scene_t* scene, double eps, int up, int height, double counts[3])
+{
+  const double fov = RAYCASTING_FOV * M_PI / 180.0, elevation = RAYCASTING_ELEVATION * M_PI / 180.0;
+  const int a = (up % 3 + 3) % 3;
+  double center[3], ext = 0, len, ha, radius, pixel;
+  int result = (0 < eps ? EXIT_SUCCESS : EXIT_FAILURE), p, i;
+  counts[0] = counts[1] = counts[2] = 0;
+  for (i = 0; i < 3; ++i) { /* orbit of the eye (raycasting_camera): height ha along the up axis, radius */
+    const double d = scene->hi[i] - scene->lo[i];
+    center[i] = 0.5 * (scene->hi[i] + scene->lo[i]);
+    ext += d * d;
+  }
+  ext = 0.5 * sqrt(ext);
+  len = RAYCASTING_ORBIT * ext / sin(0.5 * fov);
+  ha = center[a] + len * sin(elevation);
+  radius = len * cos(elevation);
+  pixel = (0 < height ? 2 * tan(0.5 * fov) / height : 0); /* a pixel's height per distance */
+  for (p = 0; p < scene->npatches && EXIT_SUCCESS == result; ++p) {
+    const int* const patch = scene->patches + RAYCASTING_PATCH * p;
+    const float domain[RAYCASTING_DOMAIN] = {0, 1, 0, 1};
+    double part[2];
+    if (EXIT_SUCCESS == raycasting_piece(scene->points + RAYCASTING_POINT * patch[0], patch[1], patch[2], domain, eps,
+                          pixel, center, ha, radius, a, RAYCASTING_TRIDEPTH, part))
+    {
+      counts[0] += part[0];
+      counts[1] += part[1];
+    }
+    else ++counts[2]; /* weights not all positive, or on the orbit */
+  }
   return result;
 }
 

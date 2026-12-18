@@ -204,6 +204,16 @@ int raycasting_scene_maxdeg(const raycasting_scene_t* scene);
  * (unequal weights), and their surfaces.
  */
 int raycasting_scene_stats(const raycasting_scene_t* scene, int stats[5]);
+/**
+ * Triangles a tessellation within a tolerance needs: per patch the least uniform grid of nu x nv quads (two triangles
+ * each) that the bound of Filip et al. keeps within eps, (Muu / nu^2 + 2 Muv / (nu nv) + Mvv / nv^2) / 8, with
+ * bounds of the second derivatives from the patch's net (rational or not), or such grids of its quarters, and so on
+ * (RAYCASTING_TRIDEPTH levels), where these take fewer triangles. The tolerance is eps in the scene's units,
+ * or with height > 0, eps pixels of an image of that height at the patch's least distance to the camera's orbit
+ * (raycasting_camera). Counts (counts[3]): triangles, vertices (shared within a patch), and patches not counted
+ * (weights not all positive).
+ */
+int raycasting_scene_triangles(const raycasting_scene_t* scene, double eps, int up, int height, double counts[3]);
 
 /**
  * Splits every patch into nsub x nsub candidates (one if its degrees are 1 and 1); tiles are tile x tile pixels. A candidate that its
