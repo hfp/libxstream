@@ -195,8 +195,9 @@ other polygons become triangles), `NurbsSurface` and `IndexedNurbsSurface`
 either direction, and the orientation of a loop does not matter. A ledger
 accounts for every surface of the file (read, lowered, skipped, or without
 patches), and names the shape nodes not read, e.g., curves or text. Binary
-Open Inventor can be converted, e.g., by `ivcat` of the Inventor clients. The
-replay ignores trim curves.
+Open Inventor can be converted, e.g., by `ivcat` of the Inventor clients, and
+the NURBS surfaces of an OpenGL Performer ASCII file (`.pfa`) with their trim
+curves by `pfa2iv.py file.pfa file.iv`. The replay ignores trim curves.
 
 ## Reference
 
