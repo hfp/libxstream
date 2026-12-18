@@ -105,7 +105,10 @@ well. The last frame is written to
   (built once, then taken from the driver's cache).
 - `RAYCASTING_DEFINES`: further flags to build the kernel, e.g.,
   `-DRAYCASTING_SPLITS=n` (levels of subdivision of the certified solver,
-  default 16).
+  default 16), `-DRAYCASTING_RIGOROUS` (the certified solvers decide only
+  beyond bounds of their rounding errors, which needs no particular compiler
+  flags; slower, and off by default), or `-DRAYCASTING_SLM=0` (keeps the state
+  of a ray in registers instead of local memory, which GPUs use by default).
 - `RAYCASTING_GRF=0`: leaves the registers per thread to the compiler; by
   default, Intel GPUs build the kernel with 128 registers (twice the threads),
   unless `LIBXSTREAM_BIGGRF` asks for more.
