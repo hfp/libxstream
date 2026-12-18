@@ -84,10 +84,16 @@ static const raycasting_kernels_t* raycasting_kernels(
   result = (const raycasting_kernels_t*)libxs_registry_get(registry, &key, sizeof(key), NULL);
   if (NULL == result) {
     raycasting_kernels_t kernels = {NULL, NULL, NULL, NULL, NULL};
-    char flags[LIBXSTREAM_BUFFERSIZE], degrees[64] = "";
+    char flags[LIBXSTREAM_BUFFERSIZE], degrees[64] = "", name[64];
     cl_program program = NULL;
     int nchars = (0 < pu ? LIBXS_SNPRINTF(degrees, sizeof(degrees), "-DRAYCASTING_PU=%i -DRAYCASTING_PV=%i", pu, pv) : 0);
     int ok = ((0 <= nchars && (int)sizeof(degrees) > nchars) ? EXIT_SUCCESS : EXIT_FAILURE);
+    if (EXIT_SUCCESS == ok) { /* name of the version, e.g., of the files LIBXSTREAM_DUMP writes */
+      nchars = (0 > solver ? LIBXS_SNPRINTF(name, sizeof(name), "raycasting_shade_m%i", key.maxdeg)
+             : (0 < pu ? LIBXS_SNPRINTF(name, sizeof(name), "raycasting_s%i_%ix%i_t%i_r%i", solver, pu, pv, trimmed, nroots)
+                       : LIBXS_SNPRINTF(name, sizeof(name), "raycasting_s%i_m%i_t%i_r%i", solver, key.maxdeg, trimmed, nroots)));
+      if (0 >= nchars || (int)sizeof(name) <= nchars) ok = EXIT_FAILURE;
+    }
     if (EXIT_SUCCESS == ok) {
       nchars = LIBXS_SNPRINTF(flags, sizeof(flags),
         "-DRAYCASTING_SOLVER=%i -DBEZIER_MAXDEG=%i -DRAYCASTING_TRIMMED=%i -DRAYCASTING_ROOTS=%i"
@@ -101,7 +107,7 @@ static const raycasting_kernels_t* raycasting_kernels(
       const libxstream_opencl_device_t* const devinfo = &libxstream_opencl_config.device;
       const int grf = (0 != devinfo->intel && CL_DEVICE_TYPE_GPU == devinfo->type && 0 == devinfo->biggrf)
                     ? libxs_getenv_int("RAYCASTING_GRF", 128) : 0;
-      ok = libxstream_opencl_program(0 /*source_kind*/, OPENCL_KERNELS_SOURCE_RAYCASTING, "raycasting", flags,
+      ok = libxstream_opencl_program(0 /*source_kind*/, OPENCL_KERNELS_SOURCE_RAYCASTING, name, flags,
         128 == grf ? "-cl-intel-128-GRF-per-thread" : NULL, NULL /*try*/, NULL /*try_ok*/, NULL /*exts*/, 0 /*nexts*/,
         &program);
     }
