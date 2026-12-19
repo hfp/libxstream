@@ -85,6 +85,8 @@
 #define RAYCASTING_LEAF 4
 /* ints per triangle of a mesh: vertices, and the patch it belongs to */
 #define RAYCASTING_TRIANGLE 4
+/* cells per direction of a patch's grid at most (raycasting_scene_grid): bounds of strongly rational patches */
+#define RAYCASTING_GRIDMAX 1024
 
 
 /* Bezier patches: control points stored row by row (u varies fastest), RAYCASTING_POINT each. */
@@ -226,7 +228,7 @@ int raycasting_scene_stats(const raycasting_scene_t* scene, int stats[5]);
  * (weights not all positive).
  */
 int raycasting_scene_triangles(const raycasting_scene_t* scene, double eps, int up, int height, double counts[3]);
-/* Grid of patch p within eps in the scene's units (raycasting_scene_triangles, no quarters): nu, nv. */
+/* Grid of patch p within eps in the scene's units (raycasting_scene_triangles, no quarters): nu, nv (RAYCASTING_GRIDMAX). */
 int raycasting_scene_grid(const raycasting_scene_t* scene, int p, double eps, int grid[2]);
 
 /**
@@ -294,7 +296,10 @@ double raycasting_ref_intersect(const float eye[3], const float dir[3], double t
  * positive are left out.
  */
 int raycasting_mesh_build(raycasting_mesh_t* mesh, const raycasting_scene_t* scene, double eps);
-/* Mesh of the least tolerance (mesh->eps) whose memory (raycasting_mesh_bytes) is within nbytes. */
+/**
+ * Mesh of the least tolerance (mesh->eps) whose memory (raycasting_mesh_bytes) is within nbytes; none (no triangles) if
+ * even the scene's diagonal as the tolerance takes more, e.g., bounds of strongly rational patches (RAYCASTING_GRIDMAX).
+ */
 int raycasting_mesh_fit(raycasting_mesh_t* mesh, const raycasting_scene_t* scene, double nbytes);
 /* Memory of a mesh without its tree: positions and normals of the vertices, and three indices per triangle. */
 double raycasting_mesh_bytes(const raycasting_mesh_t* mesh);

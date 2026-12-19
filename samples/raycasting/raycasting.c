@@ -860,7 +860,7 @@ int main(int argc, char* argv[])
    * other, and with the reference's surface, and relative depth deviation where both hit (sum, pixels) */
   raycasting_mesh_t mesh[RAYCASTING_NMESHES];
   double mfactor[RAYCASTING_NMESHES], mdepth[RAYCASTING_NMESHES][2];
-  int mcounts[RAYCASTING_NMESHES][4], nmeshes = 0, m;
+  int mcounts[RAYCASTING_NMESHES][4], nmeshes = 0, ndumped = 0, m;
   char* end = NULL;
   memset(&device, 0, sizeof(device));
   memset(&cases, 0, sizeof(cases));
@@ -1006,15 +1006,19 @@ int main(int argc, char* argv[])
     int i;
     for (i = 0; i < 3; ++i) diagonal += (double)(scene.hi[i] - scene.lo[i]) * (scene.hi[i] - scene.lo[i]);
     result = raycasting_mesh_fit(mesh + m, &scene, mfactor[m] * device.nbytes);
-    if (EXIT_SUCCESS == result) result = raycasting_mesh_tree(mesh + m);
-    if (EXIT_SUCCESS == result) {
+    if (EXIT_SUCCESS == result && 0 == mesh[m].ntriangles) { /* left out of the comparisons */
+      fprintf(text, "mesh x%g: none within %.2f MB (bounds of the patches too large)\n", mfactor[m],
+        mfactor[m] * device.nbytes / 1048576.0);
+    }
+    if (EXIT_SUCCESS == result && 0 < mesh[m].ntriangles) result = raycasting_mesh_tree(mesh + m);
+    if (EXIT_SUCCESS == result && 0 < mesh[m].ntriangles) {
       fprintf(text, "mesh x%g: eps=%.3g of the diagonal, %i triangles, %i vertices, %.2f MB (patches: %.2f MB)\n", mfactor[m],
         mesh[m].eps / LIBXS_MAX(sqrt(diagonal), 1E-30), mesh[m].ntriangles, mesh[m].nvertices,
         raycasting_mesh_bytes(mesh + m) / 1048576.0, device.nbytes / 1048576.0);
     }
-    if (EXIT_SUCCESS == result && NULL != getenv("RAYCASTING_MESHDUMP")) { /* for another renderer: mesh, depth of frame 0 */
+    if (EXIT_SUCCESS == result && 0 < mesh[m].ntriangles && NULL != getenv("RAYCASTING_MESHDUMP")) { /* mesh, depth */
       result = raycasting_meshdump(getenv("RAYCASTING_MESHDUMP"), mesh + m, mfactor[m], &scene,
-        mesh[m].eps / LIBXS_MAX(sqrt(diagonal), 1E-30), (double)device.nbytes, 0 == m ? nframes : 0, up, reqw, reqh);
+        mesh[m].eps / LIBXS_MAX(sqrt(diagonal), 1E-30), (double)device.nbytes, 0 == ndumped++ ? nframes : 0, up, reqw, reqh);
     }
   }
   if (EXIT_SUCCESS == result && 3 <= check) {
@@ -1114,8 +1118,8 @@ int main(int argc, char* argv[])
             }
           }
           for (m = 0; m < nmeshes && EXIT_SUCCESS == result; ++m) { /* meshes against the reference: the device's info reused */
-            result = raycasting_mesh_render(info, mesh + m, &scene, frame, width, height, 1);
-            for (i = 0; i < npixels && EXIT_SUCCESS == result; ++i) {
+            if (0 < mesh[m].ntriangles) result = raycasting_mesh_render(info, mesh + m, &scene, frame, width, height, 1);
+            for (i = 0; i < npixels && EXIT_SUCCESS == result && 0 < mesh[m].ntriangles; ++i) {
               const int kind = raycasting_cases_kind(info[RAYCASTING_INFO * i], aux[RAYCASTING_INFO * i]);
               const double tref = aux[RAYCASTING_INFO * i], t = info[RAYCASTING_INFO * i];
               if (0 <= tref) ++mcounts[m][3];
@@ -1176,7 +1180,7 @@ int main(int argc, char* argv[])
       fprintf(text, "outline: pixels=%.2f%% %s/pixel=%.1f inside=%.1f\n",
         100.0 * outline[0] / LIBXS_MAX(outline[0] + outline[2], 1), 0 == solver ? "steps" : "pieces",
         outline[1] / LIBXS_MAX(outline[0], 1), outline[3] / LIBXS_MAX(outline[2], 1));
-      for (m = 0; m < nmeshes; ++m) {
+      for (m = 0; m < nmeshes; ++m) if (0 < mesh[m].ntriangles) {
         const double nref = LIBXS_MAX(mcounts[m][3], 1);
         fprintf(text, "mesh x%g: missed=%.2f%% false=%.2f%% other=%.2f%% depth=%.2e\n", mfactor[m],
           100.0 * mcounts[m][0] / nref, 100.0 * mcounts[m][1] / nref, 100.0 * mcounts[m][2] / nref,

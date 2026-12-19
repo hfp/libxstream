@@ -3256,8 +3256,9 @@ static double raycasting_grid(double muu, double muv, double mvv, double eps, do
 {
   const double nvmin = LIBXS_MAX(ceil(sqrt(mvv / (8 * eps))), 1);
   double best = -1, u = LIBXS_MAX(ceil(sqrt(muu / (8 * eps))), 1);
+  const double ulimit = u + 65536; /* steps at most: a strongly rational patch's bound can ask for millions */
   *nu = *nv = 1;
-  for (; best < 0 || u * nvmin < best; ++u) {
+  for (; (best < 0 || u * nvmin < best) && u < ulimit; ++u) {
     const double c = eps - muu / (8 * u * u); /* left for the other terms */
     if (0 < c) {
       const double a = mvv / 8, b = muv / (4 * u), d = b + sqrt(b * b + 4 * a * c);
@@ -3427,8 +3428,8 @@ int raycasting_scene_grid(const raycasting_scene_t* scene, int p, double eps, in
   double lo[3], hi[3], m[3], nu = 1, nv = 1;
   const int result = raycasting_curvature(scene->points + RAYCASTING_POINT * patch[0], patch[1], patch[2], lo, hi, m);
   if (EXIT_SUCCESS == result) raycasting_grid(m[0], m[1], m[2], eps, &nu, &nv);
-  grid[0] = (int)nu;
-  grid[1] = (int)nv;
+  grid[0] = (int)LIBXS_MIN(nu, RAYCASTING_GRIDMAX); /* before the conversion: a bound may exceed any int */
+  grid[1] = (int)LIBXS_MIN(nv, RAYCASTING_GRIDMAX);
   return result;
 }
 

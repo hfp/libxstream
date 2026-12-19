@@ -442,20 +442,22 @@ int raycasting_mesh_fit(raycasting_mesh_t* mesh, const raycasting_scene_t* scene
   diag = sqrt(diag);
   lo = 1E-8 * diag;
   hi = diag;
-  for (i = 0; i < 48 && EXIT_SUCCESS == result; ++i) { /* least tolerance whose estimate fits (no shared vertices) */
+  raycasting_mesh_release(mesh);
+  if (EXIT_SUCCESS == result && raycasting_mesh_grids(grid, scene, hi) > nbytes) hi = 0; /* none fits */
+  for (i = 0; i < 48 && EXIT_SUCCESS == result && 0 < hi; ++i) { /* least tolerance whose estimate fits */
     const double mid = sqrt(lo * hi);
     if (raycasting_mesh_grids(grid, scene, mid) <= nbytes) hi = mid;
     else lo = mid;
   }
   free(grid);
   lo = hi / 16; /* the mesh shares vertices: it fits at a lesser tolerance than the estimate */
-  for (i = 0; i < 16 && EXIT_SUCCESS == result; ++i) {
+  for (i = 0; i < 16 && EXIT_SUCCESS == result && 0 < hi; ++i) {
     const double mid = sqrt(lo * hi);
     result = raycasting_mesh_build(mesh, scene, mid);
     if (EXIT_SUCCESS == result && raycasting_mesh_bytes(mesh) <= nbytes) best = hi = mid;
     else lo = mid;
   }
-  if (EXIT_SUCCESS == result) result = raycasting_mesh_build(mesh, scene, 0 < best ? best : hi);
+  if (EXIT_SUCCESS == result && 0 < hi) result = raycasting_mesh_build(mesh, scene, 0 < best ? best : hi);
   return result;
 }
 
