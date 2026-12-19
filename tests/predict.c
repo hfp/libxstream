@@ -271,11 +271,10 @@ static void* internal_predict_read(const char* dir, const char* name,
 static int internal_predict_check(const void* buffer, size_t size,
   const internal_predict_fixture_t* fixture)
 {
-  const char *const name = fixture->name;
   int result = EXIT_SUCCESS;
   libxs_predict_t* model = libxs_predict_load(buffer, size);
   if (NULL == model) {
-    FPRINTF(stderr, "ERROR: %s failed to load\n", name);
+    FPRINTF(stderr, "ERROR: %s failed to load\n", fixture->name);
     result = EXIT_FAILURE;
   }
   else {
@@ -293,20 +292,20 @@ static int internal_predict_check(const void* buffer, size_t size,
     }
     if (fixture->version != version) {
       FPRINTF(stderr, "ERROR: %s declares format version %u, expected %u\n",
-        name, (unsigned int)version, (unsigned int)fixture->version);
+        fixture->name, (unsigned int)version, (unsigned int)fixture->version);
       result = EXIT_FAILURE;
     }
     libxs_predict_query(model, &qinfo);
     /* a forest-only model (format version 2 on) carries no clusters */
     if (EXIT_SUCCESS == result && (0 >= qinfo.nentries || 0 > qinfo.nclusters)) {
       FPRINTF(stderr, "ERROR: %s reports %d entries in %d clusters\n",
-        name, qinfo.nentries, qinfo.nclusters);
+        fixture->name, qinfo.nentries, qinfo.nclusters);
       result = EXIT_FAILURE;
     }
     if (EXIT_SUCCESS == result
       && (EXIT_SUCCESS != libxs_predict_save(model, NULL, &rsize) || 0 == rsize))
     {
-      FPRINTF(stderr, "ERROR: %s save size query failed\n", name);
+      FPRINTF(stderr, "ERROR: %s save size query failed\n", fixture->name);
       result = EXIT_FAILURE;
     }
     if (EXIT_SUCCESS == result) {
@@ -327,7 +326,7 @@ static int internal_predict_check(const void* buffer, size_t size,
               const double delta = out1[j] - out2[j];
               if (delta > 1e-10 || delta < -1e-10) {
                 FPRINTF(stderr, "ERROR: %s migration mismatch at query %d"
-                  " output %d (%.6f vs %.6f)\n", name, i, j, out1[j], out2[j]);
+                  " output %d (%.6f vs %.6f)\n", fixture->name, i, j, out1[j], out2[j]);
                 result = EXIT_FAILURE;
               }
             }
@@ -335,7 +334,7 @@ static int internal_predict_check(const void* buffer, size_t size,
           libxs_predict_destroy(again);
         }
         else {
-          FPRINTF(stderr, "ERROR: %s failed to reload after save\n", name);
+          FPRINTF(stderr, "ERROR: %s failed to reload after save\n", fixture->name);
           result = EXIT_FAILURE;
         }
         if (EXIT_SUCCESS == result) {
@@ -343,7 +342,7 @@ static int internal_predict_check(const void* buffer, size_t size,
           ((unsigned char*)rbuf)[rsize / 2] ^= 0xFF;
           damaged = libxs_predict_load(rbuf, rsize);
           if (NULL != damaged) {
-            FPRINTF(stderr, "ERROR: %s loaded despite a damaged payload\n", name);
+            FPRINTF(stderr, "ERROR: %s loaded despite a damaged payload\n", fixture->name);
             libxs_predict_destroy(damaged);
             result = EXIT_FAILURE;
           }
