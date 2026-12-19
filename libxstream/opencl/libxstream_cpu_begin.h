@@ -268,17 +268,7 @@ LIBXS_PRAGMA_DIAG_OFF("-Wmaybe-uninitialized")
 #define LIBXSTREAM_CPU_GRID(N0, N1, N2) libxstream_cpu_grid(N0, N1, N2)
 
 /* Publish one work-item; the third dimension is degenerate. Survives _end.h. */
-#define LIBXSTREAM_CPU_WORKITEM(G0, G1, G2, L0, L1, S0, S1) do { \
-  libxstream_cpu_gid[0] = (G0); \
-  libxstream_cpu_gid[1] = (G1); \
-  libxstream_cpu_gid[2] = (G2); \
-  libxstream_cpu_lid[0] = (L0); \
-  libxstream_cpu_lid[1] = (L1); \
-  libxstream_cpu_lid[2] = 0; \
-  libxstream_cpu_lsz[0] = (S0); \
-  libxstream_cpu_lsz[1] = (S1); \
-  libxstream_cpu_lsz[2] = 1; \
-} while (0)
+#define LIBXSTREAM_CPU_WORKITEM(G0, G1, G2, L0, L1, S0, S1) libxstream_cpu_workitem(G0, G1, G2, L0, L1, S0, S1)
 
 #define barrier(FLAGS) libxstream_cpu_barrier()
 
@@ -307,8 +297,9 @@ static int libxstream_cpu_nwg[3];
 
 
 /**
- * A function rather than the assignments in the macro, because a launcher that
- * never asks for the grid would leave the state above unreferenced: the variable
+ * Functions rather than the assignments in the macros, because a launcher that
+ * never asks for the grid, or a translation unit that only calls device code
+ * without launching, would leave the state above unreferenced: the variable
  * would then draw an unused warning that a function does not, the bracket
  * exempting unused functions.
  */
@@ -317,6 +308,20 @@ static void libxstream_cpu_grid(int n0, int n1, int n2)
   libxstream_cpu_nwg[0] = n0;
   libxstream_cpu_nwg[1] = n1;
   libxstream_cpu_nwg[2] = n2;
+}
+
+
+static void libxstream_cpu_workitem(int g0, int g1, int g2, int l0, int l1, int s0, int s1)
+{
+  libxstream_cpu_gid[0] = g0;
+  libxstream_cpu_gid[1] = g1;
+  libxstream_cpu_gid[2] = g2;
+  libxstream_cpu_lid[0] = l0;
+  libxstream_cpu_lid[1] = l1;
+  libxstream_cpu_lid[2] = 0;
+  libxstream_cpu_lsz[0] = s0;
+  libxstream_cpu_lsz[1] = s1;
+  libxstream_cpu_lsz[2] = 1;
 }
 
 
