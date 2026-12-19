@@ -20,18 +20,31 @@
 enum { NINPUTS = 3, NOUTPUTS = 16, NQUERY = 64 };
 
 /**
- * Models saved by LIBXS 1.0.0 (format version 1), which the current loader must
- * keep reading (see predict.md). A round-trip test cannot cover this
- * because it only ever exercises the current writer. All carry 3 inputs and 16
- * outputs, hence share NINPUTS/NOUTPUTS with the model built below.
+ * Models saved by released versions of LIBXS (1.0.0 writes format version 1, 2.0.0
+ * writes version 2), which the current loader must keep reading (see predict.md).
+ * A round-trip test cannot cover this because it only ever exercises the current
+ * writer. All carry 3 inputs and 16 outputs, hence share NINPUTS/NOUTPUTS with
+ * the model built below.
  */
-static const char *const internal_predict_fixtures[] = {
-  "predict_v1_flat.bin",
-  "predict_v1_flat_c09.bin",
-  "predict_v1_flat_interp.bin",
-  "predict_v1_flat_rf.bin",
-  "predict_v1_hknn.bin",
-  "predict_v1_hknn_c09.bin"
+typedef struct internal_predict_fixture_t {
+  const char* name;
+  unsigned short version;
+} internal_predict_fixture_t;
+
+static const internal_predict_fixture_t internal_predict_fixtures[] = {
+  { "predict_v1_flat.bin", 1 },
+  { "predict_v1_flat_c09.bin", 1 },
+  { "predict_v1_flat_interp.bin", 1 },
+  { "predict_v1_flat_rf.bin", 1 },
+  { "predict_v1_hknn.bin", 1 },
+  { "predict_v1_hknn_c09.bin", 1 },
+  { "predict_v2_flat.bin", 2 },
+  { "predict_v2_flat_c09.bin", 2 },
+  { "predict_v2_flat_interp.bin", 2 },
+  { "predict_v2_flat_quantile.bin", 2 },
+  { "predict_v2_flat_rf.bin", 2 },
+  { "predict_v2_hknn.bin", 2 },
+  { "predict_v2_hknn_c09.bin", 2 }
 };
 
 /**
@@ -43,7 +56,8 @@ static const char *const internal_predict_dirs[] = { "", "tests/", "../tests/" }
 
 
 static void* internal_predict_read(const char* dir, const char* name, size_t* size);
-static int internal_predict_check(const void* buffer, size_t size, const char* name);
+static int internal_predict_check(const void* buffer, size_t size,
+  const internal_predict_fixture_t* fixture);
 static void internal_predict_bindir(const char* argv0, char* dir, size_t size);
 
 
@@ -193,11 +207,11 @@ int main(int argc, char* argv[])
     for (i = 0; i < nfixtures && EXIT_SUCCESS == result; ++i) {
       size_t size = 0;
       void* buffer = ('\0' != bindir[0])
-        ? internal_predict_read(bindir, internal_predict_fixtures[i], &size)
+        ? internal_predict_read(bindir, internal_predict_fixtures[i].name, &size)
         : NULL;
       for (d = 0; d < ndirs && NULL == buffer; ++d) {
         buffer = internal_predict_read(internal_predict_dirs[d],
-          internal_predict_fixtures[i], &size);
+          internal_predict_fixtures[i].name, &size);
       }
       /**
        * A missing fixture is not a failure: the files are large enough that a
@@ -205,7 +219,7 @@ int main(int argc, char* argv[])
        */
       if (NULL != buffer) {
         result = internal_predict_check(buffer, size,
-          internal_predict_fixtures[i]);
+          internal_predict_fixtures + i);
         ++nchecked;
         free(buffer);
       }
@@ -255,8 +269,9 @@ static void* internal_predict_read(const char* dir, const char* name,
  * damaged (the checksum introduced with format version 2).
  */
 static int internal_predict_check(const void* buffer, size_t size,
-  const char* name)
+  const internal_predict_fixture_t* fixture)
 {
+  const char *const name = fixture->name;
   int result = EXIT_SUCCESS;
   libxs_predict_t* model = libxs_predict_load(buffer, size);
   if (NULL == model) {
@@ -276,13 +291,14 @@ static int internal_predict_check(const void* buffer, size_t size,
     if (sizeof(version) + 4 <= size) {
       memcpy(&version, (const unsigned char*)buffer + 4, sizeof(version));
     }
-    if (1 != version) {
-      FPRINTF(stderr, "ERROR: %s declares format version %u, expected 1\n",
-        name, (unsigned int)version);
+    if (fixture->version != version) {
+      FPRINTF(stderr, "ERROR: %s declares format version %u, expected %u\n",
+        name, (unsigned int)version, (unsigned int)fixture->version);
       result = EXIT_FAILURE;
     }
     libxs_predict_query(model, &qinfo);
-    if (EXIT_SUCCESS == result && (0 >= qinfo.nentries || 0 >= qinfo.nclusters)) {
+    /* a forest-only model (format version 2 on) carries no clusters */
+    if (EXIT_SUCCESS == result && (0 >= qinfo.nentries || 0 > qinfo.nclusters)) {
       FPRINTF(stderr, "ERROR: %s reports %d entries in %d clusters\n",
         name, qinfo.nentries, qinfo.nclusters);
       result = EXIT_FAILURE;

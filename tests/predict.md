@@ -1,8 +1,9 @@
-# Predict Model Fixtures (Format Version 1)
+# Predict Model Fixtures (Format Versions 1 and 2)
 
-Reference `libxs_predict_save` output in the **v1.0.0** serialization format,
-kept so that `libxs_predict_load` can be tested against a released format it
-must keep reading. A round-trip test cannot cover this: it only ever exercises
+Reference `libxs_predict_save` output in the serialization formats of the
+**1.0.0** (version 1) and **2.0.0** (version 2) releases, kept so that
+`libxs_predict_load` can be tested against the released formats it must keep
+reading. A round-trip test cannot cover this: it only ever exercises
 the current writer.
 
 `libxs_predict.h` documents that files written by any released version load, so
@@ -17,21 +18,29 @@ current reader accepts.
 | `predict_v1_flat_rf.bin` | flat, `rf` | random-forest block (100 trees x 16 outputs) |
 | `predict_v1_hknn.bin` | hierarchical kNN | per-output clusters, one group per output |
 | `predict_v1_hknn_c09.bin` | hierarchical kNN, `compress` | the above, compressed |
+| `predict_v2_flat.bin` | flat, `knn` | baseline flat container, checksum |
+| `predict_v2_flat_c09.bin` | flat, `knn compress` | compressed clusters |
+| `predict_v2_flat_interp.bin` | flat, `knn interp` | interpolated outputs |
+| `predict_v2_flat_quantile.bin` | flat, `knn quantile` | quantile outputs |
+| `predict_v2_flat_rf.bin` | flat, `rf` | random-forest block |
+| `predict_v2_hknn.bin` | hierarchical kNN | per-output clusters |
+| `predict_v2_hknn_c09.bin` | hierarchical kNN, `compress` | the above, compressed |
 
-All six are 3 inputs (M,N,K) and 16 outputs, built from
-`tune_multiply_V100.csv` (157 entries).
+All are 3 inputs (M,N,K) and 16 outputs, built from `tune_multiply_V100.csv`
+(157 entries). From 2.0.0 on, the build chooses between kNN, forest, and
+hierarchical kNN by trial unless one is named, hence `knn` for the flat models.
 
 ## Provenance
 
-Generated with LIBXS at tag `1.0.0` (2026-06-26), which predates every later
-format change, so these cannot be produced by the current tree:
+Each set is generated with LIBXS at the tag of its release, `1.0.0` (2026-06-26)
+or `2.0.0` (2026-12-16), so none can be produced by the current tree:
 
 ```sh
-git -C ../libxs worktree add ../libxs-1.0.0 1.0.0
-make -C ../libxs-1.0.0
-make -C ../libxs-1.0.0/samples/predict predict_params.x
-../libxs-1.0.0/samples/predict/predict_params.x <mode> \
-  samples/smm/params/tune_multiply_V100.csv tests/predict_v1_<name>.bin
+git -C ../libxs worktree add ../libxs-<tag> <tag>
+make -C ../libxs-<tag>
+make -C ../libxs-<tag>/samples/predict predict_params.x
+../libxs-<tag>/samples/predict/predict_params.x <mode> \
+  samples/smm/params/tune_multiply_V100.csv tests/predict_v<N>_<name>.bin
 ```
 
 Unreleased or development versions may not be covered by backward compatibility.
