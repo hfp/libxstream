@@ -3505,6 +3505,18 @@ LIBXSTREAM_API int libxstream_opencl_launch_work(libxstream_stream_t* stream, cl
         }
       }
     }
+#if !defined(NDEBUG)
+    if (NULL == local_work_size) { /* a required work-group size must be named (NVIDIA refuses, Intel accepts) */
+      size_t wgsize[3] = {0, 0, 0};
+      cl_device_id device = NULL;
+      if (EXIT_SUCCESS == clGetCommandQueueInfo(str->queue, CL_QUEUE_DEVICE, sizeof(device), &device, NULL)
+          && EXIT_SUCCESS == clGetKernelWorkGroupInfo(kernel, device, CL_KERNEL_COMPILE_WORK_GROUP_SIZE,
+            sizeof(wgsize), wgsize, NULL))
+      {
+        assert(0 == wgsize[0] && 0 == wgsize[1] && 0 == wgsize[2]);
+      }
+    }
+#endif
     if (0 != track) track = libxstream_stream_enter(stream);
     result = clEnqueueNDRangeKernel(str->queue, kernel, work_dim, global_work_offset, global_work_size, local_work_size,
       num_events_in_wait_list, event_wait_list, (NULL != info || NULL != event || 0 != track) ? &evt : NULL);
