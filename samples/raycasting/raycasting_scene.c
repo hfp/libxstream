@@ -3421,6 +3421,18 @@ static int raycasting_piece(const float points[], int pu, int pv, const float do
 }
 
 
+int raycasting_scene_grid(const raycasting_scene_t* scene, int p, double eps, int grid[2])
+{
+  const int* const patch = scene->patches + RAYCASTING_PATCH * p;
+  double lo[3], hi[3], m[3], nu = 1, nv = 1;
+  const int result = raycasting_curvature(scene->points + RAYCASTING_POINT * patch[0], patch[1], patch[2], lo, hi, m);
+  if (EXIT_SUCCESS == result) raycasting_grid(m[0], m[1], m[2], eps, &nu, &nv);
+  grid[0] = (int)nu;
+  grid[1] = (int)nv;
+  return result;
+}
+
+
 int raycasting_scene_triangles(const raycasting_scene_t* scene, double eps, int up, int height, double counts[3])
 {
   const double fov = RAYCASTING_FOV * M_PI / 180.0, elevation = RAYCASTING_ELEVATION * M_PI / 180.0;

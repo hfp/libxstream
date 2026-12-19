@@ -85,7 +85,8 @@ HEADERS := $(wildcard $(INCDIR)/*.h) $(GENHDR) \
            $(wildcard $(LIBXSROOT)/libxs/*.h) \
            $(LIBXS_SRCDEP) $(XSTREAM_SRCDEP)
 CSOURCS := $(SRCDIR)/raycasting.c $(SRCDIR)/raycasting_replay.c $(SRCDIR)/raycasting_evil.c $(SRCDIR)/raycasting_scene.c \
-           $(SRCDIR)/raycasting_cpu.c $(SRCDIR)/raycasting_ref.c $(SRCDIR)/raycasting_cases.c
+           $(SRCDIR)/raycasting_cpu.c $(SRCDIR)/raycasting_ref.c $(SRCDIR)/raycasting_cases.c \
+           $(SRCDIR)/raycasting_mesh.c
 COBJCTS := $(patsubst %,$(BLDDIR)/%,$(notdir $(CSOURCS:.c=-c.o)))
 OBJECTS := $(COBJCTS)
 # objects of both programs, the sample and the replay of harvested cases

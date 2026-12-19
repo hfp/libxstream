@@ -83,6 +83,8 @@
 #define RAYCASTING_IGNORED 256
 /* candidates per leaf of a tree (at most, unless they coincide) */
 #define RAYCASTING_LEAF 4
+/* ints per triangle of a mesh: vertices, and the patch it belongs to */
+#define RAYCASTING_TRIANGLE 4
 
 
 /* Bezier patches: control points stored row by row (u varies fastest), RAYCASTING_POINT each. */
@@ -157,6 +159,14 @@ typedef struct raycasting_cases_t {
   int ncases, maxcases, ndomain, maxdomain, nmap, all;
 } raycasting_cases_t;
 
+/* Triangles of a tessellation (raycasting_mesh_build): vertices, triangles with the (u, v) of their corners, and a tree. */
+typedef struct raycasting_mesh_t {
+  float *vertex, *uv, *nodebox;
+  int *triangle, *node, *items;
+  int nvertices, ntriangles, nnodes, maxvertices, maxtriangles;
+  double eps;
+} raycasting_mesh_t;
+
 
 /**
  * Reads the surfaces of an Open Inventor (ASCII) file as Bezier patches: NURBS surfaces (also indexed),
@@ -216,6 +226,8 @@ int raycasting_scene_stats(const raycasting_scene_t* scene, int stats[5]);
  * (weights not all positive).
  */
 int raycasting_scene_triangles(const raycasting_scene_t* scene, double eps, int up, int height, double counts[3]);
+/* Grid of patch p within eps in the scene's units (raycasting_scene_triangles, no quarters): nu, nv. */
+int raycasting_scene_grid(const raycasting_scene_t* scene, int p, double eps, int grid[2]);
 
 /**
  * Splits every patch into up to nsub x nsub candidates, as many as keep each within a number of pixels of an image of
@@ -275,6 +287,24 @@ int raycasting_ref_layers(float layers[], const raycasting_scene_t* scene, const
 /* Nearest intersection of a ray and one patch by subdivision (negative: none), its parameters, and the nodes visited. */
 double raycasting_ref_intersect(const float eye[3], const float dir[3], double tol, double tmin, const float points[],
   int pu, int pv, double uv[2], int* nodes);
+
+/**
+ * Triangles of a tessellation within eps in the scene's units: one grid per patch (raycasting_scene_grid), whose edges
+ * agree with the neighbouring patches' (watertight where patches share an edge). Patches whose weights are not all
+ * positive are left out.
+ */
+int raycasting_mesh_build(raycasting_mesh_t* mesh, const raycasting_scene_t* scene, double eps);
+/* Mesh of the least tolerance (mesh->eps) whose memory (raycasting_mesh_bytes) is within nbytes. */
+int raycasting_mesh_fit(raycasting_mesh_t* mesh, const raycasting_scene_t* scene, double nbytes);
+/* Memory of a mesh without its tree: positions and normals of the vertices, and three indices per triangle. */
+double raycasting_mesh_bytes(const raycasting_mesh_t* mesh);
+/* Tree of bounding volumes over the triangles (raycasting_mesh_render). */
+int raycasting_mesh_tree(raycasting_mesh_t* mesh);
+/* Nearest triangle of every pixel kept by the patch's trimming: info as the reference's (t, 0, patch; t negative: none). */
+int raycasting_mesh_render(float info[], const raycasting_mesh_t* mesh, const raycasting_scene_t* scene,
+  const float frame[], int width, int height);
+/* Releases a mesh. */
+void raycasting_mesh_release(raycasting_mesh_t* mesh);
 
 /* Kind of a result t against the reference: 0 (missed), 1 (false), 2 (other), or negative (agrees). */
 int raycasting_cases_kind(double t, double tref);

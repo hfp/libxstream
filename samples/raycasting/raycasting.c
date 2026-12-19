@@ -804,9 +804,14 @@ int main(int argc, char* argv[])
   int result = libxstream_init(), f, nrows = 0, ndiff = 0, ntimed = 0, up = 1;
   int counts[4] = {0, 0, 0, 0}, nlayers[2] = {0, 0}; /* nlayers: pixels whose roots differ, and those with all roots */
   int *dsurf = NULL, *rsurf = NULL; /* census (RAYCASTING_CHECK=3): pixels of every surface, device and reference */
+  int mcounts[4] = {0, 0, 0, 0}; /* triangles at a multiple of the patches' memory against the reference (RAYCASTING_MESH) */
+  double mdepth[2] = {0, 0}; /* the mesh's relative depth deviation where both hit: sum, and pixels */
+  const int meshed = (2 <= check ? libxs_getenv_int("RAYCASTING_MESH", 0) : 0);
+  raycasting_mesh_t mesh;
   char* end = NULL;
   memset(&device, 0, sizeof(device));
   memset(&cases, 0, sizeof(cases));
+  memset(&mesh, 0, sizeof(mesh));
   size[0] = (size_t)reqw; /* shown and written: the image asked for */
   size[1] = (size_t)reqh;
   pitch[0] = (size_t)width;
@@ -930,6 +935,18 @@ int main(int argc, char* argv[])
       fprintf(stderr, "WARN: \"%s\" has transparent materials (seen through with RAYCASTING_ROOTS=4)\n", filename);
     }
   }
+  if (EXIT_SUCCESS == result && 0 != meshed) { /* triangles within the memory the patches take on the device */
+    double diagonal = 0;
+    int i;
+    for (i = 0; i < 3; ++i) diagonal += (double)(scene.hi[i] - scene.lo[i]) * (scene.hi[i] - scene.lo[i]);
+    result = raycasting_mesh_fit(&mesh, &scene, (double)meshed * device.nbytes);
+    if (EXIT_SUCCESS == result) result = raycasting_mesh_tree(&mesh);
+    if (EXIT_SUCCESS == result) {
+      fprintf(text, "mesh: eps=%.3g of the diagonal, %i triangles, %i vertices, %.2f MB (patches: %.2f MB)\n",
+        mesh.eps / LIBXS_MAX(sqrt(diagonal), 1E-30), mesh.ntriangles, mesh.nvertices,
+        raycasting_mesh_bytes(&mesh) / 1048576.0, device.nbytes / 1048576.0);
+    }
+  }
   if (EXIT_SUCCESS == result && 3 <= check) {
     dsurf = (int*)calloc((size_t)scene.nfile * 2, sizeof(int));
     rsurf = dsurf + scene.nfile;
@@ -1026,6 +1043,19 @@ int main(int argc, char* argv[])
               }
             }
           }
+          if (0 != meshed) { /* the mesh against the reference: its own classification, the device's info reused (last) */
+            result = raycasting_mesh_render(info, &mesh, &scene, frame, width, height);
+            for (i = 0; i < npixels && EXIT_SUCCESS == result; ++i) {
+              const int kind = raycasting_cases_kind(info[RAYCASTING_INFO * i], aux[RAYCASTING_INFO * i]);
+              const double tref = aux[RAYCASTING_INFO * i], t = info[RAYCASTING_INFO * i];
+              if (0 <= tref) ++mcounts[3];
+              if (0 <= kind) ++mcounts[kind];
+              if (0 <= tref && 0 <= t && 0 < tref) { /* depth deviation (kind 2 beyond 1E-3) */
+                mdepth[0] += fabs(t - tref) / tref;
+                ++mdepth[1];
+              }
+            }
+          }
         }
         if (EXIT_SUCCESS == result && 1 < nroots) { /* all roots wanted against the reference */
           result = libxstream_mem_copy_d2h(device.layers, dlayers, sizeof(float) * RAYCASTING_LAYER * nroots * npixels, stream);
@@ -1074,7 +1104,13 @@ int main(int argc, char* argv[])
         100.0 * counts[0] / n, 100.0 * counts[1] / n, 100.0 * counts[2] / n, 0 == solver ? "steps" : "pieces",
         nsteps / ((double)npixels * nframes), nlanes / ((double)npixels * nframes));
       fprintf(text, "outline: pixels=%.2f%% %s/pixel=%.1f inside=%.1f\n",
-        100.0 * outline[0] / LIBXS_MAX(outline[0] + outline[2], 1), 0 == solver ? "steps" : "pieces", outline[1] / LIBXS_MAX(outline[0], 1), outline[3] / LIBXS_MAX(outline[2], 1));
+        100.0 * outline[0] / LIBXS_MAX(outline[0] + outline[2], 1), 0 == solver ? "steps" : "pieces",
+        outline[1] / LIBXS_MAX(outline[0], 1), outline[3] / LIBXS_MAX(outline[2], 1));
+      if (0 != meshed) {
+        const double m = LIBXS_MAX(mcounts[3], 1);
+        fprintf(text, "mesh: missed=%.2f%% false=%.2f%% other=%.2f%% depth=%.2e\n", 100.0 * mcounts[0] / m,
+          100.0 * mcounts[1] / m, 100.0 * mcounts[2] / m, mdepth[0] / LIBXS_MAX(mdepth[1], 1));
+      }
       if (1 < nroots) { /* percentages of the surface pixels */
         fprintf(text, "roots in order: differing=%.2f%% all %i found=%.2f%%\n", 100.0 * nlayers[0] / n, nroots,
           100.0 * nlayers[1] / n);
@@ -1108,6 +1144,7 @@ int main(int argc, char* argv[])
   libxstream_finalize();
   raycasting_bins_release(&bins);
   raycasting_cases_release(&cases);
+  raycasting_mesh_release(&mesh);
   raycasting_scene_release(&scene);
   free(ref);
   free(info);

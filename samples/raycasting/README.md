@@ -154,6 +154,11 @@ well. The last frame is written to
   its diagonal (`%`), or in pixels of the image at a patch's least distance to
   the camera over the frames (`px`). The patches are counted untrimmed. The
   memory the scene takes on the device is printed in any case.
+- `RAYCASTING_MESH=1`: with `RAYCASTING_CHECK=2`, also renders a watertight
+  triangle mesh (one grid per patch, edges shared with neighbouring patches)
+  within the given multiple of the memory the scene takes on the device, and
+  compares it against the reference like the solver (missed, false, other),
+  with the mean relative depth deviation. Trimming applies at the hit.
 
 ## Bench
 
