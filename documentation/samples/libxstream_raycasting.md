@@ -1,6 +1,6 @@
 # Ray Casting
 
-Renders the NURBS surfaces of an Open Inventor (ASCII) scene by ray casting:
+Renders the surfaces of an Open Inventor (ASCII) scene by ray casting:
 one work-item per pixel intersects its ray with the surface patches. The
 surfaces become Bezier patches by knot insertion; every patch splits into
 sub-patches (candidates), which a tree of bounding volumes (boxes of their
@@ -8,8 +8,9 @@ control points) arranges once per scene: a pixel visits the nearer boxes first
 and skips a box its ray misses or enters beyond the nearest intersection found
 so far (or the candidates are binned into screen tiles per frame). Newton's
 method starts from the candidates, and a certified solver checks its result
-(`RAYCASTING_SOLVER`). The degrees of a patch are raised to 1, 3, or the
-highest degree, the kernel is built for each pair of them (versions), launched
+(`RAYCASTING_SOLVER`). The degrees of a patch are raised to 1, 3, 7, or 15 up
+to the highest degree (`RAYCASTING_MAXDEG`, higher degrees are lowered to it),
+the kernel is built for each pair of them (versions), launched
 once per version, and the nearest intersection is shaded (Phong) by a last
 launch. Trim curves cut the surfaces: an
 intersection counts only where its parameters lie within an odd number of trim
@@ -25,8 +26,8 @@ cd samples/raycasting
 make
 ```
 
-Produces `raycasting.x` and `raycasting_replay.x`. `MAXDEG=n` sets the highest degree of a patch
-(default: 7). Requires an OpenCL runtime and LIBXS in a sibling directory.
+Produces `raycasting.x` and `raycasting_replay.x`. `DEGLIMIT=n` sets the highest degree of a patch
+the build supports (default: 15). Requires an OpenCL runtime and LIBXS in a sibling directory.
 
 ## Run
 
@@ -34,8 +35,9 @@ Produces `raycasting.x` and `raycasting_replay.x`. `MAXDEG=n` sets the highest d
 ./raycasting.x [scene [width [height [frames [sub-patches]]]]]
 ```
 
-Defaults: `data/utah_teapot.iv`, 320x240 pixels, one frame, and 3x3 sub-patches
-per patch. Several frames orbit the scene, and the first of them is not timed
+Defaults: `data/utah_teapot.iv`, 320x240 pixels, one frame, and up to 3x3
+sub-patches per patch: a patch is split only as far as it is large on the
+screen, so small patches stay whole. Several frames orbit the scene, and the first of them is not timed
 (warm-up). Of more than two frames, the next frame is started while the
 device renders the current one (double buffering; with tiles, the host bins
 meanwhile), and a frame is shown when the next one was started. Milliseconds
@@ -69,8 +71,10 @@ well. The last frame is written to
   Newton's method only (baseline), which can miss the nearest intersection
   where it starts off. Solvers 1 and 2 find the nearest intersection.
 - `RAYCASTING_ROOTS=k`: keeps the first k intersections of every pixel in
-  order (up to 8, certified solver), and blends them front to back with an
-  opacity of one half (transparency). Intersections closer than 1E-4 of their
+  order (up to 8, certified solver), and blends them front to back, each as
+  opaque as its material (transparency), or of opacity `RAYCASTING_ALPHA` (e.g.,
+  0.5) if given. A scene with transparent materials is noted when only the
+  nearest intersection is shown. Intersections closer than 1E-4 of their
   distance are one. With `RAYCASTING_CHECK=2`, the intersections are compared
   against a subdivision of every patch (differing and complete pixels).
 - `RAYCASTING_QUEUE=n`: solver 2 queues its work after Newton's method (n
@@ -90,13 +94,22 @@ well. The last frame is written to
 - `RAYCASTING_VERSIONS`: versions of the kernel (default and at most 16), one
   per pair of degrees with the most patches first, and one for any degrees if
   pairs remain (1: any degrees only).
+- `RAYCASTING_MAXDEG`: highest degree of a patch (default: 3, at most
+  `DEGLIMIT`). A patch of a higher degree is lowered to it, and halved where the
+  error exceeds the tolerance; the number of such surfaces and the largest
+  error are noted.
+- `RAYCASTING_TOLERANCE`: error of lowering a patch, relative to the extent of
+  its surface (default: 1e-4).
 - `RAYCASTING_ELEVATE=0`: keeps the degrees of the patches. By default, they
-  are raised to 1, 3, or the highest degree (`MAXDEG`): the same surface, and
-  at most nine versions of the kernel, the same for every scene (built once,
-  then taken from the driver's cache).
+  are raised to 1, 3, 7, or 15 up to `RAYCASTING_MAXDEG`: the same surface,
+  and few versions of the kernel (four by default), the same for every scene
+  (built once, then taken from the driver's cache).
 - `RAYCASTING_DEFINES`: further flags to build the kernel, e.g.,
   `-DRAYCASTING_SPLITS=n` (levels of subdivision of the certified solver,
-  default 16).
+  default 16), `-DRAYCASTING_RIGOROUS` (the certified solvers decide only
+  beyond bounds of their rounding errors, which needs no particular compiler
+  flags; slower, and off by default), or `-DRAYCASTING_SLM=0` (keeps the state
+  of a ray in registers instead of local memory, which GPUs use by default).
 - `RAYCASTING_GRF=0`: leaves the registers per thread to the compiler; by
   default, Intel GPUs build the kernel with 128 registers (twice the threads),
   unless `LIBXSTREAM_BIGGRF` asks for more.
@@ -115,10 +128,18 @@ well. The last frame is written to
   but the parameters of their points change, hence Newton's starting points.
   The normalization undoes this, i.e., it needs `RAYCASTING_NORMALIZE=0`.
 - `RAYCASTING_CHECK=1`: renders every frame on the host as well, and fails if
-  more than 1% of the pixels differ. `RAYCASTING_CHECK=2` also compares with
+  more than 1% of the pixels differ. With solvers 1 and 2, it also reports how
+  the certified solver decided on the host (candidates, levels of halving).
+  `RAYCASTING_CHECK=2` also compares with
   the exact intersections: it reports the surface pixels Newton missed, the
   false ones, and the ones not at the nearest intersection (other), and marks
-  them in the image (red, blue, yellow).
+  them in the image (red, blue, yellow). `RAYCASTING_CHECK=3` also takes a
+  census of the surfaces over the frames: the ones the device shows, and the
+  ones the exact intersections show (coincident surfaces count for both). It
+  names a surface the exact intersections show on two pixels or more but the
+  device never (lost; counted in the order of the file, from zero), and fails
+  then. To screen many files, e.g., `for f in *.iv; do RAYCASTING_CHECK=3
+  ./raycasting.x $f 320 240 16 || echo $f; done`.
 - `RAYCASTING_HARVEST=file`: writes the failing pixels of `RAYCASTING_CHECK=2`
   (implied) as cases: the ray, the reference and the device result, the patch
   of the expected result, and the candidates the kernel tried on it. The exact
@@ -126,6 +147,13 @@ well. The last frame is written to
 - `RAYCASTING_HARVEST_ALL=1`: harvests every pixel instead, a case per patch
   among the candidates of the pixel's tile (to measure the work per pixel).
   The replay skips the cases that agree.
+- `RAYCASTING_TRIANGLES="0.1% 0.5px"`: the triangles a tessellation within
+  each tolerance needs, an upper bound from uniform grids per patch (Filip et
+  al., rational patches included), with their vertices and memory (positions,
+  normals, 32-bit indices). A tolerance is in the scene's units, in percent of
+  its diagonal (`%`), or in pixels of the image at a patch's least distance to
+  the camera over the frames (`px`). The patches are counted untrimmed. The
+  memory the scene takes on the device is printed in any case.
 
 ## Bench
 
@@ -155,14 +183,29 @@ around the ray, and (5) the certified solver. `solvers` selects some of them,
 e.g., `0,5` (default: all). Cases of several scenes or settings can be
 concatenated into one file.
 
-Supported are `Separator`, `Coordinate3`, `Coordinate4` (positive weights),
-`Material`, `DEF`/`USE`, transforms (`Rotation`, `RotationXYZ`, `Translation`,
-`Scale`, `Transform`, `MatrixTransform`, and `TransformSeparator`),
-`NurbsSurface` with clamped knot vectors, and its trim
-curves: `ProfileCoordinate2`, `ProfileCoordinate3` (homogeneous, positive
-weights), `NurbsProfile` (clamped), and `LinearProfile`. The profiles of a loop
-(linkage) are chained by their ends in either direction, and the orientation of
-a loop does not matter. The replay ignores trim curves.
+Supported are `Separator`, `Group`, `Switch`, `LOD` (its first child),
+`Array`, `MultipleCopy`, `File` (relative to the file that names it),
+`DEF`/`USE` (the node is read again), `Coordinate3`, `Coordinate4` (positive
+weights), `VertexProperty` (vertices, normals, colors, and bindings),
+`Material` (also several of them, with emissive color and transparency),
+`BaseColor`, `Normal`, `MaterialBinding` and `NormalBinding` (meshes: a material
+per part or face, or colors and normals per vertex, interpolated), `Units`,
+transforms (`Rotation`, `RotationXYZ`, `Translation`, `Scale`, `Transform`,
+`MatrixTransform`, `ResetTransform`, and `TransformSeparator`), the shapes
+`Sphere`, `Cube`, `Cylinder`, and `Cone` (exact patches, `parts` included; a
+sphere's are of degree 4, i.e., lowered unless `RAYCASTING_MAXDEG` is 4 or more),
+meshes (`FaceSet`, `IndexedFaceSet`, `TriangleStripSet`,
+`IndexedTriangleStripSet`, and `QuadMesh`: a convex quad is a bilinear patch,
+other polygons become triangles), `NurbsSurface` and `IndexedNurbsSurface`
+(knot vectors clamped or not), and their trim curves: `ProfileCoordinate2`,
+`ProfileCoordinate3` (homogeneous, positive weights), `NurbsProfile`, and
+`LinearProfile`. The profiles of a loop (linkage) are chained by their ends in
+either direction, and the orientation of a loop does not matter. A ledger
+accounts for every surface of the file (read, lowered, skipped, or without
+patches), and names the shape nodes not read, e.g., curves or text. Binary
+Open Inventor can be converted, e.g., by `ivcat` of the Inventor clients, and
+the NURBS surfaces of an OpenGL Performer ASCII file (`.pfa`) with their trim
+curves by `pfa2iv.py file.pfa file.iv`. The replay ignores trim curves.
 
 ## Reference
 
