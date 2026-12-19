@@ -377,7 +377,7 @@ static int raycasting_queue(libxstream_stream_t* stream, const raycasting_kernel
   const int npixels = width * height, capacity = device->capacity;
   const size_t persist = LIBXS_UP((size_t)LIBXS_MAX(libxs_getenv_int("RAYCASTING_PERSIST", 32768), 1),
     (size_t)RAYCASTING_WGX * RAYCASTING_WGY); /* whole work-groups */
-  const size_t ntasks = (size_t)capacity, nall = (size_t)npixels;
+  const size_t ntasks = (size_t)capacity, nall = (size_t)npixels, local = (size_t)RAYCASTING_WGX * RAYCASTING_WGY;
   cl_kernel kernel = kernels->certify;
   int result = libxstream_opencl_set_kernel_ptr(kernel, 0, device->results);
   LIBXS_UNUSED(frame);
@@ -397,7 +397,7 @@ static int raycasting_queue(libxstream_stream_t* stream, const raycasting_kernel
   if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 14, device->titems);
   if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 15, device->trim);
   if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 16, device->tmap);
-  if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 1, NULL, &persist, NULL, 0, NULL, NULL);
+  if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 1, NULL, &persist, &local, 0, NULL, NULL);
   if (EXIT_SUCCESS == result) {
     kernel = kernels->settle;
     result = libxstream_opencl_set_kernel_ptr(kernel, 0, device->winner);
@@ -517,7 +517,10 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
         result = clSetKernelArg(kernel, 37, sizeof(int), &capacity);
       }
       if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 38, device->layers);
-      if (EXIT_SUCCESS == result) result = libxstream_opencl_launch(stream, kernel, 2, NULL, grid, NULL, 0, NULL, NULL);
+      if (EXIT_SUCCESS == result) { /* required work-group size: a launch must name it */
+        const size_t local[2] = {RAYCASTING_WGX, RAYCASTING_WGY};
+        result = libxstream_opencl_launch(stream, kernel, 2, NULL, grid, local, 0, NULL, NULL);
+      }
       if (EXIT_SUCCESS == result && 2 == solver && 0 < device->capacity) { /* the queue: certify, settle, resolve */
         result = raycasting_queue(stream, kernels[v], device, frame, width, height);
       }
