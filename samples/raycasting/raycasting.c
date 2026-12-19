@@ -629,6 +629,31 @@ static void raycasting_compare(int counts[4], unsigned char image[], const float
 
 
 /**
+ * Work per pixel at the outline and inside: a pixel the reference hits is at the outline if one of its four
+ * neighbours shows no surface. Accumulates the pixels and the work (info[1]) of both: outline, then inside.
+ */
+static void raycasting_outline(double sums[4], const float info[], const float ref[], int width, int height);
+static void raycasting_outline(double sums[4], const float info[], const float ref[], int width, int height)
+{
+  int x, y;
+  for (y = 0; y < height; ++y) {
+    for (x = 0; x < width; ++x) {
+      const int i = y * width + x;
+      if (0 <= (int)ref[RAYCASTING_INFO * i + 2]) {
+        const int edge = ((0 < x && 0 > (int)ref[RAYCASTING_INFO * (i - 1) + 2])
+                          || (x + 1 < width && 0 > (int)ref[RAYCASTING_INFO * (i + 1) + 2])
+                          || (0 < y && 0 > (int)ref[RAYCASTING_INFO * (i - width) + 2])
+                          || (y + 1 < height && 0 > (int)ref[RAYCASTING_INFO * (i + width) + 2]));
+        const int k = (0 != edge ? 0 : 2);
+        sums[k] += 1;
+        sums[k + 1] += info[RAYCASTING_INFO * i + 1];
+      }
+    }
+  }
+}
+
+
+/**
  * Pixels whose roots in order (nroots) differ from the reference (raycasting_cases_kind of any root), and the
  * pixels where the reference has as many roots as wanted (accumulated).
  */
@@ -770,6 +795,7 @@ int main(int argc, char* argv[])
   libxs_registry_t* registry = NULL;
   double duration = 0, binning = 0, nsteps = 0, nlanes = 0, reparam[2]; /* nlanes: work of the busiest of 16 pixels */
   double tolerance = 1E-4; /* of lowering a patch, relative to the extent of its surface */
+  double outline[4] = {0, 0, 0, 0}; /* pixels and work at the outline, then inside */
   float frames[2][RAYCASTING_FRAME]; /* camera of the two frames in flight */
   int asked[2][3] = {{0, 0, 0}, {0, 0, 0}}, ran[2] = {0, 0}, nredo = 0; /* queue: tasks asked for, and capacity */
   libxs_timer_tick_t start = 0;
@@ -984,6 +1010,7 @@ int main(int argc, char* argv[])
             nlanes += 16 * most;
           }
           raycasting_compare(counts, image, info, aux, npixels);
+          raycasting_outline(outline, info, aux, width, height);
           if (NULL != dsurf) { /* census: surface of the nearest patch, device and reference (both where they agree) */
             for (i = 0; i < npixels; ++i) {
               const int dp = (int)info[RAYCASTING_INFO * i + 2], rp = (int)aux[RAYCASTING_INFO * i + 2];
@@ -1046,6 +1073,8 @@ int main(int argc, char* argv[])
       fprintf(text, "%s: missed=%.2f%% false=%.2f%% other=%.2f%% %s/pixel=%.1f (busiest of 16: %.1f)\n", name,
         100.0 * counts[0] / n, 100.0 * counts[1] / n, 100.0 * counts[2] / n, 0 == solver ? "steps" : "pieces",
         nsteps / ((double)npixels * nframes), nlanes / ((double)npixels * nframes));
+      fprintf(text, "outline: pixels=%.2f%% %s/pixel=%.1f inside=%.1f\n",
+        100.0 * outline[0] / LIBXS_MAX(outline[0] + outline[2], 1), 0 == solver ? "steps" : "pieces", outline[1] / LIBXS_MAX(outline[0], 1), outline[3] / LIBXS_MAX(outline[2], 1));
       if (1 < nroots) { /* percentages of the surface pixels */
         fprintf(text, "roots in order: differing=%.2f%% all %i found=%.2f%%\n", 100.0 * nlayers[0] / n, nroots,
           100.0 * nlayers[1] / n);
