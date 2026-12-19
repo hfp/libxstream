@@ -34,8 +34,8 @@
 #endif
 /* channels per pixel (RGBA) */
 #define RAYCASTING_RGBA 4
-/* meshes compared at once (RAYCASTING_MESH): multiples of the patches' memory */
-#define RAYCASTING_NMESHES 4
+/* meshes at once (RAYCASTING_MESH): multiples of the patches' memory */
+#define RAYCASTING_NMESHES 8
 /* versions of the kernel per frame (RAYCASTING_VERSIONS) */
 #if !defined(RAYCASTING_NVERSIONS)
 # define RAYCASTING_NVERSIONS 16
@@ -605,6 +605,56 @@ static int raycasting_diff(const unsigned char a[], const unsigned char b[], int
 
 
 /**
+ * Files of a mesh for another renderer (prefix, then x<factor>): the mesh (raycasting_mesh_write, ".mesh"), and the depth
+ * of its frame 0 untrimmed ("RCDEPTH1", width and height as ints, a float per pixel, negative: none; ".depth"). With
+ * nframes > 0, also the cameras of the frames as the sample orbits ("RCFRAME1", frames and floats per frame as ints,
+ * then the floats; prefix, then "frames").
+ */
+static int raycasting_meshdump(const char prefix[], const raycasting_mesh_t* mesh, double factor,
+  const raycasting_scene_t* scene, double eps, double nbytes, int nframes, int up, int width, int height);
+static int raycasting_meshdump(const char prefix[], const raycasting_mesh_t* mesh, double factor,
+  const raycasting_scene_t* scene, double eps, double nbytes, int nframes, int up, int width, int height)
+{
+  const size_t npixels = (size_t)width * height;
+  float* const info = (float*)malloc(sizeof(float) * RAYCASTING_INFO * npixels);
+  float frame[RAYCASTING_FRAME];
+  char filename[1024];
+  FILE* file;
+  int result = (NULL != info ? EXIT_SUCCESS : EXIT_FAILURE), size[2], f;
+  size_t i;
+  LIBXS_SNPRINTF(filename, sizeof(filename), "%sx%g.mesh", prefix, factor);
+  if (EXIT_SUCCESS == result) result = raycasting_mesh_write(mesh, filename, eps, nbytes);
+  raycasting_camera(frame, scene, 0.6, up, width, height); /* frame 0 */
+  if (EXIT_SUCCESS == result) result = raycasting_mesh_render(info, mesh, scene, frame, width, height, 0);
+  for (i = 0; i < npixels && EXIT_SUCCESS == result; ++i) info[i] = info[RAYCASTING_INFO * i]; /* depth only */
+  LIBXS_SNPRINTF(filename, sizeof(filename), "%sx%g.depth", prefix, factor);
+  file = (EXIT_SUCCESS == result ? fopen(filename, "wb") : NULL);
+  size[0] = width;
+  size[1] = height;
+  if (NULL == file || 1 != fwrite("RCDEPTH1", 8, 1, file) || 2 != fwrite(size, sizeof(int), 2, file)
+      || npixels != fwrite(info, sizeof(float), npixels, file))
+  {
+    result = EXIT_FAILURE;
+  }
+  if (NULL != file && 0 != fclose(file)) result = EXIT_FAILURE;
+  if (EXIT_SUCCESS == result && 0 < nframes) {
+    LIBXS_SNPRINTF(filename, sizeof(filename), "%sframes", prefix);
+    file = fopen(filename, "wb");
+    size[0] = nframes;
+    size[1] = RAYCASTING_FRAME;
+    if (NULL == file || 1 != fwrite("RCFRAME1", 8, 1, file) || 2 != fwrite(size, sizeof(int), 2, file)) result = EXIT_FAILURE;
+    for (f = 0; f < nframes && EXIT_SUCCESS == result; ++f) { /* as the frames orbit the scene */
+      raycasting_camera(frame, scene, 0.6 + 2.0 * M_PI * f / nframes, up, width, height);
+      if (RAYCASTING_FRAME != fwrite(frame, sizeof(float), RAYCASTING_FRAME, file)) result = EXIT_FAILURE;
+    }
+    if (NULL != file && 0 != fclose(file)) result = EXIT_FAILURE;
+  }
+  free(info);
+  return result;
+}
+
+
+/**
  * Classifies every pixel against the reference: missed (red), false (blue), or another
  * intersection than the nearest (yellow) are counted and marked, the rest is dimmed.
  * The last count is the number of pixels showing a surface (reference).
@@ -817,7 +867,7 @@ int main(int argc, char* argv[])
   memset(mesh, 0, sizeof(mesh));
   memset(mdepth, 0, sizeof(mdepth));
   memset(mcounts, 0, sizeof(mcounts));
-  if (2 <= check && NULL != getenv("RAYCASTING_MESH")) { /* factors, e.g., "1 16" */
+  if (NULL != getenv("RAYCASTING_MESH")) { /* factors, e.g., "1 16" */
     const char* token = getenv("RAYCASTING_MESH");
     while (nmeshes < RAYCASTING_NMESHES && NULL != token && '\0' != *token) {
       const double factor = strtod(token, &end);
@@ -962,6 +1012,10 @@ int main(int argc, char* argv[])
         mesh[m].eps / LIBXS_MAX(sqrt(diagonal), 1E-30), mesh[m].ntriangles, mesh[m].nvertices,
         raycasting_mesh_bytes(mesh + m) / 1048576.0, device.nbytes / 1048576.0);
     }
+    if (EXIT_SUCCESS == result && NULL != getenv("RAYCASTING_MESHDUMP")) { /* for another renderer: mesh, depth of frame 0 */
+      result = raycasting_meshdump(getenv("RAYCASTING_MESHDUMP"), mesh + m, mfactor[m], &scene,
+        mesh[m].eps / LIBXS_MAX(sqrt(diagonal), 1E-30), (double)device.nbytes, 0 == m ? nframes : 0, up, reqw, reqh);
+    }
   }
   if (EXIT_SUCCESS == result && 3 <= check) {
     dsurf = (int*)calloc((size_t)scene.nfile * 2, sizeof(int));
@@ -1060,7 +1114,7 @@ int main(int argc, char* argv[])
             }
           }
           for (m = 0; m < nmeshes && EXIT_SUCCESS == result; ++m) { /* meshes against the reference: the device's info reused */
-            result = raycasting_mesh_render(info, mesh + m, &scene, frame, width, height);
+            result = raycasting_mesh_render(info, mesh + m, &scene, frame, width, height, 1);
             for (i = 0; i < npixels && EXIT_SUCCESS == result; ++i) {
               const int kind = raycasting_cases_kind(info[RAYCASTING_INFO * i], aux[RAYCASTING_INFO * i]);
               const double tref = aux[RAYCASTING_INFO * i], t = info[RAYCASTING_INFO * i];

@@ -156,9 +156,15 @@ well. The last frame is written to
   memory the scene takes on the device is printed in any case.
 - `RAYCASTING_MESH="1 16"`: with `RAYCASTING_CHECK=2`, also renders watertight
   triangle meshes (one grid per patch, edges shared with neighbouring patches)
-  within each multiple (up to four) of the memory the scene takes on the device, and
+  within each multiple (up to eight) of the memory the scene takes on the device, and
   compares it against the reference like the solver (missed, false, other),
   with the mean relative depth deviation. Trimming applies at the hit.
+  Without `RAYCASTING_CHECK`, the meshes are only built.
+- `RAYCASTING_MESHDUMP=prefix`: writes every mesh of `RAYCASTING_MESH` for
+  another renderer (`<prefix>x<factor>.mesh`), the depth of its first frame as
+  the host sees it untrimmed (`.depth`), and the cameras of all frames
+  (`<prefix>frames`). The formats are described in `raycasting.h` and
+  `raycasting.c` (`raycasting_meshdump`).
 
 ## Bench
 

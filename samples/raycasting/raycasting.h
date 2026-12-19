@@ -300,9 +300,18 @@ int raycasting_mesh_fit(raycasting_mesh_t* mesh, const raycasting_scene_t* scene
 double raycasting_mesh_bytes(const raycasting_mesh_t* mesh);
 /* Tree of bounding volumes over the triangles (raycasting_mesh_render). */
 int raycasting_mesh_tree(raycasting_mesh_t* mesh);
-/* Nearest triangle of every pixel kept by the patch's trimming: info as the reference's (t, 0, patch; t negative: none). */
+/**
+ * Nearest triangle of every pixel, kept by its patch's trimming unless trimmed is zero: info as the reference's (t, 0,
+ * patch; t negative: none).
+ */
 int raycasting_mesh_render(float info[], const raycasting_mesh_t* mesh, const raycasting_scene_t* scene,
-  const float frame[], int width, int height);
+  const float frame[], int width, int height, int trimmed);
+/**
+ * Writes a mesh for another renderer: "RCMESH01", vertices and triangles (32-bit ints), eps and nbytes (doubles, e.g.,
+ * the tolerance relative to the diagonal and the patches' memory), positions (3 floats each), and vertices of every
+ * triangle (3 ints each).
+ */
+int raycasting_mesh_write(const raycasting_mesh_t* mesh, const char filename[], double eps, double nbytes);
 /* Releases a mesh. */
 void raycasting_mesh_release(raycasting_mesh_t* mesh);
 

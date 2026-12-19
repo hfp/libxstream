@@ -491,11 +491,11 @@ int raycasting_mesh_tree(raycasting_mesh_t* mesh)
 }
 
 
-/* Nearest triangle a ray meets beyond tmin (negative: none) and kept by its patch's trimming; its patch in p. */
+/* Nearest triangle a ray meets beyond tmin (negative: none), kept by its patch's trimming if trimmed; its patch in p. */
 static double raycasting_mesh_ray(int* p, const raycasting_mesh_t* mesh, const raycasting_scene_t* scene,
-  const float eye[3], const float dir[3], double tmin);
+  const float eye[3], const float dir[3], double tmin, int trimmed);
 static double raycasting_mesh_ray(int* p, const raycasting_mesh_t* mesh, const raycasting_scene_t* scene,
-  const float eye[3], const float dir[3], double tmin)
+  const float eye[3], const float dir[3], double tmin, int trimmed)
 {
   tree_walk_t walk;
   float inv[3];
@@ -529,7 +529,7 @@ static double raycasting_mesh_ray(int* p, const raycasting_mesh_t* mesh, const r
           const float* const w = mesh->uv + 6 * c;
           const double b0 = 1 - b1 - b2;
           const double u = b0 * w[0] + b1 * w[2] + b2 * w[4], v = b0 * w[1] + b1 * w[3] + b2 * w[5];
-          if (0 != raycasting_scene_kept(scene, tri[3], u, v)) {
+          if (0 == trimmed || 0 != raycasting_scene_kept(scene, tri[3], u, v)) {
             best = t;
             *p = tri[3];
           }
@@ -542,7 +542,7 @@ static double raycasting_mesh_ray(int* p, const raycasting_mesh_t* mesh, const r
 
 
 int raycasting_mesh_render(float info[], const raycasting_mesh_t* mesh, const raycasting_scene_t* scene,
-  const float frame[], int width, int height)
+  const float frame[], int width, int height, int trimmed)
 {
   const int npixels = width * height;
   int i;
@@ -554,10 +554,34 @@ int raycasting_mesh_render(float info[], const raycasting_mesh_t* mesh, const ra
     int p;
     double t;
     raycasting_cpu_ray(eye, dir, frame, i % width, i / width); /* the kernel's ray */
-    t = raycasting_mesh_ray(&p, mesh, scene, eye, dir, frame[13]);
+    t = raycasting_mesh_ray(&p, mesh, scene, eye, dir, frame[13], trimmed);
     info[RAYCASTING_INFO * i + 0] = (float)t;
     info[RAYCASTING_INFO * i + 1] = 0;
     info[RAYCASTING_INFO * i + 2] = (float)p;
   }
   return EXIT_SUCCESS;
+}
+
+
+int raycasting_mesh_write(const raycasting_mesh_t* mesh, const char filename[], double eps, double nbytes)
+{
+  FILE* const file = fopen(filename, "wb");
+  const size_t nfloats = (size_t)3 * mesh->nvertices;
+  int result = (NULL != file ? EXIT_SUCCESS : EXIT_FAILURE), count[2], t;
+  double values[2];
+  count[0] = mesh->nvertices;
+  count[1] = mesh->ntriangles;
+  values[0] = eps;
+  values[1] = nbytes;
+  if (EXIT_SUCCESS == result && (1 != fwrite("RCMESH01", 8, 1, file) || 2 != fwrite(count, sizeof(int), 2, file)
+                                  || 2 != fwrite(values, sizeof(double), 2, file)
+                                  || nfloats != fwrite(mesh->vertex, sizeof(float), nfloats, file)))
+  {
+    result = EXIT_FAILURE;
+  }
+  for (t = 0; t < mesh->ntriangles && EXIT_SUCCESS == result; ++t) { /* vertices of every triangle, without its patch */
+    if (3 != fwrite(mesh->triangle + RAYCASTING_TRIANGLE * t, sizeof(int), 3, file)) result = EXIT_FAILURE;
+  }
+  if (NULL != file && 0 != fclose(file)) result = EXIT_FAILURE;
+  return result;
 }
