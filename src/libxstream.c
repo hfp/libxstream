@@ -3292,8 +3292,11 @@ LIBXSTREAM_API int libxstream_opencl_set_kernel_ptr(cl_kernel kernel, cl_uint ar
      * The lock spans the sub-buffer table too: it is shared with the free path.
      */
     LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, libxstream_opencl_config.lock_memory);
-    info = libxstream_opencl_info_devptr_modify(NULL, nc, 1 /*elsize*/, NULL /*amount*/, &offset);
-    if (NULL != info) {
+    info = (NULL != nc ? libxstream_opencl_info_devptr_modify(NULL, nc, 1 /*elsize*/, NULL /*amount*/, &offset) : NULL);
+    if (NULL == nc) { /* a NULL pointer in the kernel (OpenCL allows a NULL buffer) */
+      result = clSetKernelArg(kernel, arg_index, sizeof(cl_mem), NULL);
+    }
+    else if (NULL != info) {
       if (0 == offset) {
         result = clSetKernelArg(kernel, arg_index, sizeof(cl_mem), &info->memory);
       }

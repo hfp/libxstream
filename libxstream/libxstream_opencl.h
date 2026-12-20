@@ -858,7 +858,7 @@ LIBXSTREAM_API int libxstream_opencl_kernel(size_t source_kind, const char sourc
   size_t num_exts, cl_kernel* kernel, cl_program* program);
 /** Per-thread variant of libxstream_device_sync. */
 LIBXSTREAM_API int libxstream_opencl_device_synchronize(libxs_lock_t* lock, int thread_id);
-/** To support USM, call this function for pointer arguments instead of clSetKernelArg. */
+/** To support USM, call this function for pointer arguments instead of clSetKernelArg; NULL passes a NULL pointer. */
 LIBXSTREAM_API int libxstream_opencl_set_kernel_ptr(cl_kernel kernel, cl_uint arg_index, const void* arg_value);
 
 /**
