@@ -1605,22 +1605,32 @@ inline int raycasting_across(const float* g, int pu, int pv)
  * unresolved). The coefficients of det J follow the piece where their sign is not the candidate's.
  * The half whose control points are nearer goes next; the other half waits as a bit of its level,
  * and is found again from the current piece's indices and directions of halving, then projected
- * and cut out.
+ * and cut out. The search starts from the candidate, or from its piece iu0, iv0 after nu0 halvings
+ * along u and nv0 along v (shells): those levels count toward the depth limit.
  */
-INLINE_FORCE void raycasting_certified(global const float* restrict net, raycasting_solve_t* st)
+INLINE_FORCE void raycasting_certified(global const float* restrict net, raycasting_solve_t* st, int iu0, int iv0, int nu0,
+  int nv0)
 {
   float g[RAYCASTING_NET];
 #if defined(RAYCASTING_FOLD)
   float c[RAYCASTING_NDET];
 #endif
   const int pu = st->pu, pv = st->pv;
-  int iu = 0, iv = 0, nu = 0, nv = 0, level = 0, dirs = 0; /* piece: indices, halvings along u and v, v-halved levels */
+  int iu = iu0, iv = iv0, nu = nu0, nv = nv0, level = nu0 + nv0; /* piece: indices, halvings along u and v */
+  int dirs = ((1 << nv0) - 1) << nu0; /* v-halved levels: the start piece's u halvings come first */
   int pend = 0, active = 1, jsign, i, j; /* jsign: sign of det J over the candidate, 0 if mixed */
   st->net = net;
   raycasting_project(net, st, pu, pv, g);
 #if defined(RAYCASTING_RIGOROUS)
   raycasting_magnitudes(net, st);
 #endif
+  raycasting_domain(iu, iv, nu, nv, st->dom);
+  if (0 != level) { /* a start piece: cut out of the candidate */
+    raycasting_piece(g, pu, pv, st->dom);
+#if defined(RAYCASTING_RIGOROUS)
+    st->scale = RAYCASTING_UROUND * (float)(4 + 6 * (pu + pv)); /* projection, then pu + pv halvings */
+#endif
+  }
   { /* sign of det J over the candidate: by the cone of its wedges if it decides, else by its coefficients */
     global const float* restrict const cone = net + 4 * (pu + 1) * (pv + 1);
     const float la = RAYCASTING_L(st, 0) * cone[0] + RAYCASTING_L(st, 1) * cone[1] + RAYCASTING_L(st, 2) * cone[2]
@@ -1639,7 +1649,6 @@ INLINE_FORCE void raycasting_certified(global const float* restrict net, raycast
     RAYCASTING_COUNT(st, (lb < la || -lb > la) ? RAYCASTING_TALLY_CONE
       : (0 != jsign ? RAYCASTING_TALLY_COEF : RAYCASTING_TALLY_MIXED));
   }
-  raycasting_domain(iu, iv, nu, nv, st->dom);
   while (0 != active) {
     int split = 0, mixed = 0;
     ++st->nodes;
@@ -1782,8 +1791,57 @@ inline int raycasting_miss(global const float* restrict net, int pu, int pv, con
 
 #if !defined(RAYCASTING_SHADING) /* shading only (its own program): no solver */
 /**
+ * Whether the ray passes within eps of the triangle (a, b, c): it meets the triangle, or one of its
+ * edges comes that close (the least distance of a line to a triangle it misses lies on an edge).
+ */
+inline int raycasting_near(global const float* restrict a, global const float* restrict b, global const float* restrict c,
+  const float* eye, const float* dir, float eps)
+{
+  const float dd = raycasting_dot(dir, dir);
+  float e1[3], e2[3], s[3], h[3], q[3], det;
+  int result = 0, k, l;
+  UNROLL_FORCE(3) for (l = 0; l < 3; ++l) {
+    e1[l] = b[l] - a[l];
+    e2[l] = c[l] - a[l];
+    s[l] = eye[l] - a[l];
+  }
+  raycasting_cross(dir, e2, h);
+  raycasting_cross(s, e1, q);
+  det = raycasting_dot(e1, h);
+  if (0.0f != det) { /* Moeller-Trumbore, edges included */
+    const float b1 = raycasting_dot(s, h) / det, b2 = raycasting_dot(dir, q) / det;
+    if (0.0f <= b1 && 0.0f <= b2 && b1 + b2 <= 1.0f && 0.0f <= raycasting_dot(e2, q) / det) result = 1;
+  }
+  UNROLL_FORCE(3) for (k = 0; k < 3; ++k) { /* edge p + s e and ray eye + t dir (t >= 0), a fixed trip count */
+    global const float* restrict const p = (0 == k ? a : (1 == k ? b : c));
+    global const float* restrict const r = (0 == k ? b : (1 == k ? c : a));
+    float e[3], w[3], x[3], ee, ed, ew, dw, denom, sk, tk;
+    UNROLL_FORCE(3) for (l = 0; l < 3; ++l) {
+      e[l] = r[l] - p[l];
+      w[l] = p[l] - eye[l];
+    }
+    ee = raycasting_dot(e, e);
+    ed = raycasting_dot(e, dir);
+    ew = raycasting_dot(e, w);
+    dw = raycasting_dot(dir, w);
+    denom = ee * dd - ed * ed;
+    sk = (0.0f < denom ? clamp((ed * dw - ew * dd) / denom, 0.0f, 1.0f) : 0.0f);
+    tk = (ed * sk + dw) / dd;
+    if (0.0f > tk) {
+      tk = 0.0f;
+      sk = (0.0f < ee ? clamp(-ew / ee, 0.0f, 1.0f) : 0.0f);
+    }
+    UNROLL_FORCE(3) for (l = 0; l < 3; ++l) x[l] = w[l] + sk * e[l] - tk * dir[l];
+    if (raycasting_dot(x, x) <= eps * eps) result = 1;
+  }
+  return result;
+}
+
+
+/**
  * Nearest root of every pixel over the candidates of one version (degrees) in its tile, nearest
- * first: by Newton (solver 0), certified (solver 1), or Newton checked by certified (solver 2): a
+ * first: by Newton (solver 0), certified (solver 1), certified from the pieces under the triangles
+ * of a mesh that pass within eps of the ray (solver 3: shells), or Newton checked by certified (solver 2): a
  * root of Newton away from trim curves and the edges of its candidate (raycasting_bound) bounds
  * t slightly beyond it, and every candidate is certified below (queued). Newton skips a candidate
  * the ray misses (hull). A root the trim curves cut away is no root (raycasting_keep). The state of
@@ -1803,7 +1861,9 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
   global const float* restrict tmap, global const float* restrict box, global const float* restrict bvhbox,
   global const int* restrict bvhnode, global const int* restrict bvhitems, int root, global int* restrict tasks,
   global int* restrict counters, global int* restrict tbits, global int* restrict winner, int capacity,
-  global float* restrict layers)
+  global float* restrict layers, global const float* restrict mvertex, global const int* restrict mtri,
+  global const float* restrict mbox, global const int* restrict mnode, global const int* restrict mitems,
+  global const int* restrict shells, int mroot, float eps)
 {
   const int gx = (int)get_global_id(0), gy = (int)get_global_id(1); /* pass 2: odd row, then odd x of the even row */
   const int lid = (int)(get_local_id(1) * RAYCASTING_WGX + get_local_id(0));
@@ -1940,7 +2000,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
               st.pv = RAYCASTING_DEGV(p[2]);
               st.found = 0;
               st.cand = c;
-              raycasting_certified(nets + first[c], &st);
+              raycasting_certified(nets + first[c], &st, 0, 0, 0, 0);
               if (0 != st.found) {
                 tbest = limit = st.t;
                 ubest = st.u;
@@ -1956,7 +2016,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
       nsteps += (float)count + (2 == RAYCASTING_SOLVE(solver) ? (float)st.nodes : 0.0f);
       RAYCASTING_SUM(2 == RAYCASTING_SOLVE(solver) ? &st : NULL);
     }
-    if (1 == RAYCASTING_SOLVE(solver)) { /* certified: (u, v) of the nearest root within its candidate */
+    if (1 == RAYCASTING_SOLVE(solver) || 3 == RAYCASTING_SOLVE(solver)) { /* certified: (u, v) of the nearest root */
       raycasting_solve_t st;
       RAYCASTING_SLOT(st, rays, lid);
       raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
@@ -1981,26 +2041,47 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
         }
       }
 #endif
-      while (0 <= (c = tree_next(&it, bvhbox, bvhnode, 0 != tree ? bvhitems : items, eye, inv,
-                     0 <= st.t ? st.t : RAYCASTING_FAR)))
+      if (3 == RAYCASTING_SOLVE(solver)) tree_begin(&it, mroot, 0, 0, dir); /* shells: the mesh's tree (boxes plus eps) */
+      while (0 <= (c = (3 == RAYCASTING_SOLVE(solver)
+                         ? tree_next(&it, mbox, mnode, mitems, eye, inv, 0 <= st.t ? st.t : RAYCASTING_FAR)
+                         : tree_next(&it, bvhbox, bvhnode, 0 != tree ? bvhitems : items, eye, inv,
+                             0 <= st.t ? st.t : RAYCASTING_FAR))))
       {
-        if (0 == tree /* tile: nearest first, i.e., no nearer root behind the bound, and the pixel within the bounds */
+        int sh = 0, shend = 0, piece = 0, cb = c; /* candidates of the item, and the pieces to start from */
+        if (3 == RAYCASTING_SOLVE(solver)) { /* a triangle: its shells if the ray passes within eps of it */
+          if (0 != raycasting_near(mvertex + 3 * mtri[4 * c + 0], mvertex + 3 * mtri[4 * c + 1],
+                     mvertex + 3 * mtri[4 * c + 2], eye, dir, eps))
+          {
+            sh = mtri[4 * c + 3];
+            shend = mtri[4 * c + 7];
+          }
+        }
+        else if (0 == tree /* tile: nearest first, i.e., no nearer root behind the bound, and the pixel within the bounds */
               ? ((0 > st.t || depth[c] <= st.t) && bounds[4 * c + 0] <= x && x <= bounds[4 * c + 1]
                   && bounds[4 * c + 2] <= y && y <= bounds[4 * c + 3])
               : (0 <= tree_enter(box + TREE_BOX * c, eye, inv, 0 <= st.t ? st.t : RAYCASTING_FAR)))
         {
-          global const int* restrict const p = patches + 4 * patch[c];
-          st.pu = RAYCASTING_DEGU(p[1]);
-          st.pv = RAYCASTING_DEGV(p[2]);
-          st.found = 0;
-          st.cand = c;
-          raycasting_certified(nets + first[c], &st);
-          if (0 != st.found) {
-            tbest = st.t;
-            ubest = st.u;
-            vbest = st.v;
-            best = c;
-            innet = 1;
+          shend = 1;
+        }
+        for (; sh < shend; ++sh) {
+          if (3 == RAYCASTING_SOLVE(solver)) {
+            cb = shells[2 * sh + 0];
+            piece = shells[2 * sh + 1];
+          }
+          if (3 != RAYCASTING_SOLVE(solver) || version == versions[cb]) {
+            global const int* restrict const p = patches + 4 * patch[cb];
+            st.pu = RAYCASTING_DEGU(p[1]);
+            st.pv = RAYCASTING_DEGV(p[2]);
+            st.found = 0;
+            st.cand = cb;
+            raycasting_certified(nets + first[cb], &st, piece & 255, (piece >> 8) & 255, (piece >> 16) & 255, piece >> 24);
+            if (0 != st.found) {
+              tbest = st.t;
+              ubest = st.u;
+              vbest = st.v;
+              best = cb;
+              innet = 1;
+            }
           }
         }
       }
@@ -2078,7 +2159,7 @@ kernel void raycasting_certify(global float* restrict results, global const int*
     st.pv = RAYCASTING_DEGV(p[2]);
     st.found = 0;
     st.cand = c;
-    raycasting_certified(nets + first[c], &st);
+    raycasting_certified(nets + first[c], &st, 0, 0, 0, 0);
     results[3 * k + 0] = (0 != st.found ? st.t : -1.0f);
     results[3 * k + 1] = st.u;
     results[3 * k + 2] = st.v;

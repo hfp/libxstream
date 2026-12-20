@@ -587,3 +587,113 @@ int raycasting_mesh_write(const raycasting_mesh_t* mesh, const char filename[], 
   if (NULL != file && 0 != fclose(file)) result = EXIT_FAILURE;
   return result;
 }
+
+
+/* Appends the shells of candidate c under the (u, v) box r of a triangle (patch parameters): its dyadic pieces. */
+static int raycasting_shells_add(raycasting_shells_t* shells, int* maxshells, const raycasting_bins_t* bins, int c,
+  const float r[4]);
+static int raycasting_shells_add(raycasting_shells_t* shells, int* maxshells, const raycasting_bins_t* bins, int c,
+  const float r[4])
+{
+  const float* const dom = bins->domain + RAYCASTING_DOMAIN * c;
+  int result = EXIT_SUCCESS, lo[2], hi[2], n[2], i, j;
+  for (i = 0; i < 2; ++i) { /* the triangle's part of the candidate (local), then the halvings that still cover it */
+    const double d0 = dom[2 * i], d1 = dom[2 * i + 1], extent = LIBXS_MAX(d1 - d0, 1E-30);
+    const double a = LIBXS_CLMP((r[2 * i] - d0) / extent, 0.0, 1.0), b = LIBXS_CLMP((r[2 * i + 1] - d0) / extent, 0.0, 1.0);
+    n[i] = 0;
+    while (n[i] < RAYCASTING_SHELLDEPTH && (b - a) * (2 << n[i]) <= 1) ++n[i];
+    lo[i] = LIBXS_MIN((int)(a * (1 << n[i])), (1 << n[i]) - 1);
+    hi[i] = LIBXS_MIN((int)(b * (1 << n[i])), (1 << n[i]) - 1);
+  }
+  for (j = lo[1]; j <= hi[1] && EXIT_SUCCESS == result; ++j) {
+    for (i = lo[0]; i <= hi[0] && EXIT_SUCCESS == result; ++i) {
+      if (shells->nshells == *maxshells) {
+        const int size = LIBXS_MAX(2 * *maxshells, 1024);
+        int* const shell = (int*)realloc(shells->shell, sizeof(int) * 2 * size);
+        if (NULL != shell) {
+          shells->shell = shell;
+          *maxshells = size;
+        }
+        else result = EXIT_FAILURE;
+      }
+      if (EXIT_SUCCESS == result) {
+        shells->shell[2 * shells->nshells + 0] = c;
+        shells->shell[2 * shells->nshells + 1] = i | (j << 8) | (n[0] << 16) | (n[1] << 24);
+        ++shells->nshells;
+      }
+    }
+  }
+  return result;
+}
+
+
+int raycasting_shells_init(raycasting_shells_t* shells, const raycasting_scene_t* scene, const raycasting_bins_t* bins,
+  double nbytes)
+{
+  int* const pfirst = (int*)calloc((size_t)scene->npatches + 1, sizeof(int));
+  int result = (NULL != pfirst ? EXIT_SUCCESS : EXIT_FAILURE), maxshells = 0, t, c, k;
+  double diagonal = 0;
+  memset(shells, 0, sizeof(*shells));
+  for (k = 0; k < 3; ++k) diagonal += (double)(scene->hi[k] - scene->lo[k]) * (scene->hi[k] - scene->lo[k]);
+  if (EXIT_SUCCESS == result) result = raycasting_mesh_fit(&shells->mesh, scene, nbytes);
+  if (EXIT_SUCCESS == result && 0 < shells->mesh.ntriangles) result = raycasting_mesh_tree(&shells->mesh);
+  if (EXIT_SUCCESS == result) {
+    shells->tri = (int*)malloc(sizeof(int) * 4 * ((size_t)shells->mesh.ntriangles + 1));
+    if (NULL == shells->tri) result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result) { /* candidates of a patch follow each other (raycasting_bins_init) */
+    shells->eps = shells->mesh.eps * (1 + 1E-3) + 1E-6 * sqrt(diagonal); /* the boxes and the test in float */
+    for (k = 0; k < shells->mesh.nnodes; ++k) {
+      for (c = 0; c < 3; ++c) {
+        shells->mesh.nodebox[6 * k + c] -= (float)shells->eps;
+        shells->mesh.nodebox[6 * k + 3 + c] += (float)shells->eps;
+      }
+    }
+    for (c = 0; c < bins->ncandidates; ++c) ++pfirst[bins->patch[c] + 1];
+    for (k = 0; k < scene->npatches; ++k) pfirst[k + 1] += pfirst[k];
+  }
+  for (t = 0; t < shells->mesh.ntriangles && EXIT_SUCCESS == result; ++t) {
+    const int* const tri = shells->mesh.triangle + RAYCASTING_TRIANGLE * t;
+    const float* const w = shells->mesh.uv + 6 * t;
+    float r[4];
+    r[0] = LIBXS_MIN(LIBXS_MIN(w[0], w[2]), w[4]);
+    r[1] = LIBXS_MAX(LIBXS_MAX(w[0], w[2]), w[4]);
+    r[2] = LIBXS_MIN(LIBXS_MIN(w[1], w[3]), w[5]);
+    r[3] = LIBXS_MAX(LIBXS_MAX(w[1], w[3]), w[5]);
+    shells->tri[4 * t + 0] = tri[0];
+    shells->tri[4 * t + 1] = tri[1];
+    shells->tri[4 * t + 2] = tri[2];
+    shells->tri[4 * t + 3] = shells->nshells;
+    for (c = pfirst[tri[3]]; c < pfirst[tri[3] + 1] && EXIT_SUCCESS == result; ++c) { /* kept candidates of its patch */
+      const float* const dom = bins->domain + RAYCASTING_DOMAIN * c;
+      if (r[0] <= dom[1] && dom[0] <= r[1] && r[2] <= dom[3] && dom[2] <= r[3]) {
+        result = raycasting_shells_add(shells, &maxshells, bins, c, r);
+      }
+    }
+  }
+  if (EXIT_SUCCESS == result) { /* one more entry ends the last triangle's shells */
+    memset(shells->tri + 4 * shells->mesh.ntriangles, 0, sizeof(int) * 4);
+    shells->tri[4 * shells->mesh.ntriangles + 3] = shells->nshells;
+  }
+  else raycasting_shells_release(shells);
+  free(pfirst);
+  return result;
+}
+
+
+double raycasting_shells_bytes(const raycasting_shells_t* shells)
+{
+  return 12.0 * shells->mesh.nvertices + 16.0 * (shells->mesh.ntriangles + 1) + 8.0 * shells->nshells
+       + (24.0 + 4.0 * LIBXS_KDTREE_BVH) * shells->mesh.nnodes + 4.0 * shells->mesh.ntriangles;
+}
+
+
+void raycasting_shells_release(raycasting_shells_t* shells)
+{
+  if (NULL != shells) {
+    raycasting_mesh_release(&shells->mesh);
+    free(shells->tri);
+    free(shells->shell);
+    memset(shells, 0, sizeof(*shells));
+  }
+}

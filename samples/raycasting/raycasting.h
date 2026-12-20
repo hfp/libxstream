@@ -87,6 +87,8 @@
 #define RAYCASTING_TRIANGLE 4
 /* cells per direction of a patch's grid at most (raycasting_scene_grid): bounds of strongly rational patches */
 #define RAYCASTING_GRIDMAX 1024
+/* halvings along u and along v of a shell's piece at most (solver 3) */
+#define RAYCASTING_SHELLDEPTH 4
 
 
 /* Bezier patches: control points stored row by row (u varies fastest), RAYCASTING_POINT each. */
@@ -169,6 +171,18 @@ typedef struct raycasting_mesh_t {
   double eps;
 } raycasting_mesh_t;
 
+/**
+ * Shells (solver 3): a mesh whose tree's boxes are widened by eps (beyond the mesh's tolerance), per triangle its
+ * corners and its first shell (one more entry ends the last), and per shell a candidate under the triangle and the
+ * dyadic piece of it to start from (iu | iv << 8 | nu << 16 | nv << 24).
+ */
+typedef struct raycasting_shells_t {
+  raycasting_mesh_t mesh;
+  int *tri, *shell;
+  int nshells;
+  double eps;
+} raycasting_shells_t;
+
 
 /**
  * Reads the surfaces of an Open Inventor (ASCII) file as Bezier patches: NURBS surfaces (also indexed),
@@ -249,12 +263,13 @@ void raycasting_bins_swap(raycasting_bins_t* bins);
 void raycasting_bins_release(raycasting_bins_t* bins);
 
 /**
- * Renders a frame on the host with the device kernel (reference): solver 0 (Newton), 1 (certified), or 2
- * (both), with continuation (coarse pixels first, their roots start Newton of the others) or not. Roots in
+ * Renders a frame on the host with the device kernel (reference): solver 0 (Newton), 1 (certified), 2
+ * (both), or 3 (certified from shells, NULL unless solver 3), with continuation (coarse pixels first, their roots start Newton of the others) or not. Roots in
  * order per pixel as asked by frame[14] (certified, at most RAYCASTING_MAXROOTS).
  */
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
-  const raycasting_bins_t* bins, const float frame[], int width, int height, int solver, int continuation);
+  const raycasting_bins_t* bins, const raycasting_shells_t* shells, const float frame[], int width, int height, int solver,
+  int continuation);
 /* Adds the counters of the certificate of a solver state (NULL: none), the kernel's RAYCASTING_TALLY on the host. */
 void raycasting_cpu_add(const void* st);
 /* Sums of the counters of the certificate (RAYCASTING_NTALLY) over the reference's frames since the last reset. */
@@ -319,6 +334,16 @@ int raycasting_mesh_render(float info[], const raycasting_mesh_t* mesh, const ra
 int raycasting_mesh_write(const raycasting_mesh_t* mesh, const char filename[], double eps, double nbytes);
 /* Releases a mesh. */
 void raycasting_mesh_release(raycasting_mesh_t* mesh);
+/**
+ * Shells of the candidates (bins) under a mesh within nbytes (raycasting_mesh_fit): a ray that meets a patch passes
+ * within eps of a triangle above the root, and the pieces under that triangle hold it. A piece is at most
+ * RAYCASTING_SHELLDEPTH halvings deep along u and v, and covers the triangle's part of the candidate (up to four).
+ */
+int raycasting_shells_init(raycasting_shells_t* shells, const raycasting_scene_t* scene, const raycasting_bins_t* bins,
+  double nbytes);
+/* Memory of the shells on the device: positions, triangles, tree, and shells. */
+double raycasting_shells_bytes(const raycasting_shells_t* shells);
+void raycasting_shells_release(raycasting_shells_t* shells);
 
 /* Kind of a result t against the reference: 0 (missed), 1 (false), 2 (other), or negative (agrees). */
 int raycasting_cases_kind(double t, double tref);
