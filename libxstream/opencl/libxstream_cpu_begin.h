@@ -245,6 +245,8 @@ LIBXS_PRAGMA_DIAG_OFF("-Wmaybe-uninitialized")
 /* The integer built-ins, over the type their operands have in common. */
 #define min(A, B) LIBXS_MIN(A, B)
 #define max(A, B) LIBXS_MAX(A, B)
+/* Scalar clamp (integer or float): the least of the largest of X and LO, and HI. */
+#define clamp(X, LO, HI) LIBXS_MIN(LIBXS_MAX(X, LO), HI)
 /* The scalar form (C nonzero selects B); the host's select(2) is a system call. */
 #define select(A, B, C) ((C) ? (B) : (A))
 /* Of floats only (libxstream_vectors.h). */
