@@ -47,11 +47,11 @@ typedef struct raycasting_device_t {
   void *info, *versions;
   void *hit, *cand; /* state of a pixel between versions: (u, v) of its root and their kind, and its candidate */
   void *curves, *tcurve, *titems, *trim, *tmap; /* trimming */
-  void *box, *bvhbox, *bvhnode, *bvhitems; /* trees of bounding volumes */
+  void *box, *bvhtree, *bvhqbox, *bvhitems; /* trees of bounding volumes (packed) */
   void *tasks, *results, *counters, *tbits, *winner; /* queued certification (capacity tasks) */
   void* layers; /* roots in order per pixel (RAYCASTING_ROOTS) */
   void *corner, *attribs; /* corner attributes of the patches (normals, colors) */
-  void *mvertex, *mtri, *mbox, *mnode, *mitems, *shells; /* shells (solver 3) */
+  void *mvertex, *mtri, *mtree, *mqbox, *mitems, *shells; /* shells (solver 3) */
   float eps; /* shells: distance of a triangle to the ray, at most */
   int mroot; /* shells: root of the mesh's tree (negative: none) */
   size_t maxitems;
@@ -284,13 +284,15 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
     result = raycasting_put(&device->box, bins->box,
       sizeof(float) * RAYCASTING_BOX * LIBXS_MAX(bins->ncandidates, 1), &device->nbytes, stream);
   }
-  if (EXIT_SUCCESS == result) {
-    result = raycasting_put(&device->bvhbox, bins->bvhbox,
-      sizeof(float) * RAYCASTING_BOX * LIBXS_MAX(bins->nnodes, 1), &device->nbytes, stream);
+  if (EXIT_SUCCESS == result) { /* without a tree, a word in its place */
+    const unsigned int none = 0;
+    result = raycasting_put(&device->bvhtree, 0 < bins->bvhwords ? bins->bvhtree : &none,
+      0 < bins->bvhwords ? sizeof(unsigned int) * bins->bvhwords : sizeof(none), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
-    result = raycasting_put(&device->bvhnode, bins->bvhnode,
-      sizeof(int) * RAYCASTING_NODE * LIBXS_MAX(bins->nnodes, 1), &device->nbytes, stream);
+    const unsigned short none = 0;
+    result = raycasting_put(&device->bvhqbox, 0 < bins->bvhwords ? bins->bvhqbox : &none,
+      0 < bins->bvhwords ? sizeof(unsigned short) * RAYCASTING_BOX * bins->nnodes : sizeof(none), &device->nbytes, stream);
   }
   if (EXIT_SUCCESS == result) {
     result = raycasting_put(&device->bvhitems, bins->bvhitems,
@@ -337,8 +339,8 @@ static void raycasting_release(raycasting_device_t* device)
 {
   if (NULL != device->mvertex) libxstream_mem_deallocate(device->mvertex);
   if (NULL != device->mtri) libxstream_mem_deallocate(device->mtri);
-  if (NULL != device->mbox) libxstream_mem_deallocate(device->mbox);
-  if (NULL != device->mnode) libxstream_mem_deallocate(device->mnode);
+  if (NULL != device->mtree) libxstream_mem_deallocate(device->mtree);
+  if (NULL != device->mqbox) libxstream_mem_deallocate(device->mqbox);
   if (NULL != device->mitems) libxstream_mem_deallocate(device->mitems);
   if (NULL != device->shells) libxstream_mem_deallocate(device->shells);
   if (NULL != device->points && device->points != device->nets) libxstream_mem_deallocate(device->points);
@@ -366,8 +368,8 @@ static void raycasting_release(raycasting_device_t* device)
   if (NULL != device->trim) libxstream_mem_deallocate(device->trim);
   if (NULL != device->tmap) libxstream_mem_deallocate(device->tmap);
   if (NULL != device->box) libxstream_mem_deallocate(device->box);
-  if (NULL != device->bvhbox) libxstream_mem_deallocate(device->bvhbox);
-  if (NULL != device->bvhnode) libxstream_mem_deallocate(device->bvhnode);
+  if (NULL != device->bvhtree) libxstream_mem_deallocate(device->bvhtree);
+  if (NULL != device->bvhqbox) libxstream_mem_deallocate(device->bvhqbox);
   if (NULL != device->bvhitems) libxstream_mem_deallocate(device->bvhitems);
   if (NULL != device->tasks) libxstream_mem_deallocate(device->tasks);
   if (NULL != device->results) libxstream_mem_deallocate(device->results);
@@ -512,8 +514,8 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
       if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 26, device->trim);
       if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 27, device->tmap);
       if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 28, device->box);
-      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 29, device->bvhbox);
-      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 30, device->bvhnode);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 29, device->bvhtree);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 30, device->bvhqbox);
       if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 31, device->bvhitems);
       if (EXIT_SUCCESS == result) {
         const int root = (0 != bins->bvh ? bins->bvhroot[v] : -1);
@@ -530,8 +532,8 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
       if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 38, device->layers);
       if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 39, device->mvertex);
       if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 40, device->mtri);
-      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 41, device->mbox);
-      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 42, device->mnode);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 41, device->mtree);
+      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 42, device->mqbox);
       if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 43, device->mitems);
       if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 44, device->shells);
       if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 45, sizeof(int), &device->mroot);
@@ -1003,11 +1005,11 @@ int main(int argc, char* argv[])
         stream);
     }
     if (EXIT_SUCCESS == result) {
-      result = raycasting_put(&device.mbox, shells.mesh.nodebox, sizeof(float) * 6 * shells.mesh.nnodes, &nbytes, stream);
+      result = raycasting_put(&device.mtree, shells.mesh.tree, sizeof(unsigned int) * shells.mesh.nwords, &nbytes, stream);
     }
     if (EXIT_SUCCESS == result) {
-      result = raycasting_put(&device.mnode, shells.mesh.node, sizeof(int) * LIBXS_KDTREE_BVH * shells.mesh.nnodes, &nbytes,
-        stream);
+      result = raycasting_put(&device.mqbox, shells.mesh.qbox, sizeof(unsigned short) * RAYCASTING_BOX * shells.mesh.nnodes,
+        &nbytes, stream);
     }
     if (EXIT_SUCCESS == result) {
       result = raycasting_put(&device.mitems, shells.mesh.items, sizeof(int) * shells.mesh.ntriangles, &nbytes, stream);
@@ -1070,7 +1072,7 @@ int main(int argc, char* argv[])
       fprintf(text, "mesh x%g: none within %.2f MB (bounds of the patches too large)\n", mfactor[m],
         mfactor[m] * device.nbytes / 1048576.0);
     }
-    if (EXIT_SUCCESS == result && 0 < mesh[m].ntriangles) result = raycasting_mesh_tree(mesh + m);
+    if (EXIT_SUCCESS == result && 0 < mesh[m].ntriangles) result = raycasting_mesh_tree(mesh + m, 0);
     if (EXIT_SUCCESS == result && 0 < mesh[m].ntriangles) {
       fprintf(text, "mesh x%g: eps=%.3g of the diagonal, %i triangles, %i vertices, %.2f MB (patches: %.2f MB)\n", mfactor[m],
         mesh[m].eps / LIBXS_MAX(sqrt(diagonal), 1E-30), mesh[m].ntriangles, mesh[m].nvertices,

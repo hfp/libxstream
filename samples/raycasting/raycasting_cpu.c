@@ -77,10 +77,10 @@ int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_
         raycasting(info, hit, cand, scene->points, scene->patches, bins->domain, bins->patch, bins->nets, bins->first,
           bins->depth, bins->bounds, bins->offset, bins->items, bins->version, frame, width, height, bins->tile,
           bins->ntiles_x, bins->nversions, v, solver, pass, scene->curves, scene->tcurve, bins->titems, bins->trim,
-          bins->tmap, bins->box, bins->bvhbox, bins->bvhnode, bins->bvhitems, 0 != bins->bvh ? bins->bvhroot[v] : -1,
+          bins->tmap, bins->box, bins->bvhtree, bins->bvhqbox, bins->bvhitems, 0 != bins->bvh ? bins->bvhroot[v] : -1,
           NULL /*tasks*/, NULL /*counters*/, NULL /*tbits*/, NULL /*winner*/, 0 /*capacity: inline*/, layers,
           NULL != shells ? shells->mesh.vertex : NULL, NULL != shells ? shells->tri : NULL,
-          NULL != shells ? shells->mesh.nodebox : NULL, NULL != shells ? shells->mesh.node : NULL,
+          NULL != shells ? shells->mesh.tree : NULL, NULL != shells ? shells->mesh.qbox : NULL,
           NULL != shells ? shells->mesh.items : NULL, NULL != shells ? shells->shell : NULL,
           (NULL != shells && 0 < shells->mesh.nnodes) ? 0 : -1, NULL != shells ? (float)shells->eps : 0.0f);
       }

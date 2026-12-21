@@ -3576,14 +3576,12 @@ static int raycasting_bvh(raycasting_bins_t* bins, int leaf)
   const int n = bins->ncandidates, n1 = LIBXS_MAX(n, 1), nmax = 2 * n1;
   float* const vbox = (float*)malloc(sizeof(float) * RAYCASTING_BOX * n1);
   int* const local = (int*)malloc(sizeof(int) * n1);
+  float* const nodebox = (float*)malloc(sizeof(float) * RAYCASTING_BOX * nmax);
+  int* const node = (int*)malloc(sizeof(int) * RAYCASTING_NODE * nmax);
   int result = EXIT_SUCCESS, nnodes = 0, nitems = 0, c, v, i, j;
   bins->box = (float*)malloc(sizeof(float) * RAYCASTING_BOX * n1);
-  bins->bvhbox = (float*)malloc(sizeof(float) * RAYCASTING_BOX * nmax);
-  bins->bvhnode = (int*)malloc(sizeof(int) * RAYCASTING_NODE * nmax);
   bins->bvhitems = (int*)malloc(sizeof(int) * n1);
-  if (NULL == vbox || NULL == local || NULL == bins->box || NULL == bins->bvhbox || NULL == bins->bvhnode
-      || NULL == bins->bvhitems)
-  {
+  if (NULL == vbox || NULL == local || NULL == bins->box || NULL == nodebox || NULL == node || NULL == bins->bvhitems) {
     result = EXIT_FAILURE;
   }
   for (c = 0; c < n && EXIT_SUCCESS == result; ++c) {
@@ -3615,13 +3613,13 @@ static int raycasting_bvh(raycasting_bins_t* bins, int leaf)
     }
     bins->bvhroot[v] = -1;
     if (0 < m) {
-      result = libxs_kdtree_bvh(bins->bvhnode + RAYCASTING_NODE * nnodes, bins->bvhbox + RAYCASTING_BOX * nnodes,
-        bins->bvhitems + nitems, &nn, vbox, m, leaf);
+      result = libxs_kdtree_bvh(node + RAYCASTING_NODE * nnodes, nodebox + RAYCASTING_BOX * nnodes, bins->bvhitems + nitems, &nn,
+        vbox, m, leaf);
       for (i = nnodes; i < nnodes + nn && EXIT_SUCCESS == result; ++i) { /* after the other versions' trees */
-        int* const node = bins->bvhnode + RAYCASTING_NODE * i;
-        for (j = 0; j < 8; ++j) node[j] += (0 <= node[j] ? nnodes : 0);
-        if (0 < node[9]) node[8] += nitems;
-        else node[11] += nnodes;
+        int* const x = node + RAYCASTING_NODE * i;
+        for (j = 0; j < 8; ++j) x[j] += (0 <= x[j] ? nnodes : 0);
+        if (0 < x[9]) x[8] += nitems;
+        else x[11] += nnodes;
       }
       for (i = nitems; i < nitems + m && EXIT_SUCCESS == result; ++i) bins->bvhitems[i] = local[bins->bvhitems[i]];
       bins->bvhroot[v] = nnodes;
@@ -3630,6 +3628,11 @@ static int raycasting_bvh(raycasting_bins_t* bins, int leaf)
     }
   }
   bins->nnodes = nnodes;
+  if (EXIT_SUCCESS == result && 0 < nnodes) {
+    result = raycasting_tree_pack(&bins->bvhtree, &bins->bvhqbox, &bins->bvhwords, node, nodebox, nnodes, n);
+  }
+  free(nodebox);
+  free(node);
   free(vbox);
   free(local);
   return result;
@@ -3911,8 +3914,8 @@ void raycasting_bins_release(raycasting_bins_t* bins)
 {
   if (NULL != bins) {
     free(bins->box);
-    free(bins->bvhbox);
-    free(bins->bvhnode);
+    free(bins->bvhtree);
+    free(bins->bvhqbox);
     free(bins->bvhitems);
     free(bins->spare.depth);
     free(bins->spare.bounds);
@@ -3933,4 +3936,24 @@ void raycasting_bins_release(raycasting_bins_t* bins)
     free(bins->shared);
     memset(bins, 0, sizeof(*bins));
   }
+}
+
+
+int raycasting_tree_pack(unsigned int** tree, unsigned short** qbox, size_t* nwords, const int node[], const float nodebox[],
+  int nnodes, int nitems)
+{
+  const size_t n = libxs_kdtree_bvh_pack(NULL, NULL, node, nodebox, nnodes, nitems);
+  int result = ((0 < n && n - LIBXS_KDTREE_PACK <= ((size_t)1 << 27)) ? EXIT_SUCCESS : EXIT_FAILURE); /* bits: 32-bit */
+  free(*tree);
+  free(*qbox);
+  *tree = NULL;
+  *qbox = NULL;
+  *nwords = 0;
+  if (EXIT_SUCCESS == result) {
+    *tree = (unsigned int*)malloc(sizeof(unsigned int) * n);
+    *qbox = (unsigned short*)malloc(sizeof(unsigned short) * RAYCASTING_BOX * nnodes);
+    if (NULL != *tree && NULL != *qbox && n == libxs_kdtree_bvh_pack(*tree, *qbox, node, nodebox, nnodes, nitems)) *nwords = n;
+    else result = EXIT_FAILURE;
+  }
+  return result;
 }

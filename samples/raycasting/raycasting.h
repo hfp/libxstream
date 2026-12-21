@@ -131,9 +131,10 @@ typedef struct raycasting_bins_t {
   float* tmap; /* RAYCASTING_TMAP per candidate */
   int* titems; /* trim pieces of the candidates */
   float* box; /* RAYCASTING_BOX per candidate */
-  float* bvhbox; /* RAYCASTING_BOX per node of the trees */
-  int* bvhnode; /* RAYCASTING_NODE per node, in preorder: an inner node's left child follows it */
+  unsigned int* bvhtree; /* trees of all versions packed as one (raycasting_tree_pack) */
+  unsigned short* bvhqbox; /* box per node of the trees (16 bits on the tree's grid) */
   int* bvhitems; /* candidates of the leaves */
+  size_t bvhwords; /* of the packed trees */
   int bvhroot[RAYCASTING_MAXVERSIONS]; /* a tree per version (-1: none) */
   int nnodes, bvh; /* bvh: candidates by the trees instead of the tiles */
   int* shared; /* per patch: its only candidate if that one's net is the patch's control points, else -1 */
@@ -165,8 +166,11 @@ typedef struct raycasting_cases_t {
 
 /* Triangles of a tessellation (raycasting_mesh_build): vertices, triangles with the (u, v) of their corners, and a tree. */
 typedef struct raycasting_mesh_t {
-  float *vertex, *uv, *nodebox;
-  int *triangle, *node, *items;
+  float *vertex, *uv;
+  int *triangle, *items;
+  unsigned int* tree; /* packed (raycasting_tree_pack) */
+  unsigned short* qbox;
+  size_t nwords; /* of the tree */
   int nvertices, ntriangles, nnodes, maxvertices, maxtriangles;
   double eps;
 } raycasting_mesh_t;
@@ -261,6 +265,12 @@ int raycasting_bins_update(raycasting_bins_t* bins, const float frame[], int wid
 /* Exchanges the arrays of this frame (depth, bounds, offset, items) and the spare ones: the next update does not touch the former. */
 void raycasting_bins_swap(raycasting_bins_t* bins);
 void raycasting_bins_release(raycasting_bins_t* bins);
+/**
+ * Packs a tree (or several in one array) of libxs_kdtree_bvh over nitems items (libxs_kdtree_bvh_pack) into tree and
+ * qbox (allocated; free both), e.g., for tree_pnext on the device; fails beyond what the walk can index.
+ */
+int raycasting_tree_pack(unsigned int** tree, unsigned short** qbox, size_t* nwords, const int node[], const float nodebox[],
+  int nnodes, int nitems);
 
 /**
  * Renders a frame on the host with the device kernel (reference): solver 0 (Newton), 1 (certified), 2
@@ -318,8 +328,8 @@ int raycasting_mesh_build(raycasting_mesh_t* mesh, const raycasting_scene_t* sce
 int raycasting_mesh_fit(raycasting_mesh_t* mesh, const raycasting_scene_t* scene, double nbytes);
 /* Memory of a mesh without its tree: positions and normals of the vertices, and three indices per triangle. */
 double raycasting_mesh_bytes(const raycasting_mesh_t* mesh);
-/* Tree of bounding volumes over the triangles (raycasting_mesh_render). */
-int raycasting_mesh_tree(raycasting_mesh_t* mesh);
+/* Tree of bounding volumes over the triangles (raycasting_mesh_render), its boxes widened by pad. */
+int raycasting_mesh_tree(raycasting_mesh_t* mesh, double pad);
 /**
  * Nearest triangle of every pixel, kept by its patch's trimming unless trimmed is zero: info as the reference's (t, 0,
  * patch; t negative: none).

@@ -1858,11 +1858,11 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
   global const int* restrict items, global const int* restrict versions, global const float* restrict frame, int width,
   int height, int tile, int ntiles_x, int nversions, int version, int solver, int pass, global const float* restrict curves,
   global const int* restrict tcurve, global const int* restrict titems, global const int* restrict trim,
-  global const float* restrict tmap, global const float* restrict box, global const float* restrict bvhbox,
-  global const int* restrict bvhnode, global const int* restrict bvhitems, int root, global int* restrict tasks,
+  global const float* restrict tmap, global const float* restrict box, global const uint* restrict bvhtree,
+  global const ushort* restrict bvhqbox, global const int* restrict bvhitems, int root, global int* restrict tasks,
   global int* restrict counters, global int* restrict tbits, global int* restrict winner, int capacity,
   global float* restrict layers, global const float* restrict mvertex, global const int* restrict mtri,
-  global const float* restrict mbox, global const int* restrict mnode, global const int* restrict mitems,
+  global const uint* restrict mtree, global const ushort* restrict mqbox, global const int* restrict mitems,
   global const int* restrict shells, int mroot, float eps)
 {
   const int gx = (int)get_global_id(0), gy = (int)get_global_id(1); /* pass 2: odd row, then odd x of the even row */
@@ -1951,7 +1951,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
         }
       }
       while (0 == coherent /* continuation trusted */
-             && 0 <= (c = tree_next(&it, bvhbox, bvhnode, 0 != tree ? bvhitems : items, eye, inv, limit)))
+             && 0 <= (c = tree_pnext(&it, bvhtree, bvhqbox, 0 != tree ? bvhitems : items, eye, inv, limit)))
       {
         if ((0 == tree /* tile: nearest first, i.e., no nearer root behind the limit, and the pixel within the bounds */
                 ? (depth[c] <= limit && bounds[4 * c + 0] <= x && x <= bounds[4 * c + 1]
@@ -2044,8 +2044,8 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
 #endif
       if (3 == RAYCASTING_SOLVE(solver)) tree_begin(&it, mroot, 0, 0, dir); /* shells: the mesh's tree (boxes plus eps) */
       while (0 <= (c = (3 == RAYCASTING_SOLVE(solver)
-                         ? tree_next(&it, mbox, mnode, mitems, eye, inv, 0 <= st.t ? st.t : RAYCASTING_FAR)
-                         : tree_next(&it, bvhbox, bvhnode, 0 != tree ? bvhitems : items, eye, inv,
+                         ? tree_pnext(&it, mtree, mqbox, mitems, eye, inv, 0 <= st.t ? st.t : RAYCASTING_FAR)
+                         : tree_pnext(&it, bvhtree, bvhqbox, 0 != tree ? bvhitems : items, eye, inv,
                              0 <= st.t ? st.t : RAYCASTING_FAR))))
       {
         int sh = 0, shend = 0, piece = 0, cb = c; /* candidates of the item, and the pieces to start from */

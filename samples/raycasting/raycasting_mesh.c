@@ -380,8 +380,8 @@ void raycasting_mesh_release(raycasting_mesh_t* mesh)
     free(mesh->vertex);
     free(mesh->uv);
     free(mesh->triangle);
-    free(mesh->node);
-    free(mesh->nodebox);
+    free(mesh->tree);
+    free(mesh->qbox);
     free(mesh->items);
     memset(mesh, 0, sizeof(*mesh));
   }
@@ -462,19 +462,17 @@ int raycasting_mesh_fit(raycasting_mesh_t* mesh, const raycasting_scene_t* scene
 }
 
 
-int raycasting_mesh_tree(raycasting_mesh_t* mesh)
+int raycasting_mesh_tree(raycasting_mesh_t* mesh, double pad)
 {
   const int n = LIBXS_MAX(mesh->ntriangles, 1);
   float* const box = (float*)malloc(sizeof(float) * 6 * n);
+  float* const nodebox = (float*)malloc(sizeof(float) * 6 * 2 * n);
+  int* const node = (int*)malloc(sizeof(int) * LIBXS_KDTREE_BVH * 2 * n);
   int result, t, i, k;
-  free(mesh->node);
-  free(mesh->nodebox);
   free(mesh->items);
-  mesh->node = (int*)malloc(sizeof(int) * LIBXS_KDTREE_BVH * 2 * n);
-  mesh->nodebox = (float*)malloc(sizeof(float) * 6 * 2 * n);
   mesh->items = (int*)malloc(sizeof(int) * n);
   mesh->nnodes = 0;
-  result = ((NULL != box && NULL != mesh->node && NULL != mesh->nodebox && NULL != mesh->items) ? EXIT_SUCCESS : EXIT_FAILURE);
+  result = ((NULL != box && NULL != node && NULL != nodebox && NULL != mesh->items) ? EXIT_SUCCESS : EXIT_FAILURE);
   for (t = 0; t < mesh->ntriangles && EXIT_SUCCESS == result; ++t) {
     const int* const tri = mesh->triangle + RAYCASTING_TRIANGLE * t;
     for (i = 0; i < 3; ++i) {
@@ -486,8 +484,19 @@ int raycasting_mesh_tree(raycasting_mesh_t* mesh)
     }
   }
   if (EXIT_SUCCESS == result && 0 < mesh->ntriangles) {
-    result = libxs_kdtree_bvh(mesh->node, mesh->nodebox, mesh->items, &mesh->nnodes, box, mesh->ntriangles, RAYCASTING_LEAF);
+    result = libxs_kdtree_bvh(node, nodebox, mesh->items, &mesh->nnodes, box, mesh->ntriangles, RAYCASTING_LEAF);
   }
+  for (t = 0; t < mesh->nnodes && EXIT_SUCCESS == result; ++t) {
+    for (i = 0; i < 3; ++i) {
+      nodebox[6 * t + i] -= (float)pad;
+      nodebox[6 * t + 3 + i] += (float)pad;
+    }
+  }
+  if (EXIT_SUCCESS == result && 0 < mesh->nnodes) {
+    result = raycasting_tree_pack(&mesh->tree, &mesh->qbox, &mesh->nwords, node, nodebox, mesh->nnodes, mesh->ntriangles);
+  }
+  free(nodebox);
+  free(node);
   free(box);
   return result;
 }
@@ -506,7 +515,7 @@ static double raycasting_mesh_ray(int* p, const raycasting_mesh_t* mesh, const r
   *p = -1;
   for (i = 0; i < 3; ++i) inv[i] = 1.0f / dir[i];
   tree_begin(&walk, 0 < mesh->nnodes ? 0 : -1, 0, 0, dir);
-  while (0 <= (c = tree_next(&walk, mesh->nodebox, mesh->node, mesh->items, eye, inv, 0 > best ? FLT_MAX : (float)best))) {
+  while (0 <= (c = tree_pnext(&walk, mesh->tree, mesh->qbox, mesh->items, eye, inv, 0 > best ? FLT_MAX : (float)best))) {
     const int* const tri = mesh->triangle + RAYCASTING_TRIANGLE * c;
     const float *const a = mesh->vertex + 3 * tri[0], *const b = mesh->vertex + 3 * tri[1], *const d = mesh->vertex + 3 * tri[2];
     double e1[3], e2[3], s[3], q[3], h[3], det;
@@ -636,19 +645,13 @@ int raycasting_shells_init(raycasting_shells_t* shells, const raycasting_scene_t
   memset(shells, 0, sizeof(*shells));
   for (k = 0; k < 3; ++k) diagonal += (double)(scene->hi[k] - scene->lo[k]) * (scene->hi[k] - scene->lo[k]);
   if (EXIT_SUCCESS == result) result = raycasting_mesh_fit(&shells->mesh, scene, nbytes);
-  if (EXIT_SUCCESS == result && 0 < shells->mesh.ntriangles) result = raycasting_mesh_tree(&shells->mesh);
+  if (EXIT_SUCCESS == result) shells->eps = shells->mesh.eps * (1 + 1E-3) + 1E-6 * sqrt(diagonal); /* boxes and test in float */
+  if (EXIT_SUCCESS == result && 0 < shells->mesh.ntriangles) result = raycasting_mesh_tree(&shells->mesh, shells->eps);
   if (EXIT_SUCCESS == result) {
     shells->tri = (int*)malloc(sizeof(int) * 4 * ((size_t)shells->mesh.ntriangles + 1));
     if (NULL == shells->tri) result = EXIT_FAILURE;
   }
   if (EXIT_SUCCESS == result) { /* candidates of a patch follow each other (raycasting_bins_init) */
-    shells->eps = shells->mesh.eps * (1 + 1E-3) + 1E-6 * sqrt(diagonal); /* the boxes and the test in float */
-    for (k = 0; k < shells->mesh.nnodes; ++k) {
-      for (c = 0; c < 3; ++c) {
-        shells->mesh.nodebox[6 * k + c] -= (float)shells->eps;
-        shells->mesh.nodebox[6 * k + 3 + c] += (float)shells->eps;
-      }
-    }
     for (c = 0; c < bins->ncandidates; ++c) ++pfirst[bins->patch[c] + 1];
     for (k = 0; k < scene->npatches; ++k) pfirst[k + 1] += pfirst[k];
   }
@@ -684,7 +687,7 @@ int raycasting_shells_init(raycasting_shells_t* shells, const raycasting_scene_t
 double raycasting_shells_bytes(const raycasting_shells_t* shells)
 {
   return 12.0 * shells->mesh.nvertices + 16.0 * (shells->mesh.ntriangles + 1) + 8.0 * shells->nshells
-       + (24.0 + 4.0 * LIBXS_KDTREE_BVH) * shells->mesh.nnodes + 4.0 * shells->mesh.ntriangles;
+       + 4.0 * shells->mesh.nwords + 12.0 * shells->mesh.nnodes + 4.0 * shells->mesh.ntriangles;
 }
 
 
