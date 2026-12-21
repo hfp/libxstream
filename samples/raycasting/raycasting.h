@@ -267,7 +267,7 @@ void raycasting_bins_swap(raycasting_bins_t* bins);
 void raycasting_bins_release(raycasting_bins_t* bins);
 /**
  * Packs a tree (or several in one array) of libxs_kdtree_bvh over nitems items (libxs_kdtree_bvh_pack) into tree and
- * qbox (allocated; free both), e.g., for tree_pnext on the device; fails beyond what the walk can index.
+ * qbox (allocated; free both), e.g., for tree_next on the device; fails beyond what the walk can index.
  */
 int raycasting_tree_pack(unsigned int** tree, unsigned short** qbox, size_t* nwords, const int node[], const float nodebox[],
   int nnodes, int nitems);

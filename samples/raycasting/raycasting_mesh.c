@@ -515,7 +515,7 @@ static double raycasting_mesh_ray(int* p, const raycasting_mesh_t* mesh, const r
   *p = -1;
   for (i = 0; i < 3; ++i) inv[i] = 1.0f / dir[i];
   tree_begin(&walk, 0 < mesh->nnodes ? 0 : -1, 0, 0, dir);
-  while (0 <= (c = tree_pnext(&walk, mesh->tree, mesh->qbox, mesh->items, eye, inv, 0 > best ? FLT_MAX : (float)best))) {
+  while (0 <= (c = tree_next(&walk, mesh->tree, mesh->qbox, mesh->items, eye, inv, 0 > best ? FLT_MAX : (float)best))) {
     const int* const tri = mesh->triangle + RAYCASTING_TRIANGLE * c;
     const float *const a = mesh->vertex + 3 * tri[0], *const b = mesh->vertex + 3 * tri[1], *const d = mesh->vertex + 3 * tri[2];
     double e1[3], e2[3], s[3], q[3], h[3], det;

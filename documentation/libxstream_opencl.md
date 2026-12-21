@@ -251,7 +251,7 @@ The headers in [`libxstream/opencl`](https://github.com/hfp/libxstream/tree/main
 | `libxstream_vectors.h` | Vector types where a compiler has none, and whole-vector operations that work on the device and on the host (`VEC_ZERO`, `VEC_ADD`, `VEC_SET4`) |
 | `libxstream_atomics.h` | Floating-point atomic add on global memory, native or emulated (`cmpxchg`, `xchg`); selected by the flags of `libxstream_opencl_flags_atomics` |
 | `libxstream_bezier.h` | Bezier curves and patches as LIBXS keeps them (`libxs_bezier_eval`): Bernstein basis, patch evaluation, segments and values of polynomials, and their roots in [0, 1] in increasing order (`bezier_roots`, as `libxs_bezier_roots`), with loops guarded by the degree up to `BEZIER_MAXDEG`; `BEZIER_CUT` cuts or halves many polynomials in place, e.g., a patch along u or v, for any layout (an index macro) |
-| `libxstream_tree.h` | Tree of bounding boxes as LIBXS builds it (`libxs_kdtree_bvh`): a ray walks it without a stack, nearest leaf first (`tree_begin`, `tree_next`), and `tree_enter` tests a box; `tree_pnext` walks the packed form (`libxs_kdtree_bvh_pack`), any tree with the same kernel |
+| `libxstream_tree.h` | Tree of bounding boxes as LIBXS packs it (`libxs_kdtree_bvh_pack`): a ray walks it without a stack, nearest leaf first (`tree_begin`, `tree_next`), any tree with the same kernel; `tree_enter` tests a box |
 | `libxstream_pack.h` | Decoding of integer streams written by `libxs_vpack` at level 1 |
 | `libxstream_ozaki.h` | BF16 splitting and DPAS building blocks of the Ozaki kernels |
 | `libxstream_cpu_begin.h`, `libxstream_cpu_end.h` | Translation of a kernel into host C (see below) |
