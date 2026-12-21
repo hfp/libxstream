@@ -17,14 +17,15 @@
 #endif
 
 
-enum { NINPUTS = 3, NOUTPUTS = 16, NQUERY = 64 };
+enum { NINPUTS = 3, NOUTPUTS = 16, NQUERY = 64, MAXOUTPUTS = 64 };
 
 /**
  * Models saved by released versions of LIBXS (1.0.0 writes format version 1, 2.0.0
  * writes version 2), which the current loader must keep reading (see predict.md).
  * A round-trip test cannot cover this because it only ever exercises the current
- * writer. All carry 3 inputs and 16 outputs, hence share NINPUTS/NOUTPUTS with
- * the model built below.
+ * writer. All carry 3 inputs, as the model built below does (NINPUTS), and as
+ * many outputs as the release read from the table: 16 for 1.0.0, 17 for 2.0.0.
+ * So each is asked for its count, which MAXOUTPUTS bounds.
  */
 typedef struct internal_predict_fixture_t {
   const char* name;
@@ -302,6 +303,13 @@ static int internal_predict_check(const void* buffer, size_t size,
         fixture->name, qinfo.nentries, qinfo.nclusters);
       result = EXIT_FAILURE;
     }
+    if (EXIT_SUCCESS == result && (NINPUTS != qinfo.ninputs
+      || 0 >= qinfo.noutputs || MAXOUTPUTS < qinfo.noutputs))
+    {
+      FPRINTF(stderr, "ERROR: %s has %d inputs and %d outputs\n",
+        fixture->name, qinfo.ninputs, qinfo.noutputs);
+      result = EXIT_FAILURE;
+    }
     if (EXIT_SUCCESS == result
       && (EXIT_SUCCESS != libxs_predict_save(model, NULL, &rsize) || 0 == rsize))
     {
@@ -318,11 +326,11 @@ static int internal_predict_check(const void* buffer, size_t size,
         if (NULL != again) {
           int i, j;
           for (i = 1; i <= NQUERY && EXIT_SUCCESS == result; ++i) {
-            double inputs[NINPUTS], out1[NOUTPUTS], out2[NOUTPUTS];
+            double inputs[NINPUTS], out1[MAXOUTPUTS], out2[MAXOUTPUTS];
             inputs[0] = inputs[1] = inputs[2] = (double)i;
             libxs_predict_eval(NULL, model, inputs, out1, NULL, 1);
             libxs_predict_eval(NULL, again, inputs, out2, NULL, 1);
-            for (j = 0; j < NOUTPUTS; ++j) {
+            for (j = 0; j < qinfo.noutputs; ++j) {
               const double delta = out1[j] - out2[j];
               if (delta > 1e-10 || delta < -1e-10) {
                 FPRINTF(stderr, "ERROR: %s migration mismatch at query %d"

@@ -26,8 +26,9 @@ current reader accepts.
 | `predict_v2_hknn.bin` | hierarchical kNN | per-output clusters |
 | `predict_v2_hknn_c09.bin` | hierarchical kNN, `compress` | the above, compressed |
 
-All are 3 inputs (M,N,K) and 16 outputs, built from `tune_multiply_V100.csv`
-(157 entries). From 2.0.0 on, the build chooses between kNN, forest, and
+All are 3 inputs (M,N,K), built from `tune_multiply_V100.csv` (157 entries).
+LIBXS 1.0.0 reads 16 outputs from that table and 2.0.0 reads 17, so the
+test takes the count from each loaded model. From 2.0.0 on, the build chooses between kNN, forest, and
 hierarchical kNN by trial unless one is named, hence `knn` for the flat models.
 
 ## Provenance
