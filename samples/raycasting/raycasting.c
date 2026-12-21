@@ -790,7 +790,7 @@ static int raycasting_triangles(FILE* text, const raycasting_scene_t* scene, con
   char buffer[256], *token;
   double diagonal = 0;
   int result = (NULL != list && sizeof(buffer) > strlen(list) ? EXIT_SUCCESS : EXIT_FAILURE), i;
-  for (i = 0; i < 3; ++i) diagonal += (scene->hi[i] - scene->lo[i]) * (scene->hi[i] - scene->lo[i]);
+  for (i = 0; i < 3; ++i) diagonal += (double)(scene->hi[i] - scene->lo[i]) * (scene->hi[i] - scene->lo[i]);
   diagonal = sqrt(diagonal);
   if (EXIT_SUCCESS == result) {
     strcpy(buffer, list);
