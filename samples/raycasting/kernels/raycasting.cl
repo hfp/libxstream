@@ -2017,6 +2017,7 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
       RAYCASTING_SUM(2 == RAYCASTING_SOLVE(solver) ? &st : NULL);
     }
     if (1 == RAYCASTING_SOLVE(solver) || 3 == RAYCASTING_SOLVE(solver)) { /* certified: (u, v) of the nearest root */
+      int rc0 = -1, rc1 = -1, rc2 = -1, rc3 = -1, rp0 = 0, rp1 = 0, rp2 = 0, rp3 = 0; /* shells: last pieces certified */
       raycasting_solve_t st;
       RAYCASTING_SLOT(st, rays, lid);
       raycasting_solve_init(&st, eye, dir, n1, n2, d, tmin);
@@ -2064,11 +2065,22 @@ kernel void raycasting(global float* restrict info, global float* restrict hit, 
           shend = 1;
         }
         for (; sh < shend; ++sh) {
-          if (3 == RAYCASTING_SOLVE(solver)) {
+          if (3 == RAYCASTING_SOLVE(solver)) { /* a piece of neighbouring triangles is certified once */
             cb = shells[2 * sh + 0];
             piece = shells[2 * sh + 1];
+            if ((rc0 == cb && rp0 == piece) || (rc1 == cb && rp1 == piece) || (rc2 == cb && rp2 == piece)
+                || (rc3 == cb && rp3 == piece))
+            {
+              cb = -1;
+            }
+            else {
+              rc3 = rc2; rp3 = rp2;
+              rc2 = rc1; rp2 = rp1;
+              rc1 = rc0; rp1 = rp0;
+              rc0 = cb; rp0 = piece;
+            }
           }
-          if (3 != RAYCASTING_SOLVE(solver) || version == versions[cb]) {
+          if (3 != RAYCASTING_SOLVE(solver) || (0 <= cb && version == versions[cb])) {
             global const int* restrict const p = patches + 4 * patch[cb];
             st.pu = RAYCASTING_DEGU(p[1]);
             st.pv = RAYCASTING_DEGV(p[2]);
