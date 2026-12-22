@@ -116,7 +116,7 @@ static void raycasting_mesh_eval(double x[3], const raycasting_scene_t* scene, i
   const float* const q = scene->points + RAYCASTING_POINT * patch[0];
   const int pu = patch[1], pv = patch[2];
   double row[RAYCASTING_POINT * RAYCASTING_MESH_EDGE], net[RAYCASTING_POINT * RAYCASTING_MESH_EDGE];
-  double value[RAYCASTING_POINT];
+  double value[RAYCASTING_POINT] = {0}; /* libxs_bezier_eval writes nothing for an invalid degree */
   int i, j;
   for (j = 0; j <= pv; ++j) { /* every row at u, then the column of rows at v */
     for (i = 0; i < RAYCASTING_POINT * (pu + 1); ++i) net[i] = q[RAYCASTING_POINT * (pu + 1) * j + i];
