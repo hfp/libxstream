@@ -69,10 +69,7 @@ well. The last frame is written to
 - `RAYCASTING_SOLVER`: 2 (default) runs Newton's method, and checks its
   result by the certified solver; 1 runs the certified solver only; 0 runs
   Newton's method only (baseline), which can miss the nearest intersection
-  where it starts off. Solvers 1 and 2 find the nearest intersection, and so
-  does 3 (nearest only), which trades memory for work per pixel.
-- `RAYCASTING_SHELLS`: memory of solver 3 as a multiple of the patches'
-  (default: 4); more memory means less work per pixel.
+  where it starts off. Solvers 1 and 2 find the nearest intersection.
 - `RAYCASTING_ROOTS=k`: keeps the first k intersections of every pixel in
   order (up to 8, certified solver), and blends them front to back, each as
   opaque as its material (transparency), or of opacity `RAYCASTING_ALPHA` (e.g.,

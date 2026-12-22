@@ -51,9 +51,6 @@ typedef struct raycasting_device_t {
   void *tasks, *results, *counters, *tbits, *winner; /* queued certification (capacity tasks) */
   void* layers; /* roots in order per pixel (RAYCASTING_ROOTS) */
   void *corner, *attribs; /* corner attributes of the patches (normals, colors) */
-  void *mvertex, *mtri, *mtree, *mqbox, *mitems, *shells; /* shells (solver 3) */
-  float eps; /* shells: distance of a triangle to the ray, at most */
-  int mroot; /* shells: root of the mesh's tree (negative: none) */
   size_t maxitems;
   size_t nbytes; /* scene and candidates as uploaded (raycasting_put) */
   int capacity;
@@ -337,12 +334,6 @@ static int raycasting_upload(raycasting_device_t* device, const raycasting_scene
 static void raycasting_release(raycasting_device_t* device);
 static void raycasting_release(raycasting_device_t* device)
 {
-  if (NULL != device->mvertex) libxstream_mem_deallocate(device->mvertex);
-  if (NULL != device->mtri) libxstream_mem_deallocate(device->mtri);
-  if (NULL != device->mtree) libxstream_mem_deallocate(device->mtree);
-  if (NULL != device->mqbox) libxstream_mem_deallocate(device->mqbox);
-  if (NULL != device->mitems) libxstream_mem_deallocate(device->mitems);
-  if (NULL != device->shells) libxstream_mem_deallocate(device->shells);
   if (NULL != device->points && device->points != device->nets) libxstream_mem_deallocate(device->points);
   if (NULL != device->patches) libxstream_mem_deallocate(device->patches);
   if (NULL != device->materials) libxstream_mem_deallocate(device->materials);
@@ -530,14 +521,6 @@ static int raycasting_render(libxstream_stream_t* stream, const raycasting_kerne
         result = clSetKernelArg(kernel, 37, sizeof(int), &capacity);
       }
       if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 38, device->layers);
-      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 39, device->mvertex);
-      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 40, device->mtri);
-      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 41, device->mtree);
-      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 42, device->mqbox);
-      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 43, device->mitems);
-      if (EXIT_SUCCESS == result) result = libxstream_opencl_set_kernel_ptr(kernel, 44, device->shells);
-      if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 45, sizeof(int), &device->mroot);
-      if (EXIT_SUCCESS == result) result = clSetKernelArg(kernel, 46, sizeof(float), &device->eps);
       if (EXIT_SUCCESS == result) { /* required work-group size: a launch must name it */
         const size_t local[2] = {RAYCASTING_WGX, RAYCASTING_WGY};
         result = libxstream_opencl_launch(stream, kernel, 2, NULL, grid, local, 0, NULL, NULL);
@@ -845,9 +828,8 @@ int main(int argc, char* argv[])
   const char* const env_up = getenv("RAYCASTING_UP"); /* default: as the file suggests (scene) */
   const char* const env_tolerance = getenv("RAYCASTING_TOLERANCE"); /* of lowering a patch (relative) */
   const int maxdeg = libxs_getenv_int("RAYCASTING_MAXDEG", 3); /* above, patches are lowered */
-  const int solving = libxs_getenv_int("RAYCASTING_SOLVER", 2);
-  const int solver = (1 < nroots && 3 != solving ? 1 : solving); /* roots in order: certified */
-  const int continuation = ((0 == solver || 2 == solver) ? libxs_getenv_int("RAYCASTING_CONTINUE", 0) : 0); /* Newton */
+  const int solver = (1 < nroots ? 1 : libxs_getenv_int("RAYCASTING_SOLVER", 2));
+  const int continuation = (1 != solver ? libxs_getenv_int("RAYCASTING_CONTINUE", 0) : 0); /* Newton only */
   const int harvest = ((NULL != env_harvest && '\0' != *env_harvest) ? 1 : 0);
   const int check = LIBXS_MAX(libxs_getenv_int("RAYCASTING_CHECK", 0), 2 * harvest); /* harvesting compares */
   const int preview = (0 == vstdout ? libxs_getenv_int("RAYCASTING_PREVIEW",
@@ -862,7 +844,6 @@ int main(int argc, char* argv[])
   raycasting_device_t device;
   raycasting_scene_t scene;
   raycasting_bins_t bins;
-  raycasting_shells_t shells; /* solver 3 */
   raycasting_cases_t cases;
   const raycasting_kernels_t *kernels[RAYCASTING_MAXVERSIONS], *shading = NULL;
   libxs_registry_t* registry = NULL;
@@ -884,7 +865,6 @@ int main(int argc, char* argv[])
   int mcounts[RAYCASTING_NMESHES][4], nmeshes = 0, ndumped = 0, m;
   char* end = NULL;
   memset(&device, 0, sizeof(device));
-  memset(&shells, 0, sizeof(shells));
   memset(&cases, 0, sizeof(cases));
   memset(mesh, 0, sizeof(mesh));
   memset(mdepth, 0, sizeof(mdepth));
@@ -988,46 +968,6 @@ int main(int argc, char* argv[])
     const int perpixel = (2 == solver ? LIBXS_MAX(libxs_getenv_int("RAYCASTING_QUEUE", 2), 1) : 0);
     result = raycasting_upload(&device, &scene, &bins, npixels, perpixel * npixels, nroots, stream);
   }
-  device.mroot = -1;
-  if (EXIT_SUCCESS == result && 3 == solver) { /* shells: a mesh of RAYCASTING_SHELLS times the patches' memory */
-    const double factor = (NULL != getenv("RAYCASTING_SHELLS") ? atof(getenv("RAYCASTING_SHELLS")) : 4.0);
-    size_t nbytes = 0;
-    result = raycasting_shells_init(&shells, &scene, &bins, LIBXS_MAX(factor, 0.0) * device.nbytes);
-    if (EXIT_SUCCESS == result && 0 == shells.mesh.ntriangles) {
-      fprintf(stderr, "ERROR: no shells within %g times the patches' memory (RAYCASTING_SHELLS)\n", factor);
-      result = EXIT_FAILURE;
-    }
-    if (EXIT_SUCCESS == result) {
-      result = raycasting_put(&device.mvertex, shells.mesh.vertex, sizeof(float) * 3 * shells.mesh.nvertices, &nbytes, stream);
-    }
-    if (EXIT_SUCCESS == result) {
-      result = raycasting_put(&device.mtri, shells.tri, sizeof(int) * 4 * ((size_t)shells.mesh.ntriangles + 1), &nbytes,
-        stream);
-    }
-    if (EXIT_SUCCESS == result) {
-      result = raycasting_put(&device.mtree, shells.mesh.tree, sizeof(unsigned int) * shells.mesh.nwords, &nbytes, stream);
-    }
-    if (EXIT_SUCCESS == result) {
-      result = raycasting_put(&device.mqbox, shells.mesh.qbox, sizeof(unsigned short) * RAYCASTING_BOX * shells.mesh.nnodes,
-        &nbytes, stream);
-    }
-    if (EXIT_SUCCESS == result) {
-      result = raycasting_put(&device.mitems, shells.mesh.items, sizeof(int) * shells.mesh.ntriangles, &nbytes, stream);
-    }
-    if (EXIT_SUCCESS == result) {
-      result = raycasting_put(&device.shells, shells.shell, sizeof(int) * 2 * LIBXS_MAX(shells.nshells, 1), &nbytes, stream);
-    }
-    if (EXIT_SUCCESS == result) {
-      double diagonal = 0;
-      int i;
-      for (i = 0; i < 3; ++i) diagonal += (double)(scene.hi[i] - scene.lo[i]) * (scene.hi[i] - scene.lo[i]);
-      device.eps = (float)shells.eps;
-      device.mroot = (0 < shells.mesh.nnodes ? 0 : -1);
-      fprintf(text, "shells: eps=%.3g of the diagonal, %i triangles, %i shells, %.2f MB (patches: %.2f MB)\n",
-        shells.eps / LIBXS_MAX(sqrt(diagonal), 1E-30), shells.mesh.ntriangles, shells.nshells, nbytes / 1048576.0,
-        device.nbytes / 1048576.0);
-    }
-  }
   if (EXIT_SUCCESS == result) {
     int v;
     fprintf(text, "%s %s %i %i %i %i: %i patches, %i candidates, versions", argv[0], filename, reqw, reqh, nframes, nsub,
@@ -1072,7 +1012,7 @@ int main(int argc, char* argv[])
       fprintf(text, "mesh x%g: none within %.2f MB (bounds of the patches too large)\n", mfactor[m],
         mfactor[m] * device.nbytes / 1048576.0);
     }
-    if (EXIT_SUCCESS == result && 0 < mesh[m].ntriangles) result = raycasting_mesh_tree(mesh + m, 0);
+    if (EXIT_SUCCESS == result && 0 < mesh[m].ntriangles) result = raycasting_mesh_tree(mesh + m);
     if (EXIT_SUCCESS == result && 0 < mesh[m].ntriangles) {
       fprintf(text, "mesh x%g: eps=%.3g of the diagonal, %i triangles, %i vertices, %.2f MB (patches: %.2f MB)\n", mfactor[m],
         mesh[m].eps / LIBXS_MAX(sqrt(diagonal), 1E-30), mesh[m].ntriangles, mesh[m].nvertices,
@@ -1143,8 +1083,7 @@ int main(int argc, char* argv[])
         ++nredo;
       }
       if (EXIT_SUCCESS == result && NULL != ref) {
-        result = raycasting_cpu_render(ref, aux, &scene, &bins, 3 == solver ? &shells : NULL, frame, width, height, solver,
-          continuation);
+        result = raycasting_cpu_render(ref, aux, &scene, &bins, frame, width, height, solver, continuation);
         if (EXIT_SUCCESS == result) ndiff = LIBXS_MAX(ndiff, raycasting_diff(image, ref, npixels));
       }
       if (EXIT_SUCCESS == result && 2 <= check) {
@@ -1236,8 +1175,7 @@ int main(int argc, char* argv[])
     }
     if (2 <= check) { /* percentages of the surface pixels, steps per pixel of all frames */
       const double n = LIBXS_MAX(counts[3], 1);
-      const char* const name = (0 == solver ? "newton" : (1 == solver ? "certified" : (3 == solver ? "shells"
-                                                                                   : "newton+certified")));
+      const char* const name = (0 == solver ? "newton" : (1 == solver ? "certified" : "newton+certified"));
       fprintf(text, "%s: missed=%.2f%% false=%.2f%% other=%.2f%% %s/pixel=%.1f (busiest of 16: %.1f)\n", name,
         100.0 * counts[0] / n, 100.0 * counts[1] / n, 100.0 * counts[2] / n, 0 == solver ? "steps" : "pieces",
         nsteps / ((double)npixels * nframes), nlanes / ((double)npixels * nframes));
@@ -1282,7 +1220,6 @@ int main(int argc, char* argv[])
   if (NULL != stream) libxstream_stream_destroy(stream);
   libxstream_finalize();
   raycasting_bins_release(&bins);
-  raycasting_shells_release(&shells);
   raycasting_cases_release(&cases);
   for (m = 0; m < nmeshes; ++m) raycasting_mesh_release(mesh + m);
   raycasting_scene_release(&scene);

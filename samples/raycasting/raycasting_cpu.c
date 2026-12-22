@@ -55,8 +55,7 @@ void raycasting_cpu_tally(double tally[], int reset)
 
 
 int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_scene_t* scene,
-  const raycasting_bins_t* bins, const raycasting_shells_t* shells, const float frame[], int width, int height, int solver,
-  int continuation)
+  const raycasting_bins_t* bins, const float frame[], int width, int height, int solver, int continuation)
 {
   const int npixels = width * height, nroots = LIBXS_CLMP((int)frame[14], 1, RAYCASTING_MAXROOTS);
   float* const hit = (float*)malloc(sizeof(float) * 3 * LIBXS_MAX(npixels, 1));
@@ -78,11 +77,7 @@ int raycasting_cpu_render(unsigned char image[], float info[], const raycasting_
           bins->depth, bins->bounds, bins->offset, bins->items, bins->version, frame, width, height, bins->tile,
           bins->ntiles_x, bins->nversions, v, solver, pass, scene->curves, scene->tcurve, bins->titems, bins->trim,
           bins->tmap, bins->box, bins->bvhtree, bins->bvhqbox, bins->bvhitems, 0 != bins->bvh ? bins->bvhroot[v] : -1,
-          NULL /*tasks*/, NULL /*counters*/, NULL /*tbits*/, NULL /*winner*/, 0 /*capacity: inline*/, layers,
-          NULL != shells ? shells->mesh.vertex : NULL, NULL != shells ? shells->tri : NULL,
-          NULL != shells ? shells->mesh.tree : NULL, NULL != shells ? shells->mesh.qbox : NULL,
-          NULL != shells ? shells->mesh.items : NULL, NULL != shells ? shells->shell : NULL,
-          (NULL != shells && 0 < shells->mesh.nnodes) ? 0 : -1, NULL != shells ? (float)shells->eps : 0.0f);
+          NULL /*tasks*/, NULL /*counters*/, NULL /*tbits*/, NULL /*winner*/, 0 /*capacity: inline*/, layers);
       }
     }
   }
@@ -141,7 +136,7 @@ float raycasting_cpu_certified(const float eye[3], const float dir[3], float tmi
   st.pv = pv;
   for (k = 0; k < ncand; ++k) {
     st.found = 0;
-    raycasting_certified(nets + RAYCASTING_NETSIZE(pu, pv) * k, &st, 0, 0, 0, 0);
+    raycasting_certified(nets + RAYCASTING_NETSIZE(pu, pv) * k, &st);
     if (0 != st.found) result = st.t;
   }
   if (NULL != nevals) *nevals = st.nevals;
