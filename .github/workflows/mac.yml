@@ -5,8 +5,9 @@ permissions:
   pull-requests: write
 
 on:
-  push:
-    branches: [ "main" ]
+  # daily rather than per push: 06:00 UTC is 7am CET (8am CEST)
+  schedule:
+    - cron: "0 6 * * *"
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
