@@ -10,8 +10,6 @@
 #ifndef GRID_BLOCKS_H
 #define GRID_BLOCKS_H
 
-#include "grid_sphere_cache.h"
-
 /* Switch cases 0 to LP1 - 1 of a function-like macro C (case N: ...): constant lp, loops unroll, arrays in registers */
 #if 16 < LP1
 #  error "lp > 15"
@@ -77,10 +75,7 @@ static inline void grid_store_hab(global double* restrict blocks, global const d
 }
 
 #if 0 == GRID_ORTHO || 0 != CENTRED || 0 != BORDER
-/**
- * Points of the row (u1, u2) within rmax of rp: REF's quadratic of the general case verbatim (squared cutoff as
- * grid_sphere_r2max, i.e., points on the sphere are inside)
- */
+/* Points of the row (u1, u2) within rmax of rp: REF's quadratic of the general case verbatim */
 static inline int2 grid_row_quad(const int u1, const int u2, const double s0, const double s1, const double s2,
   const double rmax, const double16 dh)
 {
@@ -98,7 +93,7 @@ static inline int2 grid_row_quad(const int u1, const int u2, const double s0, co
   a += dh.s2 * dh.s2;
   b += 2.0 * v2 * dh.s2;
   c += v2 * v2;
-  d = b * b - 4.0 * a * (c - grid_sphere_r2max(rmax));
+  d = b * b - 4.0 * a * (c - rmax * rmax);
   if (0.0 < d) {
     const double sqrt_d = sqrt(d), inv_2a = 1.0 / (2.0 * a);
     r.x = (int)ceil((-b - sqrt_d) * inv_2a);

@@ -594,11 +594,13 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
     const double* const dl0 = dh + 9 * (level_list[i] - 1);
     /* CP2K's rules: orthorhombic tasks without a border mask about the cell of rp, else about rp (as REF) */
     const int cell = (0 != ortho && 0 == grid_opencl_config.centred && 0 == border_mask_list[i]);
+    /* CP2K's cutoff about rp (general cells, border mask): radius + h/2, h the shortest lattice vector */
+    const double cutoff = grid_sphere_cutoff(radius_list[i], (const double(*)[3])dl0);
     /* radius of the covered points: radius + h about rp (centred), else CP2K's rules (as the CPU backend) */
-    const double rmax = (0 != grid_opencl_config.centred ? (radius_list[i] + grid_sphere_spacing(dl0))
+    const double rmax = (0 != grid_opencl_config.centred ? (2.0 * cutoff - radius_list[i])
                          : (0 != cell ? grid_sphere_radius(grid_sphere_index(radius_list[i],
                                           fmin(dl0[0], fmin(dl0[4], dl0[8]))), fmin(dl0[0], fmin(dl0[4], dl0[8])))
-                                      : grid_sphere_cutoff(radius_list[i], grid_sphere_spacing(dl0))));
+                                      : cutoff));
     int* const ti = tint + GRID_OPENCL_NI * i;
     double* const td = tdbl + GRID_OPENCL_ND * i;
     double* const gt = geo + GRID_OPENCL_NG * i;
