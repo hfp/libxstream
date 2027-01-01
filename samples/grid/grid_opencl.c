@@ -159,6 +159,17 @@ static int grid_opencl_pmod(const int a, const int n)
 
 
 /**
+ * Grid point c with the center s (in units of the signed spacing h) in [c, c + 1], as CP2K's grid_cube_center:
+ * on a grid point, the point itself for h > 0 and the point before for h < 0, so that cell vectors along -x, -y,
+ * or -z cover the same points in space as along +x, +y, or +z.
+ */
+static int grid_opencl_center(const double s, const double h)
+{
+  return (0.0 > h ? (int)ceil(s) - 1 : (int)floor(s));
+}
+
+
+/**
  * Squared distance to the nearest covered point of each tile (-1: not covered), h = 0 if unknown. The task's local
  * points are [b0, b1) (local grid less a border), the local point 0 is the index o of the periodic grid (period p).
  */
@@ -594,13 +605,13 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
     const double* const dl0 = dh + 9 * (level_list[i] - 1);
     /* CP2K's rules: orthorhombic tasks without a border mask about the cell of rp, else about rp (as REF) */
     const int cell = (0 != ortho && 0 == grid_opencl_config.centred && 0 == border_mask_list[i]);
+    /* shortest axis of an orthorhombic cell (cell vectors along -x, -y, or -z have negative spacing) */
+    const double drmin = fmin(fabs(dl0[0]), fmin(fabs(dl0[4]), fabs(dl0[8])));
     /* CP2K's cutoff about rp (general cells, border mask): radius + h/2, h the shortest lattice vector */
     const double cutoff = grid_sphere_cutoff(radius_list[i], (const double(*)[3])dl0);
     /* radius of the covered points: radius + h about rp (centred), else CP2K's rules (as the CPU backend) */
     const double rmax = (0 != grid_opencl_config.centred ? (2.0 * cutoff - radius_list[i])
-                         : (0 != cell ? grid_sphere_radius(grid_sphere_index(radius_list[i],
-                                          fmin(dl0[0], fmin(dl0[4], dl0[8]))), fmin(dl0[0], fmin(dl0[4], dl0[8])))
-                                      : cutoff));
+                         : (0 != cell ? grid_sphere_radius(grid_sphere_index(radius_list[i], drmin), drmin) : cutoff));
     int* const ti = tint + GRID_OPENCL_NI * i;
     double* const td = tdbl + GRID_OPENCL_ND * i;
     double* const gt = geo + GRID_OPENCL_NG * i;
@@ -644,7 +655,7 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
       int* const bt = box + GRID_OPENCL_NB * i;
       gt[k] = s;
       if (0 != cell) { /* the cell holding rp (cubecenter), REF's cube bounds */
-        const int c = (int)floor(s), kstart = (int)ceil(-1e-8 - rmax * di[4 * k]);
+        const int c = grid_opencl_center(s, dl0[4 * k]), kstart = (int)ceil(-1e-8 - rmax * fabs(di[4 * k]));
         bt[k] = c + kstart;
         bt[3 + k] = c + 1 - kstart;
         bt[6 + k] = c;
@@ -653,7 +664,7 @@ void grid_gpu_create_task_list(const bool ortho, const int ntasks, const int nle
         const double e = rmax * sqrt(di[k] * di[k] + di[3 + k] * di[3 + k] + di[6 + k] * di[6 + k]);
         bt[k] = (int)ceil(s - e);
         bt[3 + k] = (int)floor(s + e);
-        bt[6 + k] = (0 != ortho ? (int)floor(s) : 0); /* orthorhombic: the cell of rp, for the distances */
+        bt[6 + k] = (0 != ortho ? grid_opencl_center(s, dl0[4 * k]) : 0); /* orthorhombic: the cell of rp */
       }
     }
     box[GRID_OPENCL_NB * i + 9] = border_mask_list[i];

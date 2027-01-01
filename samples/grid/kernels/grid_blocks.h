@@ -105,7 +105,7 @@ static inline int2 grid_row_quad(const int u1, const int u2, const double s0, co
 
 
 #if 0 != GRID_ORTHO && 0 == CENTRED
-/* Points of the row (u1, u2) within rmax of the cell (cx, cy, cz) holding rp: REF's nested bounds verbatim */
+/* Points of the row (u1, u2) within rmax of the cell (cx, cy, cz) holding rp: REF's nested bounds (any sign of dh) */
 static inline int2 grid_row_cell(const int u1, const int u2, const double rmax, const int cx, const int cy,
   const int cz, const double16 dh, const double16 dhi)
 {
@@ -113,11 +113,11 @@ static inline int2 grid_row_cell(const int u1, const int u2, const double rmax, 
   const int k = u2 - cz, j = u1 - cy;
   const int kd = (0 >= k ? k : (1 - k)); /* pairs of opposing points share the distance to the cell */
   const double kr = kd * dh.s8, kremain = rmax * rmax - kr * kr;
-  const int jstart = (int)ceil(-1e-8 - sqrt(fmax(0.0, kremain)) * dhi.s4);
+  const int jstart = (int)ceil(-1e-8 - sqrt(fmax(0.0, kremain)) * fabs(dhi.s4));
   if (jstart <= j && j <= 1 - jstart) {
     const int jd = (0 >= j ? j : (1 - j));
     const double jr = jd * dh.s4, jremain = kremain - jr * jr;
-    const int istart = (int)ceil(-1e-8 - sqrt(fmax(0.0, jremain)) * dhi.s0);
+    const int istart = (int)ceil(-1e-8 - sqrt(fmax(0.0, jremain)) * fabs(dhi.s0));
     r.x = cx + istart;
     r.y = cx + 1 - istart;
   }
